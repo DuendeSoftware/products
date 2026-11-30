@@ -300,7 +300,7 @@ public sealed class TestEnvironment<TResources> : IAsyncDisposable
         var storage = (DuendeStorageStoreProvider)systemUnderTest.StoreProvider;
         foreach (var issuer in issuers)
         {
-            var result = await admin.CreateAsync(new CreateSpaceConfiguration { Name = issuer.Name, MatchPatterns = [issuer.SpaceMatch!] }, cancellationToken);
+            var result = await admin.CreateAsync(new CreateSpace { Name = issuer.Name, MatchPatterns = [issuer.SpaceMatch!] }, cancellationToken);
             if (!result.IsSuccess)
             {
                 throw new InvalidOperationException($"Spaces rejected space {issuer.Name}: {string.Join("; ", result.Errors?.Select(error => error.ToString()) ?? [])}");

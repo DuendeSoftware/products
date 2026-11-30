@@ -6,6 +6,9 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Duende.UserManagement;
+using Duende.UserManagement.Scim.Internal;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Duende.Platform.UserManagement.Scim;
 
@@ -34,11 +37,16 @@ public sealed class ScimBulkPayloadSizeTests(ITestOutputHelper output, WebServer
     {
         var payload = CreatePayload(UserName);
         await using var fixture = CreateFixture(payload.Length);
+        fixture.ConfigureServices = EnableDebugLogging;
         await fixture.InitializeAsync();
 
         using var response = await SendAsync(fixture.Client, payload, chunked: true);
 
         await AssertBulkOperationCreatedAsync(response);
+        var request = fixture.Services.Logs<ScimDiagnosticsFilter>()
+            .Single(r => r.Level == LogLevel.Debug);
+
+        request.Message.ShouldContain("\"method\":\"string\"");
     }
 
     [Fact]
@@ -46,11 +54,18 @@ public sealed class ScimBulkPayloadSizeTests(ITestOutputHelper output, WebServer
     {
         var payload = CreatePayload(UserName);
         await using var fixture = CreateFixture(payload.Length - 1);
+        fixture.ConfigureServices = EnableDebugLogging;
         await fixture.InitializeAsync();
 
         using var response = await SendAsync(fixture.Client, payload, chunked: true);
 
         await AssertScimPayloadTooLargeAsync(response, payload.Length - 1);
+        var records = fixture.Services.Logs<ScimDiagnosticsFilter>();
+
+        records.ShouldContain(r => r.Level == LogLevel.Debug);
+        records.Count(r => r.Level == LogLevel.Information && r.Message.Contains("413", StringComparison.Ordinal))
+            .ShouldBe(1);
+
         var (createResponse, _) = await fixture.Client.CreateUserAsync(UserName);
         createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
     }
@@ -61,6 +76,7 @@ public sealed class ScimBulkPayloadSizeTests(ITestOutputHelper output, WebServer
         var payload = CreatePayload(UserName);
         var payloadWithTrailingWhitespace = payload.Concat([(byte)' ']).ToArray();
         await using var fixture = CreateFixture(payload.Length);
+        fixture.ConfigureServices = EnableDebugLogging;
         await fixture.InitializeAsync();
 
         using var response = await SendAsync(
@@ -69,6 +85,11 @@ public sealed class ScimBulkPayloadSizeTests(ITestOutputHelper output, WebServer
             chunked: true);
 
         await AssertScimPayloadTooLargeAsync(response, payload.Length);
+        var request = fixture.Services.Logs<ScimDiagnosticsFilter>()
+            .Single(r => r.Level == LogLevel.Debug);
+
+        request.Message.ShouldContain("[partially read body");
+        request.Message.ShouldNotContain("\"method\":\"POST\"");
     }
 
     [Fact]
@@ -167,6 +188,12 @@ public sealed class ScimBulkPayloadSizeTests(ITestOutputHelper output, WebServer
         {
             ConfigureScimCapabilities = options => options.MaxBulkPayloadSize = maxPayloadSize
         };
+
+    private static void EnableDebugLogging(IServiceCollection services)
+    {
+        _ = services.AddFakeLogging();
+        _ = services.AddLogging(builder => builder.SetMinimumLevel(LogLevel.Debug));
+    }
 
     private static byte[] CreatePayload(string userName)
     {

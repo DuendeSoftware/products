@@ -44,7 +44,7 @@ public sealed class SpaceExtendedPropertiesWithDatabaseSchemaTests : IAsyncLifet
         _admin = _services.GetRequiredService<ISpaceAdmin>();
         _accessor = _services.GetRequiredService<ISpaceContextAccessor>();
 
-        _globex = await CreateSpaceAsync(new CreateSpaceConfiguration
+        _globex = await CreateSpaceAsync(new CreateSpace
         {
             Name = "Globex",
             MatchPatterns = [new SpaceMatchPattern { Path = "/globex" }]
@@ -85,10 +85,10 @@ public sealed class SpaceExtendedPropertiesWithDatabaseSchemaTests : IAsyncLifet
         await CreateSchemaAsync(SpaceSchemaWithBrandColor());
         var acme = await CreateSpaceAsync(AcmeWithBrandColor());
         var current = await _admin.GetAsync(acme, _ct);
-        var space = current.Item!;
+        var space = current.Item!.ToUpdate();
         var brandColor = new AttributeValueCollection();
         brandColor.Set(BrandColor, "#c33");
-        space.ExtendedProperties = brandColor.ToList();
+        space.ExtendedProperties = brandColor;
 
         Duende.IdentityServer.Models.SaveResult<SpaceId> updated;
         using (Activate(activeSpace))
@@ -379,11 +379,11 @@ public sealed class SpaceExtendedPropertiesWithDatabaseSchemaTests : IAsyncLifet
             ]
         };
 
-    private static CreateSpaceConfiguration AcmeWithBrandColor()
+    private static CreateSpace AcmeWithBrandColor()
     {
         var extendedProperties = new AttributeValueCollection();
         extendedProperties.Set(BrandColor, "#0a7");
-        return new CreateSpaceConfiguration
+        return new CreateSpace
         {
             Name = "Acme",
             MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }],
@@ -401,7 +401,7 @@ public sealed class SpaceExtendedPropertiesWithDatabaseSchemaTests : IAsyncLifet
         }
     }
 
-    private async Task<SpaceId> CreateSpaceAsync(CreateSpaceConfiguration configuration)
+    private async Task<SpaceId> CreateSpaceAsync(CreateSpace configuration)
     {
         using (_accessor.SetSpace(SpaceId.Management))
         {

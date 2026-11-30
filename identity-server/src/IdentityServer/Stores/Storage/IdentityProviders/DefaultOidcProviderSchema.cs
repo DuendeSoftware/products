@@ -70,11 +70,14 @@ public static class DefaultOidcProviderSchema
             [
                 Authority,
                 ClientId,
-                ClientSecret,
+                NotQueryable(ClientSecret),
                 ResponseType,
                 Scope,
                 GetClaimsFromUserInfoEndpoint,
                 UsePkce
             ]
         };
+
+    // Secrets must never be copied into the search index.
+    private static AttributeDefinition NotQueryable(AttributeDefinition definition) => definition with { IsQueryable = false };
 }

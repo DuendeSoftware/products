@@ -1,0 +1,61 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#get-user-by-query",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Get User by query",
+    "licence": "MIT"
+  },
+  "scenario": "Entra looks a user up by userName before creating it.",
+  "request": {
+    "method": "GET",
+    "path": "/Users?filter=userName eq \"Test_User_00aa00aa-bb11-cc22-dd33-44ee44ee44ee\""
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+      ],
+      "totalResults": 1,
+      "Resources": [
+        {
+          "schemas": [
+            "urn:ietf:params:scim:schemas:core:2.0:User"
+          ],
+          "id": "2441309d85324e7793ae",
+          "externalId": "7fce0092-d52e-4f76-b727-3955bd72c939",
+          "meta": {
+            "resourceType": "User",
+            "created": "2018-03-27T19:59:26.000Z",
+            "lastModified": "2018-03-27T19:59:26.000Z"
+          },
+          "userName": "Test_User_00aa00aa-bb11-cc22-dd33-44ee44ee44ee",
+          "name": {
+            "familyName": "familyName",
+            "givenName": "givenName"
+          },
+          "active": true,
+          "emails": [
+            {
+              "value": "Test_User_11bb11bb-cc22-dd33-ee44-55ff55ff55ff@testuser.com",
+              "type": "work",
+              "primary": true
+            }
+          ]
+        }
+      ],
+      "startIndex": 1,
+      "itemsPerPage": 20
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.schemas[0]": "urn:ietf:params:scim:api:messages:2.0:ListResponse",
+      "$.totalResults": 1,
+      "$.Resources[0].id": "<present>",
+      "$.Resources[0].userName": "Test_User_00aa00aa-bb11-cc22-dd33-44ee44ee44ee"
+    },
+    "notes": "The path is printed unencoded in the source; a real client sends it URL-encoded. schemas[0] is checked because the tutorial says a response to a query/filter request should always be a ListResponse."
+  }
+}

@@ -46,7 +46,7 @@ public sealed class SpaceCacheStampedeTests : IAsyncLifetime
     {
         var admin = _services.GetRequiredService<ISpaceAdmin>();
         var space = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Stampede Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = Origin }]

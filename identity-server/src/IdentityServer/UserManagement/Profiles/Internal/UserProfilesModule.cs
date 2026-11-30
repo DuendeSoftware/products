@@ -26,6 +26,7 @@ internal sealed class UserProfilesModule : IDuendeModule
 
         // 1. Register DSO types
         services.AddDsoRegistration<UserProfileDso.V1>();
+        services.AddDsoRegistration<UserProfileDso.V2>();
 
         // 2. Register self-service
         _ = services.AddTransient<IUserProfileSelfService, UserProfileSelfService>();

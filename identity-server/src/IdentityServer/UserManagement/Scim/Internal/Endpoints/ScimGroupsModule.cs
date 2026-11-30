@@ -38,6 +38,8 @@ internal sealed class ScimGroupsModule : IHttpModule
         var writePolicy = ScimPolicyNames.ResolveWrite(authOptions);
 
         var group = app.MapGroup(options.GroupsRoute);
+        ScimDiagnosticsFilter.Apply(group);
+        _ = group.WithMetadata(ScimDataEndpointMetadata.Instance);
         _ = group.AddEndpointFilter<ScimContentTypeFilter>();
 
         // GET /scim/Groups — List/Filter
@@ -46,7 +48,7 @@ internal sealed class ScimGroupsModule : IHttpModule
                 HttpContext ctx,
                 [FromQuery] string? filter,
                 [FromQuery] int? startIndex,
-                [FromQuery] int? count,
+                [FromQuery] string? count,
                 [FromQuery] string? sortBy,
                 [FromQuery] string? sortOrder,
                 [FromQuery] string? attributes,

@@ -262,7 +262,7 @@ internal sealed class AttributeSchemaRepository(
         type switch
         {
             ScalarAttributeType scalar => new AttributeTypeDso(
-                "Scalar", scalar.DataType.ToString(), null, null, null, null),
+                "Scalar", scalar.DataType.ToString(), null, null, null, null, scalar.Casing == AttributeCasing.Sensitive),
 
             ComplexAttributeType complex => new AttributeTypeDso(
                 "Complex", null, null, null,
@@ -311,7 +311,7 @@ internal sealed class AttributeSchemaRepository(
     private static AttributeType ToTypeValueObject(AttributeTypeDso dso) =>
         dso.Kind switch
         {
-            "Scalar" => new ScalarAttributeType(Enum.Parse<ScalarDataType>(dso.ScalarDataType!)),
+            "Scalar" => new ScalarAttributeType(Enum.Parse<ScalarDataType>(dso.ScalarDataType!), dso.CaseExact ? AttributeCasing.Sensitive : AttributeCasing.Insensitive),
 
             "Complex" => new ComplexAttributeType(
                 (dso.Properties ?? []).ToDictionary(

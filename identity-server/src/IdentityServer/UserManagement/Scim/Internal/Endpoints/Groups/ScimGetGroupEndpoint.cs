@@ -53,8 +53,8 @@ internal sealed class ScimGetGroupEndpoint(
         }
 
         // Determine whether to load members (skip if excluded)
-        var excludedAttributeSet = ScimEndpointHelpers.ParseAttributeSet(excludedAttributes);
-        var attributeSet = ScimEndpointHelpers.ParseAttributeSet(attributes);
+        var excludedAttributeSet = ScimEndpointHelpers.ParseAttributeSet(excludedAttributes, ScimConstants.GroupSchemaUrn);
+        var attributeSet = ScimEndpointHelpers.ParseAttributeSet(attributes, ScimConstants.GroupSchemaUrn);
         var membersExcluded = excludedAttributeSet?.Contains(ScimConstants.Attributes.Members) == true;
         var membersIncluded = attributeSet is null || attributeSet.Contains(ScimConstants.Attributes.Members);
 
@@ -71,7 +71,10 @@ internal sealed class ScimGetGroupEndpoint(
         {
             Id = groupId,
             Name = result.Item!.Name,
-            Description = result.Item.Description
+            Description = GroupDescription.CreateOrDefault(result.Item.Description),
+            ExternalId = GroupExternalId.CreateOrDefault(result.Item.ExternalId),
+            Created = result.Item.Created,
+            LastUpdated = result.Item.LastUpdated
         };
 
         var resource = ScimGroupMapper.MapToResource(

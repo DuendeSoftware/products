@@ -86,6 +86,14 @@ public sealed class ClientConfiguration
     /// </summary>
     public TimeSpan DPoPClockSkew { get; init; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// The maximum lifetime, in seconds, allowed for a <c>private_key_jwt</c> client assertion's <c>exp</c> claim,
+    /// measured from the server's current time. <see langword="null"/> means
+    /// <see cref="Duende.IdentityServer.Configuration.IdentityServerOptions.MaxPrivateKeyJwtLifetime"/> applies.
+    /// A value here overrides the global value in both directions (tighter or looser). Must be greater than 0.
+    /// </summary>
+    public int? MaxPrivateKeyJwtLifetime { get; init; }
+
     // === Consent ===
 
     /// <summary>
@@ -332,6 +340,18 @@ public sealed class ClientConfiguration
     public AttributeValueCollection ExtendedProperties { get; init; } = new();
 
     /// <summary>
+    /// When the client was first saved. System-maintained; not settable through <see cref="ToUpdate"/> or
+    /// <see cref="ToCreate"/>.
+    /// </summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>
+    /// The time of the last successful save of the client, whether or not any value changed.
+    /// System-maintained; not settable through <see cref="ToUpdate"/> or <see cref="ToCreate"/>.
+    /// </summary>
+    public required DateTimeOffset LastUpdated { get; init; }
+
+    /// <summary>
     /// Creates an update model from this configuration.
     /// </summary>
     public UpdateClient ToUpdate() => new()
@@ -349,6 +369,7 @@ public sealed class ClientConfiguration
         RequireDPoP = RequireDPoP,
         DPoPValidationMode = DPoPValidationMode,
         DPoPClockSkew = DPoPClockSkew,
+        MaxPrivateKeyJwtLifetime = MaxPrivateKeyJwtLifetime,
         RequireConsent = RequireConsent,
         AllowRememberConsent = AllowRememberConsent,
         ConsentLifetime = ConsentLifetime,
@@ -419,6 +440,7 @@ public sealed class ClientConfiguration
             RequireDPoP = update.RequireDPoP,
             DPoPValidationMode = update.DPoPValidationMode,
             DPoPClockSkew = update.DPoPClockSkew,
+            MaxPrivateKeyJwtLifetime = update.MaxPrivateKeyJwtLifetime,
             RequireConsent = update.RequireConsent,
             AllowRememberConsent = update.AllowRememberConsent,
             ConsentLifetime = update.ConsentLifetime,

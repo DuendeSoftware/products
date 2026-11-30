@@ -67,6 +67,7 @@ internal sealed class ClientAdmin(
             ClientBatchOutcomeKind.Success => SaveResult.Success((ClientId)id.Value, (DataVersion)(1)),
             ClientBatchOutcomeKind.AlreadyExists or ClientBatchOutcomeKind.KeyConflict =>
                 SaveResult.Failure<ClientId>(StorageError.AlreadyExists("client", client.ClientId)),
+            ClientBatchOutcomeKind.AttributeConflict or ClientBatchOutcomeKind.AttributeNotIndexable => SaveResult.Failure<ClientId>(outcome.Error!),
             ClientBatchOutcomeKind.ScopeDoesNotExist =>
                 SaveResult.Failure<ClientId>(StorageError.InvalidValue("AllowedScopes", $"Scope '{outcome.ScopeName}' does not exist.")),
             _ => throw new InvalidOperationException($"Unexpected ClientBatchOutcome: {outcome.Kind}")
@@ -81,10 +82,10 @@ internal sealed class ClientAdmin(
             return GetResult.NotFound<ClientConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var scopeNames = await repository.GetAllowedScopeNamesAsync(dso.Id, ct);
         var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
-        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<GetResult<ClientConfiguration>> GetByClientIdAsync(string clientId, Ct ct)
@@ -95,10 +96,27 @@ internal sealed class ClientAdmin(
             return GetResult.NotFound<ClientConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var scopeNames = await repository.GetAllowedScopeNamesAsync(dso.Id, ct);
         var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
-        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema, timestamps), (DataVersion)(version));
+    }
+
+    public async Task<GetResult<ClientConfiguration>> GetByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        ArgumentNullException.ThrowIfNull(value);
+
+        var result = await repository.TryReadByAttributeAsync(code, value, ct);
+        if (result is null)
+        {
+            return GetResult.NotFound<ClientConfiguration>();
+        }
+
+        var (dso, version, timestamps) = result.Value;
+        var scopeNames = await repository.GetAllowedScopeNamesAsync(dso.Id, ct);
+        var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
+        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<SaveResult<ClientId>> UpdateAsync(ClientId id, UpdateClient client, DataVersion expectedVersion, Ct ct)
@@ -110,7 +128,7 @@ internal sealed class ClientAdmin(
             return SaveResult.Failure<ClientId>(StorageError.NotFound("client", id.ToString()));
         }
 
-        var (existingDso, _) = existing.Value;
+        var (existingDso, _, _) = existing.Value;
 
         var configuration = MapToClientConfiguration(client, existingDso.ClientSecrets);
         var validationErrors = await RunValidationPipelineAsync(configuration, ct);
@@ -142,6 +160,7 @@ internal sealed class ClientAdmin(
             ClientBatchOutcomeKind.UnexpectedVersion => SaveResult.Failure<ClientId>(StorageError.VersionConflict()),
             ClientBatchOutcomeKind.ClientDoesNotExist => SaveResult.Failure<ClientId>(StorageError.NotFound("client", id.ToString())),
             ClientBatchOutcomeKind.KeyConflict => SaveResult.Failure<ClientId>(StorageError.AlreadyExists("client", client.ClientId)),
+            ClientBatchOutcomeKind.AttributeConflict or ClientBatchOutcomeKind.AttributeNotIndexable => SaveResult.Failure<ClientId>(outcome.Error!),
             ClientBatchOutcomeKind.ScopeDoesNotExist =>
                 SaveResult.Failure<ClientId>(StorageError.InvalidValue("AllowedScopes", $"Scope '{outcome.ScopeName}' does not exist.")),
             _ => throw new InvalidOperationException($"Unexpected ClientBatchOutcome: {outcome.Kind}")
@@ -161,18 +180,29 @@ internal sealed class ClientAdmin(
 
     public async Task<QueryResult<ClientListItem>> QueryAsync(QueryRequest<ClientFilter, ClientSortField> request, Ct ct)
     {
-        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.ToStorage(), ct));
+        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.Filter, request.Sort, request.Range.ToStorage(), ct));
 
-        var clientIds = result.Items.Select(dso => dso.Id).ToList();
+        var clientIds = result.Items.Select(item => item.Dso.Id).ToList();
         var scopeCounts = await repository.CountAllowedScopesByClientIdsAsync(clientIds, ct);
 
-        return result.ConvertTo(dso => MapToListItem(dso, scopeCounts.GetValueOrDefault(dso.Id))).ToModel(request.Range);
+        return result.ConvertTo(item => MapToListItem(item.Dso, scopeCounts.GetValueOrDefault(item.Dso.Id), item.Timestamps)).ToModel(request.Range);
     }
 
     // === Secret Management ===
 
     public async Task<SaveResult<SecretId>> CreateSecretAsync(ClientId clientId, CreateClientSecret secret, Ct ct)
     {
+        // Snapshot the mutable model so the values validated are the values persisted,
+        // even if the caller changes the object while the read below is pending.
+        secret = new CreateClientSecret
+        {
+            PlaintextValue = secret.PlaintextValue,
+            HashAlgorithm = secret.HashAlgorithm,
+            Description = secret.Description,
+            Expiration = secret.Expiration,
+            Type = secret.Type
+        };
+
         if (string.IsNullOrWhiteSpace(secret.PlaintextValue))
         {
             return SaveResult.Failure<SecretId>(StorageError.Required("PlaintextValue"));
@@ -189,7 +219,7 @@ internal sealed class ClientAdmin(
             return SaveResult.Failure<SecretId>(StorageError.NotFound("client", clientId.ToString()));
         }
 
-        var (dso, version) = existing.Value;
+        var (dso, version, _) = existing.Value;
 
         var shaped = ShapeSecret(secret);
 
@@ -211,14 +241,16 @@ internal sealed class ClientAdmin(
             return SaveResult.Failure<SecretId>(validationErrors);
         }
 
-        var result = await repository.UpdateAsync(Duende.Storage.UuidV7.From(clientId.Value), updatedDso, version, ct);
+        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(clientId.Value), updatedDso, version, ct);
 
-        return result switch
+        return outcome.Kind switch
         {
-            UpdateResult.Success => SaveResult.Success((SecretId)secretId, (DataVersion)(version + 1)),
-            UpdateResult.UnexpectedVersion => SaveResult.Failure<SecretId>(StorageError.VersionConflict()),
-            UpdateResult.DoesNotExist => SaveResult.Failure<SecretId>(StorageError.NotFound("client", clientId.ToString())),
-            _ => throw new InvalidOperationException($"Unexpected UpdateResult: {result}")
+            ClientBatchOutcomeKind.Success => SaveResult.Success((SecretId)secretId, (DataVersion)(version + 1)),
+            ClientBatchOutcomeKind.UnexpectedVersion => SaveResult.Failure<SecretId>(StorageError.VersionConflict()),
+            ClientBatchOutcomeKind.ClientDoesNotExist => SaveResult.Failure<SecretId>(StorageError.NotFound("client", clientId.ToString())),
+            ClientBatchOutcomeKind.AttributeConflict or ClientBatchOutcomeKind.AttributeNotIndexable => SaveResult.Failure<SecretId>(outcome.Error!),
+            ClientBatchOutcomeKind.KeyConflict or ClientBatchOutcomeKind.AlreadyExists => SaveResult.Failure<SecretId>(StorageError.AlreadyExists("client", clientId.ToString())),
+            _ => throw new InvalidOperationException($"Unexpected ClientBatchOutcome: {outcome.Kind}")
         };
     }
 
@@ -230,7 +262,7 @@ internal sealed class ClientAdmin(
             return SaveResult.Failure<SecretId>(StorageError.NotFound("client", clientId.ToString()));
         }
 
-        var (dso, version) = existing.Value;
+        var (dso, version, _) = existing.Value;
 
         var secretToDelete = dso.ClientSecrets.FirstOrDefault(s => s.Id == secretId.Value);
         if (secretToDelete is null)
@@ -247,14 +279,16 @@ internal sealed class ClientAdmin(
             return SaveResult.Failure<SecretId>(validationErrors);
         }
 
-        var result = await repository.UpdateAsync(Duende.Storage.UuidV7.From(clientId.Value), updatedDso, version, ct);
+        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(clientId.Value), updatedDso, version, ct);
 
-        return result switch
+        return outcome.Kind switch
         {
-            UpdateResult.Success => SaveResult.Success(secretId, (DataVersion)(version + 1)),
-            UpdateResult.UnexpectedVersion => SaveResult.Failure<SecretId>(StorageError.VersionConflict()),
-            UpdateResult.DoesNotExist => SaveResult.Failure<SecretId>(StorageError.NotFound("client", clientId.ToString())),
-            _ => throw new InvalidOperationException($"Unexpected UpdateResult: {result}")
+            ClientBatchOutcomeKind.Success => SaveResult.Success(secretId, (DataVersion)(version + 1)),
+            ClientBatchOutcomeKind.UnexpectedVersion => SaveResult.Failure<SecretId>(StorageError.VersionConflict()),
+            ClientBatchOutcomeKind.ClientDoesNotExist => SaveResult.Failure<SecretId>(StorageError.NotFound("client", clientId.ToString())),
+            ClientBatchOutcomeKind.AttributeConflict or ClientBatchOutcomeKind.AttributeNotIndexable => SaveResult.Failure<SecretId>(outcome.Error!),
+            ClientBatchOutcomeKind.KeyConflict or ClientBatchOutcomeKind.AlreadyExists => SaveResult.Failure<SecretId>(StorageError.AlreadyExists("client", clientId.ToString())),
+            _ => throw new InvalidOperationException($"Unexpected ClientBatchOutcome: {outcome.Kind}")
         };
     }
 
@@ -284,7 +318,7 @@ internal sealed class ClientAdmin(
     {
         var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
         var scopeNames = await repository.GetAllowedScopeNamesAsync(dso.Id, ct);
-        return await RunValidationPipelineAsync(MapToConfiguration(dso, scopeNames, schema), ct);
+        return await RunValidationPipelineAsync(MapToConfiguration(dso, scopeNames, schema, default), ct);
     }
 
     private async Task<StorageError?> RunValidationPipelineAsync(ClientConfiguration configuration, Ct ct)
@@ -343,6 +377,10 @@ internal sealed class ClientAdmin(
     private static ClientConfiguration MapToClientConfiguration(UpdateClient client, IReadOnlyList<ClientDso.SecretDso> existingSecrets) =>
         new()
         {
+            // Created/LastUpdated are placeholders: this configuration is used only to run validators,
+            // never persisted or returned, so the system-maintained times don't matter here.
+            Created = default,
+            LastUpdated = default,
             ClientId = client.ClientId,
             Enabled = client.Enabled,
             ClientName = client.ClientName,
@@ -356,6 +394,7 @@ internal sealed class ClientAdmin(
             RequireDPoP = client.RequireDPoP,
             DPoPValidationMode = client.DPoPValidationMode,
             DPoPClockSkew = client.DPoPClockSkew,
+            MaxPrivateKeyJwtLifetime = client.MaxPrivateKeyJwtLifetime,
             RequireConsent = client.RequireConsent,
             AllowRememberConsent = client.AllowRememberConsent,
             ConsentLifetime = client.ConsentLifetime,
@@ -415,6 +454,10 @@ internal sealed class ClientAdmin(
     private static ClientConfiguration MapToClientConfiguration(CreateClient client) =>
         new()
         {
+            // Created/LastUpdated are placeholders: this configuration is used only to run validators,
+            // never persisted or returned, so the system-maintained times don't matter here.
+            Created = default,
+            LastUpdated = default,
             ClientId = client.ClientId,
             Enabled = client.Enabled,
             ClientName = client.ClientName,
@@ -428,6 +471,7 @@ internal sealed class ClientAdmin(
             RequireDPoP = client.RequireDPoP,
             DPoPValidationMode = client.DPoPValidationMode,
             DPoPClockSkew = client.DPoPClockSkew,
+            MaxPrivateKeyJwtLifetime = client.MaxPrivateKeyJwtLifetime,
             RequireConsent = client.RequireConsent,
             AllowRememberConsent = client.AllowRememberConsent,
             ConsentLifetime = client.ConsentLifetime,
@@ -524,6 +568,7 @@ internal sealed class ClientAdmin(
             RequireDPoP = client.RequireDPoP,
             DPoPValidationMode = (int)client.DPoPValidationMode,
             DPoPClockSkewTicks = client.DPoPClockSkew.Ticks,
+            MaxPrivateKeyJwtLifetime = client.MaxPrivateKeyJwtLifetime,
 
             // Consent
             RequireConsent = client.RequireConsent,
@@ -618,6 +663,7 @@ internal sealed class ClientAdmin(
             RequireDPoP = client.RequireDPoP,
             DPoPValidationMode = (int)client.DPoPValidationMode,
             DPoPClockSkewTicks = client.DPoPClockSkew.Ticks,
+            MaxPrivateKeyJwtLifetime = client.MaxPrivateKeyJwtLifetime,
 
             // Consent
             RequireConsent = client.RequireConsent,
@@ -713,7 +759,7 @@ internal sealed class ClientAdmin(
             HashAlgorithm: shaped.HashAlgorithmName);
     }
 
-    private static ClientConfiguration MapToConfiguration(ClientDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema) =>
+    private static ClientConfiguration MapToConfiguration(ClientDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             ClientId = dso.ClientId,
@@ -733,6 +779,7 @@ internal sealed class ClientAdmin(
             RequireDPoP = dso.RequireDPoP,
             DPoPValidationMode = (DPoPTokenExpirationValidationMode)dso.DPoPValidationMode,
             DPoPClockSkew = TimeSpan.FromTicks(dso.DPoPClockSkewTicks),
+            MaxPrivateKeyJwtLifetime = dso.MaxPrivateKeyJwtLifetime,
 
             // Consent
             RequireConsent = dso.RequireConsent,
@@ -814,10 +861,13 @@ internal sealed class ClientAdmin(
                     ValueType = c.ValueType
                 })
                 .ToList()
-                .AsReadOnly()
+                .AsReadOnly(),
+
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 
-    private static ClientListItem MapToListItem(ClientDso.V1 dso, int allowedScopeCount) =>
+    private static ClientListItem MapToListItem(ClientDso.V1 dso, int allowedScopeCount, EntityTimestamps timestamps) =>
         new()
         {
             Id = (ClientId)dso.Id,
@@ -827,7 +877,9 @@ internal sealed class ClientAdmin(
             Description = dso.Description,
             AllowedGrantTypes = [.. dso.AllowedGrantTypes],
             AllowedScopeCount = allowedScopeCount,
-            RedirectUriCount = dso.RedirectUris.Count
+            RedirectUriCount = dso.RedirectUris.Count,
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 
     private static (string Type, string Value, string? HashAlgorithmName) ShapeSecret(CreateClientSecret secret)

@@ -1,0 +1,49 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#get-group-by-displayname",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Get Group by displayName",
+    "licence": "MIT"
+  },
+  "scenario": "Entra looks a group up by displayName without members.",
+  "request": {
+    "method": "GET",
+    "path": "/Groups?excludedAttributes=members&filter=displayName eq \"displayName\""
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+      ],
+      "totalResults": 1,
+      "Resources": [
+        {
+          "schemas": [
+            "urn:ietf:params:scim:schemas:core:2.0:Group"
+          ],
+          "id": "8c601452cc934a9ebef9",
+          "externalId": "0db508eb-91e2-46e4-809c-30dcbda0c685",
+          "meta": {
+            "resourceType": "Group",
+            "created": "2018-03-27T22:02:32.000Z",
+            "lastModified": "2018-03-27T22:02:32.000Z"
+          },
+          "displayName": "displayName"
+        }
+      ],
+      "startIndex": 1,
+      "itemsPerPage": 20
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.totalResults": 1,
+      "$.Resources[0].id": "<present>",
+      "$.Resources[0].displayName": "displayName",
+      "$.Resources[0].members": "<absent>"
+    },
+    "notes": "The path is printed unencoded in the source. excludedAttributes=members is in the request; the members absence expectation is ours."
+  }
+}

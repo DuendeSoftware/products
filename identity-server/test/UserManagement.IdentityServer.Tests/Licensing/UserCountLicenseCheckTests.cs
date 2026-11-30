@@ -97,7 +97,7 @@ public sealed class UserCountLicenseCheckTests(WebServerFixture testServer) : IA
         _identityServer.RegisterHostAlias(host);
         var origin = new Uri($"https://{host}:{_identityServer.BaseAddress.Port}");
 
-        var created = await _identityServer.GetRequiredService<ISpaceAdmin>().CreateAsync(new CreateSpaceConfiguration
+        var created = await _identityServer.GetRequiredService<ISpaceAdmin>().CreateAsync(new CreateSpace
         {
             Name = name,
             MatchPatterns = [new SpaceMatchPattern { Origin = origin.GetLeftPart(UriPartial.Authority) }]

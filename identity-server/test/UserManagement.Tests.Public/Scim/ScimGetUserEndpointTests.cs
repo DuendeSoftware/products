@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Duende.IdentityServer.DataExtensions;
 using Duende.UserManagement;
+using Duende.UserManagement.Profiles;
 
 namespace Duende.Platform.UserManagement.Scim;
 
@@ -153,6 +154,27 @@ public sealed class ScimGetUserEndpointTests(ITestOutputHelper output, WebServer
         body.RootElement.TryGetProperty("externalId", out _).ShouldBeFalse();
     }
 
+    [Theory]
+    [InlineData("attributes=urn:ietf:params:scim:schemas:core:2.0:User:userName", true)]
+    [InlineData("excludedAttributes=urn:ietf:params:scim:schemas:core:2.0:User:userName", false)]
+    [InlineData("attributes=URN:IETF:PARAMS:SCIM:SCHEMAS:CORE:2.0:USER:userName", true)]
+    [InlineData("excludedAttributes=URN:IETF:PARAMS:SCIM:SCHEMAS:CORE:2.0:USER:userName", false)]
+    [InlineData("attributes=urn:ietf:params:scim:schemas:core:2.0:Group:userName", false)]
+    [InlineData("excludedAttributes=urn:ietf:params:scim:schemas:core:2.0:Group:userName", true)]
+    public async Task Get_user_projection_accepts_names_with_the_user_schema_urn_only(string query, bool userNameReturned)
+    {
+        await Fixture.InitializeAsync();
+        var (createResponse, createBody) = await Fixture.Client.CreateUserAsync("urn-projection");
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimHttpClient.GetUserId(createBody);
+
+        var response = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}?{query}");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.TryGetProperty("userName", out _).ShouldBe(userNameReturned);
+    }
+
     [Fact]
     public async Task Get_user_response_content_type_is_scim_json()
     {
@@ -225,6 +247,59 @@ public sealed class ScimGetUserEndpointTests(ITestOutputHelper output, WebServer
             new ScimEmail { Value = "bob@personal.com", Type = "home", Primary = false }
         });
     }
+
+    [Theory]
+    [InlineData("String to Integer")]
+    [InlineData("String to Complex")]
+    [InlineData("String to List")]
+    [InlineData("Complex to String")]
+    [InlineData("List to String")]
+    public async Task Get_user_leaves_out_a_stored_sub_attribute_that_no_longer_fits_its_schema_type(string typeChange)
+    {
+        var stringType = new ScalarAttributeType(ScalarDataType.String);
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("value")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        (AttributeType Stored, object Value, AttributeType Changed) change = typeChange switch
+        {
+            "String to Integer" => (stringType, "abc", new ScalarAttributeType(ScalarDataType.Integer)),
+            "String to Complex" => (stringType, "abc", complexType),
+            "String to List" => (stringType, "abc", new ListAttributeType(stringType)),
+            "Complex to String" => (complexType, new { value = "abc" }, stringType),
+            "List to String" => (new ListAttributeType(stringType), new[] { "abc" }, stringType),
+            _ => throw new ArgumentOutOfRangeException(nameof(typeChange))
+        };
+        await Fixture.InitializeAsync();
+        var ct = TestContext.Current.CancellationToken;
+        await Fixture.RegisterComplexAttributeDefinitionAsync("item", ItemType(change.Stored), "Item");
+        var (createResponse, createBody) = await Fixture.Client.CreateUserAsync(
+            "ivy", new { item = new { label = "a", typed = change.Value } });
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created, "the user with an item is a precondition");
+        var id = ScimHttpClient.GetUserId(createBody);
+        var current = await Fixture.UserSchemaAdmin.GetAsync(SchemaId.UserProfile, ct);
+        var schema = current.Item!;
+        var item = schema.AttributeDefinitions.Single(d => d.Code == AttributeCode.Create("item"));
+        _ = schema.AttributeDefinitions.Remove(item);
+        schema.AttributeDefinitions.Add(item with { AttributeType = ItemType(change.Changed) });
+        (await Fixture.UserSchemaAdmin.UpdateAsync(SchemaId.UserProfile, schema, current.Version!.Value, ct))
+            .IsSuccess.ShouldBeTrue("changing the sub-attribute's type is a precondition");
+
+        var response = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        var stored = body.RootElement.GetProperty("item");
+        stored.GetProperty("label").GetString().ShouldBe("a", "the sibling sub-attribute is kept");
+        stored.TryGetProperty("typed", out var typed).ShouldBeFalse($"a sub-value that no longer fits is left out, but got {typed}");
+    }
+
+    private static ComplexAttributeType ItemType(AttributeType typedType) =>
+        new(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("label")] = ComplexAttributeProperty.Of(ScalarDataType.String),
+            [AttributeCode.Create("typed")] = ComplexAttributeProperty.Of(typedType)
+        });
 
     public async ValueTask DisposeAsync()
     {

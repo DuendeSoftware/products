@@ -52,7 +52,7 @@ public sealed class UserImportTests : IAsyncLifetime
             _ct);
 
         batch.Results.ShouldHaveSingleItem().Status.ShouldBe(UserImportStatus.Created);
-        _ = (await _profileAdmin.TryGetAsync(subjectId, _ct)).ShouldNotBeNull();
+        (await _profileAdmin.GetAsync(subjectId, _ct)).Found.ShouldBeTrue();
     }
 
     [Fact]
@@ -73,7 +73,7 @@ public sealed class UserImportTests : IAsyncLifetime
             _ct);
 
         batch.Results.ShouldHaveSingleItem().Status.ShouldBe(UserImportStatus.Created);
-        var profile = (await _profileAdmin.TryGetAsync(subjectId, _ct)).ShouldNotBeNull();
+        var profile = (await _profileAdmin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull();
         profile.Attributes.TryGetValue(attrName, out var attrValue).ShouldBeTrue();
         attrValue!.TryGetValue<string>(out var value).ShouldBeTrue();
         value.ShouldBe("test@example.com");
@@ -153,8 +153,8 @@ public sealed class UserImportTests : IAsyncLifetime
     public async Task import_with_group_assigns_user_to_group()
     {
         var subjectId = UserSubjectId.New();
-        var groupName = GroupName.Create($"group_{Guid.NewGuid():N}"[..30]);
-        var createResult = await _groupAdmin.CreateAsync(new Group { Name = groupName }, _ct);
+        var groupName = $"group_{Guid.NewGuid():N}"[..30];
+        var createResult = await _groupAdmin.CreateAsync(new CreateGroup { Name = groupName }, _ct);
         createResult.IsSuccess.ShouldBeTrue();
         var groupId = createResult.Id!.Value;
 
@@ -176,8 +176,8 @@ public sealed class UserImportTests : IAsyncLifetime
     public async Task import_with_direct_role_assigns_role_to_user()
     {
         var subjectId = UserSubjectId.New();
-        var roleName = RoleName.Create($"role_{Guid.NewGuid():N}"[..30]);
-        var createResult = await _roleAdmin.CreateAsync(new Role { Name = roleName }, _ct);
+        var roleName = $"role_{Guid.NewGuid():N}"[..30];
+        var createResult = await _roleAdmin.CreateAsync(new CreateRole { Name = roleName }, _ct);
         createResult.IsSuccess.ShouldBeTrue();
         var roleId = createResult.Id!.Value;
 
@@ -233,8 +233,8 @@ public sealed class UserImportTests : IAsyncLifetime
     public async Task membership_only_import_without_profile_creates_membership()
     {
         var subjectId = UserSubjectId.New();
-        var groupName = GroupName.Create($"group_{Guid.NewGuid():N}"[..30]);
-        var createResult = await _groupAdmin.CreateAsync(new Group { Name = groupName }, _ct);
+        var groupName = $"group_{Guid.NewGuid():N}"[..30];
+        var createResult = await _groupAdmin.CreateAsync(new CreateGroup { Name = groupName }, _ct);
         var groupId = createResult.Id!.Value;
 
         var batch = await _import.ImportAsync(
@@ -315,7 +315,7 @@ public sealed class UserImportTests : IAsyncLifetime
 
         batch.Results.ShouldHaveSingleItem().Status.ShouldBe(UserImportStatus.Updated);
 
-        var profile = (await profileAdmin.TryGetAsync(subjectId, _ct)).ShouldNotBeNull();
+        var profile = (await profileAdmin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull();
         profile.Attributes.TryGetValue(attr1Name, out var v1).ShouldBeTrue();
         v1!.TryGetValue<string>(out var s1).ShouldBeTrue();
         s1.ShouldBe("updated");
@@ -323,6 +323,62 @@ public sealed class UserImportTests : IAsyncLifetime
         profile.Attributes.TryGetValue(attr2Name, out var v2).ShouldBeTrue();
         v2!.TryGetValue<string>(out var s2).ShouldBeTrue();
         s2.ShouldBe("new-value");
+    }
+
+    [Fact]
+    public async Task import_fails_a_record_with_a_name_spelled_differently_from_the_schema()
+    {
+        var attrName = AttributeCode.Create($"nick_{Guid.NewGuid():N}"[..20]);
+        await AddDefinitionAsync(_schemaAdmin,
+            new AttributeDefinition { Code = attrName, AttributeType = new ScalarAttributeType(ScalarDataType.String) }, _ct);
+        var schema = await _profileAdmin.GetSchemaAsync(_ct);
+        var misspelled = new AttributeValueCollection(schema);
+        misspelled.Set(AttributeCode.Create(attrName.Value.ToUpperInvariant()), "ally");
+        var exact = new AttributeValueCollection(schema);
+        exact.Set(attrName, "bob");
+        var badSubjectId = UserSubjectId.New();
+        var goodSubjectId = UserSubjectId.New();
+
+        var batch = await _import.ImportAsync(
+            [
+                new UserImportRecord { SubjectId = badSubjectId, ProfileAttributes = misspelled.Validate() },
+                new UserImportRecord { SubjectId = goodSubjectId, ProfileAttributes = exact.Validate() }
+            ],
+            _ct);
+
+        var failed = batch.Results.Single(r => r.SubjectId == badSubjectId);
+        failed.Status.ShouldBe(UserImportStatus.Failed);
+        failed.Error.ShouldNotBeNull().ShouldContain($"'{attrName.Value}'");
+        (await _profileAdmin.GetAsync(badSubjectId, _ct)).Found.ShouldBeFalse();
+        batch.Results.Single(r => r.SubjectId == goodSubjectId).Status.ShouldBe(UserImportStatus.Created);
+    }
+
+    [Fact]
+    public async Task overwrite_fails_a_record_with_a_name_spelled_differently_from_the_schema()
+    {
+        await using var sp = await CreateProviderWithResolver(
+            new LambdaConflictResolver(c => Task.FromResult<UserImportConflictResolution>(new UserImportConflictResolution.Overwrite(c.Record.SubjectId))));
+        var import = sp.GetRequiredService<IUserImporter>();
+        var schemaAdmin = sp.GetRequiredService<ISchemaAdmin>();
+        var profileAdmin = sp.GetRequiredService<IUserProfileAdmin>();
+        var attrName = AttributeCode.Create($"nick_{Guid.NewGuid():N}"[..20]);
+        await AddDefinitionAsync(schemaAdmin,
+            new AttributeDefinition { Code = attrName, AttributeType = new ScalarAttributeType(ScalarDataType.String) }, _ct);
+        var schema = await profileAdmin.GetSchemaAsync(_ct);
+        var exact = new AttributeValueCollection(schema);
+        exact.Set(attrName, "original");
+        var subjectId = UserSubjectId.New();
+        _ = await import.ImportAsync([new UserImportRecord { SubjectId = subjectId, ProfileAttributes = exact.Validate() }], _ct);
+        var misspelled = new AttributeValueCollection(schema);
+        misspelled.Set(AttributeCode.Create(attrName.Value.ToUpperInvariant()), "updated");
+
+        var batch = await import.ImportAsync(
+            [new UserImportRecord { SubjectId = subjectId, ProfileAttributes = misspelled.Validate() }], _ct);
+
+        var result = batch.Results.ShouldHaveSingleItem();
+        result.Status.ShouldBe(UserImportStatus.Failed);
+        result.Error.ShouldNotBeNull().ShouldContain($"'{attrName.Value}'");
+        (await profileAdmin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull().Attributes[attrName].UntypedValue.ShouldBe("original");
     }
 
     [Fact]
@@ -423,8 +479,8 @@ public sealed class UserImportTests : IAsyncLifetime
 
         // Batch failed atomically ÔåÆ profile should not exist
         batch.Results.ShouldHaveSingleItem().Status.ShouldBe(UserImportStatus.Skipped);
-        var profile = await profileAdmin.TryGetAsync(newSubjectId, _ct);
-        profile.ShouldBeNull();
+        var profile = await profileAdmin.GetAsync(newSubjectId, _ct);
+        profile.Found.ShouldBeFalse();
     }
 
     [Fact]
@@ -507,10 +563,10 @@ public sealed class UserImportTests : IAsyncLifetime
 
             batch.Results.ShouldHaveSingleItem().Status.ShouldBe(UserImportStatus.Created);
             // Existing user was deleted by the resolver
-            var existingProfile = await profileAdmin.TryGetAsync(existingSubjectId, _ct);
-            existingProfile.ShouldBeNull();
+            var existingProfile = await profileAdmin.GetAsync(existingSubjectId, _ct);
+            existingProfile.Found.ShouldBeFalse();
             // Incoming user should have the attribute
-            var incomingProfile = (await profileAdmin.TryGetAsync(incomingSubjectId, _ct)).ShouldNotBeNull();
+            var incomingProfile = (await profileAdmin.GetAsync(incomingSubjectId, _ct)).Item.ShouldNotBeNull();
             incomingProfile.Attributes.ContainsKey(attrName).ShouldBeTrue();
         }
     }

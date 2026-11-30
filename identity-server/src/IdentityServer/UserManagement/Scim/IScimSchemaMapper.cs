@@ -11,8 +11,12 @@ namespace Duende.UserManagement.Scim;
 /// <summary>
 /// Maps a platform <see cref="AttributeDefinition"/> to a SCIM schema attribute
 /// representation. Implement this interface to customise how profile schema attributes
-/// are exposed through the SCIM /Schemas endpoint (e.g. to provide mutability,
-/// returned, or caseExact metadata not yet present on <see cref="AttributeDefinition"/>).
+/// are exposed through the SCIM /Schemas endpoint (e.g. to provide mutability or
+/// returned metadata). <c>caseExact</c> is reported from <see cref="ScalarAttributeType.Casing"/>
+/// on the attribute's scalar type by default.
+/// The endpoint always uses the profile attribute code as the top-level attribute name.
+/// For the <c>userName</c> attribute, SCIM fixes the name, type, required, uniqueness and
+/// mutability; the other metadata is taken from the mapper.
 /// </summary>
 public interface IScimSchemaMapper
 {
@@ -29,7 +33,10 @@ public interface IScimSchemaMapper
 /// </summary>
 public sealed class ScimSchemaAttributeModel
 {
-    /// <summary>The attribute's name.</summary>
+    /// <summary>
+    /// The attribute's name. The /Schemas endpoint ignores this value for top-level attributes
+    /// and uses the profile attribute code instead.
+    /// </summary>
     public required string Name { get; init; }
 
     /// <summary>The attribute's data type (e.g. "string", "boolean", "integer", "decimal", "dateTime").</summary>

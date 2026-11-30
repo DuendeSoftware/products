@@ -1,0 +1,34 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility#flags-to-alter-the-scim-behavior",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility.md",
+    "section": "Flags to alter the SCIM behavior",
+    "label": "Requests made to add a single-value string attribute / Without feature flag",
+    "licence": "MIT"
+  },
+  "scenario": "Entra adds a single-value string attribute (nickName) to a user, sending the request as it is without the aadOptscim062020 flag.",
+  "request": {
+    "method": "PATCH",
+    "path": "/Users/{id}",
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+      ],
+      "Operations": [
+        {
+          "op": "Add",
+          "path": "nickName",
+          "value": "Babs"
+        }
+      ]
+    }
+  },
+  "response": null,
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.nickName": "Babs"
+    },
+    "notes": "expectation ours, from RFC 7644 section 3.5.2. The doc shows only the request body; method and path are ours (PATCH on the resource the attribute belongs to, id left as {id})."
+  }
+}

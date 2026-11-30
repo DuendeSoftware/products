@@ -37,7 +37,7 @@ public sealed class SharedSpacesCacheTests
 
         var admin = node1.App.Services.GetRequiredService<ISpaceAdmin>();
         var space = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Shared Cache Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = OldOrigin }]
@@ -48,7 +48,7 @@ public sealed class SharedSpacesCacheTests
         (await node2.GetSpaceInfoAsync(OldOrigin, _ct)).SpaceId.ShouldBe(spaceId);
 
         var current = await admin.GetAsync(space.Id!, _ct);
-        var config = current.Item!;
+        var config = current.Item!.ToUpdate();
         config.MatchPatterns = [new SpaceMatchPattern { Origin = NewOrigin }];
         (await admin.UpdateAsync(space.Id!, config, current.Version!, _ct)).IsSuccess.ShouldBeTrue();
 

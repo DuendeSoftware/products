@@ -27,4 +27,10 @@ public sealed record ApiResourceListItem
 
     /// <summary>Number of scopes associated with this API resource.</summary>
     public int ScopeCount { get; init; }
+
+    /// <summary>When the API resource was first saved.</summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>The time of the last successful save of the API resource, whether or not any value changed.</summary>
+    public required DateTimeOffset LastUpdated { get; init; }
 }

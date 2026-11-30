@@ -33,4 +33,10 @@ public sealed record ClientListItem
 
     /// <summary>Number of configured redirect URIs.</summary>
     public int RedirectUriCount { get; init; }
+
+    /// <summary>When the client was first saved.</summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>The time of the last successful save of the client, whether or not any value changed.</summary>
+    public required DateTimeOffset LastUpdated { get; init; }
 }

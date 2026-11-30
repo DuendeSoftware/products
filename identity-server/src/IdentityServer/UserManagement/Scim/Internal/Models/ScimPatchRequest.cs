@@ -26,5 +26,5 @@ internal sealed record ScimPatchOperation
     public string? Path { get; init; }
 
     [JsonPropertyName(ScimConstants.Attributes.Value)]
-    public JsonElement? Value { get; init; }
+    public JsonElement Value { get; init; }
 }

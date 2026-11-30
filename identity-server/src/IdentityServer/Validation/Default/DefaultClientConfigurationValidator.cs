@@ -131,6 +131,12 @@ public class DefaultClientConfigurationValidator : IClientConfigurationValidator
             return Task.CompletedTask;
         }
 
+        if (context.Client.MaxPrivateKeyJwtLifetime is { } maxPrivateKeyJwtLifetime && maxPrivateKeyJwtLifetime <= 0)
+        {
+            context.SetError("max private key JWT lifetime is 0 or negative");
+            return Task.CompletedTask;
+        }
+
         return Task.CompletedTask;
     }
 

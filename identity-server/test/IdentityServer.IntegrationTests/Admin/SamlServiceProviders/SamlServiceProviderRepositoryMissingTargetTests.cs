@@ -91,7 +91,7 @@ public sealed class SamlServiceProviderRepositoryMissingTargetTests : IAsyncLife
         var id = createResult.Id!.Value;
         var existing = await repository.TryReadByIdAsync(id, _ct);
         existing.ShouldNotBeNull();
-        var (existingDso, existingVersion) = existing!.Value;
+        var (existingDso, existingVersion, _) = existing!.Value;
 
         var attemptedDso = existingDso with { Enabled = false };
         var vanishedResourceName = $"resource_{Guid.NewGuid():N}";

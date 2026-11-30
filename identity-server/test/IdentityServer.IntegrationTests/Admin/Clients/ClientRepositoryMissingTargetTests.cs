@@ -93,7 +93,7 @@ public sealed class ClientRepositoryMissingTargetTests : IAsyncLifetime
         var id = createResult.Id!.Value;
         var existing = await repository.TryReadByIdAsync(id, _ct);
         existing.ShouldNotBeNull();
-        var (existingDso, existingVersion) = existing!.Value;
+        var (existingDso, existingVersion, _) = existing!.Value;
 
         var attemptedDso = existingDso with { Enabled = false };
         var vanishedScopeName = $"scope_{Guid.NewGuid():N}";

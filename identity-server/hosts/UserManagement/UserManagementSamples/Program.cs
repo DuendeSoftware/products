@@ -2,7 +2,6 @@
 // See LICENSE in the project root for license information.
 
 using System.CommandLine;
-using Projects;
 
 var programName = typeof(Program).Assembly.GetName().Name!.Replace(".", "-", StringComparison.Ordinal);
 
@@ -34,94 +33,96 @@ cmd.SetAction(async cmdLine =>
 
     if (profile is Profile.All or Profile.AuthenticationFlowWithWebComponent)
     {
-        _ = builder.AddProject<AuthenticationFlowWithWebComponent>("authentication-component-flow")
+        _ = builder.AddDotnetProject("authentication-component-flow", "../WebComponent/AuthenticationFlowWithWebComponent/AuthenticationFlowWithWebComponent.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.All or Profile.ExternalAuthentication)
     {
-        _ = builder.AddProject<ExternalAuthentication>("external-authentication")
+        _ = builder.AddDotnetProject("external-authentication", "../ExternalAuthentication/ExternalAuthentication.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.All or Profile.MfaStepUp)
     {
-        _ = builder.AddProject<MfaStepUp>("mfa-step-up")
+        _ = builder.AddDotnetProject("mfa-step-up", "../MfaStepUp/MfaStepUp.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.All or Profile.OtpAuthentication)
     {
-        _ = builder.AddProject<OtpAuthentication>("otp-authentication")
+        _ = builder.AddDotnetProject("otp-authentication", "../OtpAuthentication/OtpAuthentication.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.All or Profile.OtpIdentityServer)
     {
-        var otpIdentityServer = builder.AddProject<OtpIdentityServer>("otp-identity-server", launchProfileName: "https")
+        var otpIdentityServer = builder.AddDotnetProject("otp-identity-server", "../OtpIdentityServer/OtpIdentityServer.csproj",
+                options => options.LaunchProfileName = "https")
             .WithReference(db, "pgsql")
             .WithEndpoint("https", endpoint => endpoint.IsProxied = false)
             .WaitFor(db);
 
-        _ = builder.AddProject<SimpleWebApp>("simple-web-app", launchProfileName: "https")
+        _ = builder.AddDotnetProject("simple-web-app", "../SimpleWebApp/SimpleWebApp.csproj",
+                options => options.LaunchProfileName = "https")
             .WithEndpoint("https", endpoint => endpoint.IsProxied = false)
             .WaitFor(otpIdentityServer);
     }
 
     if (profile is Profile.All or Profile.PasswordValidation)
     {
-        _ = builder.AddProject<PasswordValidation>("password-validation")
+        _ = builder.AddDotnetProject("password-validation", "../PasswordValidation/PasswordValidation.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.All or Profile.PasskeyAuthentication)
     {
-        _ = builder.AddProject<PasskeyAuthentication>("passkey-authentication")
+        _ = builder.AddDotnetProject("passkey-authentication", "../PasskeyAuthentication/PasskeyAuthentication.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.All or Profile.PasskeyAuthenticationAs2FA)
     {
-        _ = builder.AddProject<PasskeyAuthenticationAs2FA>("passkey-authentication-as-2fa")
+        _ = builder.AddDotnetProject("passkey-authentication-as-2fa", "../PasskeyAuthenticationAs2FA/PasskeyAuthenticationAs2FA.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.All or Profile.PasskeyAuthenticationSdk)
     {
-        _ = builder.AddProject<PasskeyAuthentication_Sdk>("passkey-authentication-sdk")
+        _ = builder.AddDotnetProject("passkey-authentication-sdk", "../PasskeyAuthentication.Sdk/PasskeyAuthentication.Sdk.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.All or Profile.TotpAuthentication)
     {
-        _ = builder.AddProject<TotpAuthentication>("totp-authentication")
+        _ = builder.AddDotnetProject("totp-authentication", "../TotpAuthentication/TotpAuthentication.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.UserSearch)
     {
-        _ = builder.AddProject<UserSearch>("user-search")
+        _ = builder.AddDotnetProject("user-search", "../UserSearch/UserSearch.csproj")
             .WithReference(db, "pgsql")
             .WaitFor(db);
     }
 
     if (profile is Profile.All or Profile.UserManagement)
     {
-        _ = builder.AddProject<PlatformUserManagementApp>("platform-user-management-app")
+        _ = builder.AddDotnetProject("platform-user-management-app", "../PlatformUserManagementApp/PlatformUserManagementApp.csproj")
             .WithSmtp(smtpEndpoint)
             .WithReference(db, "pgsql")
             .WaitFor(db);
 
-        _ = builder.AddProject<AspNetIdentityApp>("aspnet-identity-app")
+        _ = builder.AddDotnetProject("aspnet-identity-app", "../AspNetIdentityApp/AspNetIdentityApp.csproj")
             .WithSmtp(smtpEndpoint)
             .WithReference(db, "pgsql")
             .WaitFor(db);

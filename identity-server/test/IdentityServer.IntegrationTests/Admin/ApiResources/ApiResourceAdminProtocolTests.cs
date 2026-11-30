@@ -57,11 +57,7 @@ public sealed class ApiResourceAdminProtocolTests(WebServerFixture webApp)
 
         var secretResult = await fixture.ApiResourceAdmin.CreateSecretAsync(
             createResult.Id!,
-            thumbprint!,
-            null,
-            null,
-            null,
-            IdentityServerConstants.SecretTypes.X509CertificateThumbprint,
+            new CreateApiResourceSecret { PlaintextValue = thumbprint!, Type = IdentityServerConstants.SecretTypes.X509CertificateThumbprint },
             _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecretAsync failed: {secretResult}");
 
@@ -129,11 +125,7 @@ public sealed class ApiResourceAdminProtocolTests(WebServerFixture webApp)
 
         var secretResult = await fixture.ApiResourceAdmin.CreateSecretAsync(
             createResult.Id!,
-            publicJwkJson,
-            null,
-            null,
-            null,
-            IdentityServerConstants.SecretTypes.JsonWebKey,
+            new CreateApiResourceSecret { PlaintextValue = publicJwkJson, Type = IdentityServerConstants.SecretTypes.JsonWebKey },
             _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecretAsync failed: {secretResult}");
 
@@ -208,11 +200,7 @@ public sealed class ApiResourceAdminProtocolTests(WebServerFixture webApp)
 
         var secretResult = await fixture.ApiResourceAdmin.CreateSecretAsync(
             createResult.Id!,
-            publicCertBase64,
-            null,
-            null,
-            null,
-            IdentityServerConstants.SecretTypes.X509CertificateBase64,
+            new CreateApiResourceSecret { PlaintextValue = publicCertBase64, Type = IdentityServerConstants.SecretTypes.X509CertificateBase64 },
             _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecretAsync failed: {secretResult}");
 

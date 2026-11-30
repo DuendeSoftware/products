@@ -113,6 +113,76 @@ public class ClientConfigurationValidation
 
     [Fact]
     [Trait("Category", Category)]
+    public async Task Zero_max_private_key_jwt_lifetime_should_fail()
+    {
+        var client = new Client
+        {
+            ClientId = "id",
+            AllowedGrantTypes = GrantTypes.ResourceOwnerPassword,
+            RequireClientSecret = false,
+            AllowedScopes = { "foo" },
+
+            MaxPrivateKeyJwtLifetime = 0
+        };
+
+        await ShouldFailAsync(client, "max private key JWT lifetime is 0 or negative");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task Negative_max_private_key_jwt_lifetime_should_fail()
+    {
+        var client = new Client
+        {
+            ClientId = "id",
+            AllowedGrantTypes = GrantTypes.ResourceOwnerPassword,
+            RequireClientSecret = false,
+            AllowedScopes = { "foo" },
+
+            MaxPrivateKeyJwtLifetime = -1
+        };
+
+        await ShouldFailAsync(client, "max private key JWT lifetime is 0 or negative");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task Null_max_private_key_jwt_lifetime_should_succeed()
+    {
+        var client = new Client
+        {
+            ClientId = "id",
+            AllowedGrantTypes = GrantTypes.ResourceOwnerPassword,
+            RequireClientSecret = false,
+            AllowedScopes = { "foo" },
+
+            MaxPrivateKeyJwtLifetime = null
+        };
+
+        var context = await ValidateAsync(client);
+        context.IsValid.ShouldBeTrue();
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task Positive_max_private_key_jwt_lifetime_should_succeed()
+    {
+        var client = new Client
+        {
+            ClientId = "id",
+            AllowedGrantTypes = GrantTypes.ResourceOwnerPassword,
+            RequireClientSecret = false,
+            AllowedScopes = { "foo" },
+
+            MaxPrivateKeyJwtLifetime = 60
+        };
+
+        var context = await ValidateAsync(client);
+        context.IsValid.ShouldBeTrue();
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
     public async Task Missing_allowed_grant_type_should_fail()
     {
         var client = new Client

@@ -59,7 +59,8 @@ public sealed class ScimDevAuthenticationHandler(
             return Task.FromResult(AuthenticateResult.Fail("Invalid bearer token."));
         }
 
-        var claims = new[] { new Claim(ClaimTypes.NameIdentifier, "scim.dev") };
+        // Cursor pagination binds cursors to an issuer-qualified caller, so the default issuer is not enough.
+        var claims = new[] { new Claim(ClaimTypes.NameIdentifier, "scim.dev", ClaimValueTypes.String, Scheme.Name) };
         var identity = new ClaimsIdentity(claims, Scheme.Name);
         var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name);
         return Task.FromResult(AuthenticateResult.Success(ticket));

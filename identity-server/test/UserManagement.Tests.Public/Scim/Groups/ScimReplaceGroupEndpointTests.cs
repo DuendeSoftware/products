@@ -4,6 +4,8 @@
 using System.Net;
 using System.Text.Json;
 using Duende.UserManagement;
+using Duende.UserManagement.Internal.Storage;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Duende.Platform.UserManagement.Scim.Groups;
 
@@ -123,6 +125,65 @@ public sealed class ScimReplaceGroupEndpointTests(ITestOutputHelper output, WebS
             $"{ScimGroupHttpClient.GroupsRoute}/{id}", ScimGroupHttpClient.ScimJsonContent(payload));
 
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task Replace_group_ignores_id_and_meta_in_body()
+    {
+        await Fixture.InitializeAsync();
+        var (createResponse, createBody) = await Fixture.GroupClient.CreateGroupAsync("IgnoreIdMeta");
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimGroupHttpClient.GetGroupId(createBody);
+
+        var payload = new
+        {
+            schemas = new[] { ScimGroupHttpClient.GroupSchemaUrn },
+            id = "some-other-id",
+            displayName = "IgnoreIdMetaV2",
+            meta = new { resourceType = "Group", location = "https://example.com/other" }
+        };
+        var response = await Fixture.GroupClient.PutAsync(
+            $"{ScimGroupHttpClient.GroupsRoute}/{id}", ScimGroupHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("id").GetString().ShouldBe(id);
+        body.RootElement.GetProperty("displayName").GetString().ShouldBe("IgnoreIdMetaV2");
+    }
+
+    [Fact]
+    public async Task when_another_request_creates_a_new_member_first_expect_the_group_is_replaced_with_all_members()
+    {
+        await Fixture.InitializeAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var userRepository = Fixture.Services.GetRequiredService<UserRepository>();
+        var (createResponse, createBody) = await Fixture.GroupClient.CreateGroupAsync("RacedReplace");
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created, "the group to replace is a precondition");
+        var id = ScimGroupHttpClient.GetGroupId(createBody);
+        var memberIds = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid().ToString()).ToArray();
+        var memberCreatedByOtherRequest = memberIds[0];
+        var payload = new
+        {
+            schemas = new[] { ScimGroupHttpClient.GroupSchemaUrn },
+            displayName = "RacedReplace",
+            members = memberIds.Select(memberId => new { value = memberId }).ToArray()
+        };
+
+        using var batchHook = new StorageBatchHook(async batchNumber =>
+        {
+            if (batchNumber == 1)
+            {
+                _ = await userRepository.CreateAsync(UserSubjectId.Create(memberCreatedByOtherRequest), ct);
+            }
+        });
+        var response = await Fixture.GroupClient.PutAsync(
+            $"{ScimGroupHttpClient.GroupsRoute}/{id}", ScimGroupHttpClient.ScimJsonContent(payload), ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, "a user record created by another request just before the group's batch must not fail the replace");
+        using var group = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        var memberIdsOfGroup = group.RootElement.GetProperty("members").EnumerateArray().Select(m => m.GetProperty("value").GetString());
+        memberIdsOfGroup.ShouldBe(memberIds, ignoreOrder: true, "all three members are in the group, including the one another request created");
+        (await userRepository.GetCountAsync(ct)).ShouldBe(3, "each member has exactly one user record");
     }
 
     public async ValueTask DisposeAsync()

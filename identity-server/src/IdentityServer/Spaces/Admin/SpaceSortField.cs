@@ -14,5 +14,11 @@ public enum SpaceSortField
     Name,
 
     /// <summary>Sort by enabled status.</summary>
-    Enabled
+    Enabled,
+
+    /// <summary>Sort by when the space was first saved.</summary>
+    Created,
+
+    /// <summary>Sort by the time of the last successful save of the space, whether or not any value changed.</summary>
+    LastUpdated
 }

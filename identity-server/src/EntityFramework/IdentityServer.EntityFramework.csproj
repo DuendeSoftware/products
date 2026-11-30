@@ -2,7 +2,6 @@
 
   <PropertyGroup>
     <PackageId>Duende.IdentityServer.EntityFramework</PackageId>
-    <TargetFramework>net10.0</TargetFramework>
     <Description>EntityFramework persistence layer for Duende IdentityServer</Description>
     <AssemblyName>Duende.IdentityServer.EntityFramework</AssemblyName>
     <RootNamespace>Duende.IdentityServer.EntityFramework</RootNamespace>

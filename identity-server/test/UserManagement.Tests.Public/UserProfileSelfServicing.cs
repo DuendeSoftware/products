@@ -14,6 +14,7 @@ public sealed class UserProfileSelfServicing : IAsyncLifetime
     private readonly Ct _ct = TestContext.Current.CancellationToken;
     private ISchemaAdmin _schemaAdmin = null!;
     private IUserProfileSelfService _selfService = null!;
+    private IUserAdmin _userAdmin = null!;
     private ServiceProvider _serviceProvider = null!;
 
     public async ValueTask InitializeAsync()
@@ -21,9 +22,24 @@ public sealed class UserProfileSelfServicing : IAsyncLifetime
         _serviceProvider = await UsersServiceProviderFactory.CreateAsync();
         _schemaAdmin = _serviceProvider.GetRequiredService<ISchemaAdmin>();
         _selfService = _serviceProvider.GetRequiredService<IUserProfileSelfService>();
+        _userAdmin = _serviceProvider.GetRequiredService<IUserAdmin>();
     }
 
     public ValueTask DisposeAsync() => _serviceProvider.DisposeAsync();
+
+    [Fact]
+    public async Task Updating_a_profile_of_an_inactive_user_keeps_the_copy_inactive()
+    {
+        var subjectId = (await _selfService.TryCreateAsync(UserSubjectId.New(), ValidatedAttributeValueCollection.Empty, _ct))
+            .ShouldNotBeNull().SubjectId;
+        (await _userAdmin.TrySetIsActiveAsync(subjectId, false, _ct)).ShouldBeTrue();
+
+        _ = (await _selfService.TryUpdateAsync(subjectId, ValidatedAttributeValueCollection.Empty, _ct)).ShouldNotBeNull();
+
+        var profileRepo = _serviceProvider.GetRequiredService<Duende.UserManagement.Profiles.Internal.Storage.UserProfileRepository>();
+        var stored = (await profileRepo.TryReadAsync(subjectId, _ct)).ShouldNotBeNull();
+        stored.UserProfile.IsActive.ShouldBeFalse();
+    }
 
     [Fact]
     public async Task Can_register()
@@ -172,6 +188,22 @@ public sealed class UserProfileSelfServicing : IAsyncLifetime
         var updatedUser = await _selfService.TryUpdateAsync(user.SubjectId, update.Validate(), _ct);
 
         updatedUser.ShouldNotBeNull().Attributes.Values.ShouldContain(replacement);
+    }
+
+    [Fact]
+    public async Task Cannot_update_with_a_name_spelled_differently_from_the_schema()
+    {
+        await TestData.AddAttributeDefinitions(_schemaAdmin, _ct);
+        var schema = await _selfService.GetSchemaAsync(_ct);
+        var attributes = TestData.CreateAttributes(schema);
+        var stringAttribute = attributes.Single(a => a.UntypedValue is string);
+        var user = (await _selfService.TryCreateAsync(UserSubjectId.New(), attributes.Validate(), _ct)).ShouldNotBeNull();
+        var update = user.ToUpdate();
+        update.Set(AttributeCode.Create(stringAttribute.Code.Value.ToUpperInvariant()), "edited");
+
+        _ = await Should.ThrowAsync<ArgumentException>(() => _selfService.TryUpdateAsync(user.SubjectId, update.Validate(), _ct));
+
+        (await _selfService.TryGetAsync(user.SubjectId, _ct)).ShouldNotBeNull().Attributes.Values.ShouldContain(stringAttribute);
     }
 
     [Fact]

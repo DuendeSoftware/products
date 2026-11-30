@@ -111,13 +111,15 @@ await using (var scope = app.Services.CreateAsyncScope())
         var attributes = new AttributeValueCollection(profileSchema);
         attributes.Set(DefaultScimUserSchema.UserName.Code, UserName);
         attributes.Set(DefaultScimUserSchema.DisplayName.Code, DisplayName);
-        attributes.Set(DefaultScimUserSchema.Active.Code, true);
 
-        _ = await profileAdmin.TryAddAsync(
+        var createResult = await profileAdmin.CreateAsync(
             UserSubjectId.New(),
-            attributes.Validate(),
-            cancellationToken) ??
+            attributes,
+            cancellationToken);
+        if (!createResult.IsSuccess)
+        {
             throw new InvalidOperationException($"Failed to create seeded user '{UserName}'.");
+        }
     }
 }
 

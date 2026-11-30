@@ -64,6 +64,7 @@ internal sealed class SamlServiceProviderAdmin(
         return result.Kind switch
         {
             SamlServiceProviderBatchOutcomeKind.Success => SaveResult.Success<SamlServiceProviderId>(id.Value, (DataVersion)(1)),
+            SamlServiceProviderBatchOutcomeKind.AttributeConflict => SaveResult.Failure<SamlServiceProviderId>(result.Error!),
             SamlServiceProviderBatchOutcomeKind.AlreadyExists or SamlServiceProviderBatchOutcomeKind.KeyConflict =>
                 SaveResult.Failure<SamlServiceProviderId>(StorageError.AlreadyExists("samlServiceProvider", serviceProvider.EntityId)),
             SamlServiceProviderBatchOutcomeKind.ScopeDoesNotExist =>
@@ -80,10 +81,10 @@ internal sealed class SamlServiceProviderAdmin(
             return GetResult.NotFound<SamlServiceProviderConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var scopeNames = await repository.GetAllowedScopeNamesAsync(dso.Id, ct);
         var schema = await schemaStore.GetAsync(SchemaId.SamlServiceProvider, ct);
-        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<GetResult<SamlServiceProviderConfiguration>> GetByEntityIdAsync(string entityId, Ct ct)
@@ -94,10 +95,27 @@ internal sealed class SamlServiceProviderAdmin(
             return GetResult.NotFound<SamlServiceProviderConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var scopeNames = await repository.GetAllowedScopeNamesAsync(dso.Id, ct);
         var schema = await schemaStore.GetAsync(SchemaId.SamlServiceProvider, ct);
-        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema, timestamps), (DataVersion)(version));
+    }
+
+    public async Task<GetResult<SamlServiceProviderConfiguration>> GetByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        ArgumentNullException.ThrowIfNull(value);
+
+        var result = await repository.TryReadByAttributeAsync(code, value, ct);
+        if (result is null)
+        {
+            return GetResult.NotFound<SamlServiceProviderConfiguration>();
+        }
+
+        var (dso, version, timestamps) = result.Value;
+        var scopeNames = await repository.GetAllowedScopeNamesAsync(dso.Id, ct);
+        var schema = await schemaStore.GetAsync(SchemaId.SamlServiceProvider, ct);
+        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<SaveResult<SamlServiceProviderId>> UpdateAsync(SamlServiceProviderId id, UpdateSamlServiceProvider serviceProvider, DataVersion expectedVersion, Ct ct)
@@ -150,6 +168,7 @@ internal sealed class SamlServiceProviderAdmin(
             SamlServiceProviderBatchOutcomeKind.Success => SaveResult.Success<SamlServiceProviderId>(idValue, (DataVersion)(expectedVersion.Value + 1)),
             SamlServiceProviderBatchOutcomeKind.UnexpectedVersion => SaveResult.Failure<SamlServiceProviderId>(StorageError.VersionConflict()),
             SamlServiceProviderBatchOutcomeKind.DoesNotExist => SaveResult.Failure<SamlServiceProviderId>(StorageError.NotFound("samlServiceProvider", idValue.ToString())),
+            SamlServiceProviderBatchOutcomeKind.AttributeConflict => SaveResult.Failure<SamlServiceProviderId>(result.Error!),
             SamlServiceProviderBatchOutcomeKind.KeyConflict => SaveResult.Failure<SamlServiceProviderId>(StorageError.AlreadyExists("samlServiceProvider", serviceProvider.EntityId)),
             SamlServiceProviderBatchOutcomeKind.ScopeDoesNotExist =>
                 SaveResult.Failure<SamlServiceProviderId>(StorageError.InvalidValue("AllowedScopes", $"Scope '{result.ScopeName}' does not exist.")),
@@ -171,12 +190,12 @@ internal sealed class SamlServiceProviderAdmin(
 
     public async Task<QueryResult<SamlServiceProviderListItem>> QueryAsync(QueryRequest<SamlServiceProviderFilter, SamlServiceProviderSortField> request, Ct ct)
     {
-        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.ToStorage(), ct));
+        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.Filter, request.Sort, request.Range.ToStorage(), ct));
 
-        var serviceProviderIds = result.Items.Select(dso => dso.Id).ToList();
+        var serviceProviderIds = result.Items.Select(item => item.Dso.Id).ToList();
         var scopeCounts = await repository.CountAllowedScopesByServiceProviderIdsAsync(serviceProviderIds, ct);
 
-        return result.ConvertTo(dso => MapToListItem(dso, scopeCounts.GetValueOrDefault(dso.Id))).ToModel(request.Range);
+        return result.ConvertTo(item => MapToListItem(item.Dso, scopeCounts.GetValueOrDefault(item.Dso.Id), item.Timestamps)).ToModel(request.Range);
     }
 
     // === Common input shape shared by Create/Update ===
@@ -394,6 +413,11 @@ internal sealed class SamlServiceProviderAdmin(
             return StorageError.ValidationFailed(string.Join("; ", errors));
         }
 
+        if (ExtendedAttributeStorage.ValidateIndexable(schemaId, schema, sp.ExtendedProperties) is { } indexError)
+        {
+            return indexError;
+        }
+
         return null;
     }
 
@@ -600,7 +624,7 @@ internal sealed class SamlServiceProviderAdmin(
 
     // === Mapping: DSO → Configuration ===
 
-    private static SamlServiceProviderConfiguration MapToConfiguration(SamlServiceProviderDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema) =>
+    private static SamlServiceProviderConfiguration MapToConfiguration(SamlServiceProviderDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             EntityId = dso.EntityId,
@@ -675,10 +699,12 @@ internal sealed class SamlServiceProviderAdmin(
             AllowedSignatureAlgorithms = [.. dso.AllowedSignatureAlgorithms],
 
             // Extended properties
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList()
+            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList(),
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 
-    private static SamlServiceProviderListItem MapToListItem(SamlServiceProviderDso.V1 dso, int allowedScopeCount) =>
+    private static SamlServiceProviderListItem MapToListItem(SamlServiceProviderDso.V1 dso, int allowedScopeCount, EntityTimestamps timestamps) =>
         new()
         {
             Id = dso.Id,
@@ -687,6 +713,8 @@ internal sealed class SamlServiceProviderAdmin(
             Enabled = dso.Enabled,
             Description = dso.Description,
             CertificateCount = dso.Certificates.Count,
-            AllowedScopeCount = allowedScopeCount
+            AllowedScopeCount = allowedScopeCount,
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 }

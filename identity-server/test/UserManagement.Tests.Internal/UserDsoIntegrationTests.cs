@@ -3,6 +3,10 @@
 
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.DataExtensions.Internal;
+using Duende.Platform.UserManagement.Passkeys.Fixtures;
+using Duende.Storage;
+using Duende.Storage.Internal;
+using Duende.Storage.Internal.Operations;
 using Duende.UserManagement;
 using Duende.UserManagement.Authentication;
 using Duende.UserManagement.Authentication.External;
@@ -104,8 +108,8 @@ public sealed class UserDsoIntegrationTests : IAsyncDisposable
     public async Task assigning_group_creates_user_dso_if_not_exists()
     {
         var subjectId = UserSubjectId.New();
-        var groupName = GroupName.Create($"group-{Guid.NewGuid():N}");
-        var groupResult = await _groupAdmin.CreateAsync(new Group { Name = groupName }, _ct);
+        var groupName = $"group-{Guid.NewGuid():N}";
+        var groupResult = await _groupAdmin.CreateAsync(new CreateGroup { Name = groupName }, _ct);
         groupResult.IsSuccess.ShouldBeTrue();
 
         (await _membershipAdmin.AssignGroupAsync(subjectId, groupResult.Id!.Value, _ct)).IsSuccess.ShouldBeTrue();
@@ -114,5 +118,91 @@ public sealed class UserDsoIntegrationTests : IAsyncDisposable
 
         _ = user.ShouldNotBeNull();
         user!.Value.User.SubjectId.ShouldBe(subjectId.Value);
+    }
+
+    [Fact]
+    public async Task existing_v1_user_is_read_as_active()
+    {
+        var subjectId = UserSubjectId.New();
+        var id = UuidV7.New();
+        var factory = _serviceProvider.GetRequiredService<IPartitionedStorageFactory>();
+        var storage = await factory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        var created = await storage.CreateAsync(
+            id,
+            new UserDso.V1(id.Value, subjectId.Value, []),
+            [DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId))],
+            [],
+            Expiration.NoExpiration,
+            [],
+            _ct);
+        created.ShouldBe(CreateResult.Success);
+
+        (await _userAdmin.TryGetIsActiveAsync(subjectId, _ct)).ShouldBe(true);
+        (await _userRepository.TryReadAsync(subjectId, _ct))!.Value.User.IsActive.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task v1_user_is_rewritten_as_v2_when_active_state_changes()
+    {
+        var subjectId = UserSubjectId.New();
+        var id = UuidV7.New();
+        var factory = _serviceProvider.GetRequiredService<IPartitionedStorageFactory>();
+        var storage = await factory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        _ = await storage.CreateAsync(
+            id,
+            new UserDso.V1(id.Value, subjectId.Value, []),
+            [DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId))],
+            [],
+            Expiration.NoExpiration,
+            [],
+            _ct);
+
+        (await _userAdmin.TrySetIsActiveAsync(subjectId, false, _ct)).ShouldBeTrue();
+
+        var stored = await storage.TryReadAsync(UserDso.EntityType, DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId)), _ct);
+        stored.Dso.ShouldBeOfType<UserDso.V2>().IsActive.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task profile_and_authenticator_writes_preserve_inactive_state()
+    {
+        var subjectId = UserSubjectId.New();
+        _ = (await _profileSelfService.TryCreateAsync(subjectId, new AttributeValueCollection(AttributeSchemaFactory.Empty).Validate(), _ct)).ShouldNotBeNull();
+        (await _userAdmin.TrySetIsActiveAsync(subjectId, false, _ct)).ShouldBeTrue();
+
+        // Profile update rewrites the user DSO
+        _ = (await _profileSelfService.TryUpdateAsync(subjectId, new AttributeValueCollection(AttributeSchemaFactory.Empty).Validate(), _ct)).ShouldNotBeNull();
+        (await _userAdmin.TryGetIsActiveAsync(subjectId, _ct)).ShouldBe(false);
+
+        // Creating authenticators for an existing user rewrites the user DSO
+        _ = (await _userAdmin.Authenticators.TryAddAsync(subjectId, [TestData.CreateOtpAddress()], [], _ct)).ShouldNotBeNull();
+        (await _userAdmin.TryGetIsActiveAsync(subjectId, _ct)).ShouldBe(false);
+
+        // Updating authenticators rewrites the user DSO again
+        (await _userAdmin.Authenticators.TryAddOtpAddressesAsync(subjectId, [TestData.CreateOtpAddress()], _ct)).ShouldBeTrue();
+        (await _userAdmin.TryGetIsActiveAsync(subjectId, _ct)).ShouldBe(false);
+        var user = (await _userRepository.TryReadAsync(subjectId, _ct))!.Value.User;
+        user.IsActive.ShouldBeFalse();
+        user.Aspects.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task user_with_no_user_record_is_treated_as_inactive()
+    {
+        // Authenticators are kept, but the user DSO itself is gone (for example, deleted directly
+        // in storage outside IUserAdmin.TryRemoveAsync, which would also remove the authenticators).
+        var address = TestExternalAuthenticatorAddress();
+        var subjectId = (await _externalAuthenticator.TryAuthenticateAsync(address, _ct)).ShouldBeOfType<ExternalAuthenticationResult.Success>().UserSubjectId;
+        (await _userRepository.TryReadAsync(subjectId, _ct)).ShouldNotBeNull();
+
+        var factory = _serviceProvider.GetRequiredService<IPartitionedStorageFactory>();
+        var storage = await factory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        var batchResult = await storage.ExecuteBatchAsync([UserRepository.DeleteBatchOperation(subjectId)], [], _ct);
+        batchResult.Success.ShouldBeTrue();
+        (await _userRepository.TryReadAsync(subjectId, _ct)).ShouldBeNull();
+
+        (await _userAdmin.TryGetIsActiveAsync(subjectId, _ct)).ShouldBeNull();
+        var result = await _externalAuthenticator.TryAuthenticateAsync(address, _ct);
+        _ = result.ShouldBeOfType<ExternalAuthenticationResult.Failure>();
     }
 }

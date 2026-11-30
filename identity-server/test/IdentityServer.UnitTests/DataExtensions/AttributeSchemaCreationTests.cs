@@ -384,4 +384,43 @@ public sealed class AttributeSchemaCreationTests
 
         _ = ex.ShouldBeOfType<ArgumentException>();
     }
+
+    [Fact]
+    public void add_attribute_definition_rejects_unique_list_attribute()
+    {
+        var schema = AttributeSchema.Load([], []);
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("tags"),
+            AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String)),
+            Description = Desc,
+            IsUnique = true
+        };
+
+        var added = schema.AddAttributeDefinition(definition);
+
+        added.ShouldBeFalse();
+        schema.AttributeDefinitions.ShouldNotContainKey(definition.Code);
+    }
+
+    [Fact]
+    public void add_attribute_definition_rejects_unique_complex_attribute()
+    {
+        var schema = AttributeSchema.Load([], []);
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("address"),
+            AttributeType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+            {
+                [AttributeCode.Create("city")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+            }),
+            Description = Desc,
+            IsUnique = true
+        };
+
+        var added = schema.AddAttributeDefinition(definition);
+
+        added.ShouldBeFalse();
+        schema.AttributeDefinitions.ShouldNotContainKey(definition.Code);
+    }
 }

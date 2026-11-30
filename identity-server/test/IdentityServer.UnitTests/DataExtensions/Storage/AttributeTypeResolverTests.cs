@@ -4,6 +4,8 @@
 
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.DataExtensions.Internal.Storage;
+using Duende.IdentityServer.Models;
+using Duende.Storage.Internal.Querying;
 using Duende.Storage.Internal.Querying.Fields;
 
 namespace IdentityServer.UnitTests.DataExtensions.Storage;
@@ -117,28 +119,16 @@ public static class AttributeTypeResolverTests
         _ = field.ShouldBeOfType<NumberField>();
     }
 
-    // --- Built-in username ---
+    // --- userName (schema attribute only) ---
 
     [Fact]
-    public static void username_resolves_to_string_field()
+    public static void username_is_unknown_without_a_schema_attribute()
     {
-        var resolver = ResolverWith(); // no schema definitions needed
+        var resolver = ResolverWith(); // no schema definitions
 
-        var field = resolver.ResolveField("userName");
+        var ex = Record.Exception(() => resolver.ResolveField("userName"));
 
-        _ = field.ShouldBeOfType<StringField>();
-        field.Path.ShouldBe("USERNAME");
-    }
-
-    [Fact]
-    public static void username_case_insensitive()
-    {
-        var resolver = ResolverWith();
-
-        var field = resolver.ResolveField("USERNAME");
-
-        _ = field.ShouldBeOfType<StringField>();
-        field.Path.ShouldBe("USERNAME");
+        _ = ex.ShouldBeOfType<InvalidQueryException>();
     }
 
     // --- Case normalization ---
@@ -274,7 +264,7 @@ public static class AttributeTypeResolverTests
 
         var ex = Record.Exception(() => resolver.ResolveField("nosuchattr"));
 
-        _ = ex.ShouldBeOfType<NotSupportedException>();
+        _ = ex.ShouldBeOfType<InvalidQueryException>();
         ex.Message.ShouldContain("nosuchattr");
     }
 
@@ -294,7 +284,7 @@ public static class AttributeTypeResolverTests
 
         var ex = Record.Exception(() => resolver.ResolveField("address.country"));
 
-        _ = ex.ShouldBeOfType<NotSupportedException>();
+        _ = ex.ShouldBeOfType<InvalidQueryException>();
         ex.Message.ShouldContain("country");
     }
 
@@ -314,7 +304,7 @@ public static class AttributeTypeResolverTests
 
         var ex = Record.Exception(() => resolver.ResolveField("address"));
 
-        _ = ex.ShouldBeOfType<NotSupportedException>();
+        _ = ex.ShouldBeOfType<InvalidQueryException>();
         ex.Message.ShouldContain("complex");
     }
 
@@ -331,7 +321,7 @@ public static class AttributeTypeResolverTests
 
         var ex = Record.Exception(() => resolver.ResolveField("displayname.sub"));
 
-        _ = ex.ShouldBeOfType<NotSupportedException>();
+        _ = ex.ShouldBeOfType<InvalidQueryException>();
         ex.Message.ShouldContain("sub");
     }
 
@@ -343,7 +333,7 @@ public static class AttributeTypeResolverTests
         // The field is treated as unknown because it is not defined in the schema.
         var ex = Record.Exception(() => resolver.ResolveField("INVALID_NAME"));
 
-        _ = ex.ShouldBeOfType<NotSupportedException>();
+        _ = ex.ShouldBeOfType<InvalidQueryException>();
     }
 
     [Fact]
@@ -360,8 +350,30 @@ public static class AttributeTypeResolverTests
 
         var ex = Record.Exception(() => resolver.ResolveField("secret"));
 
-        _ = ex.ShouldBeOfType<NotSupportedException>();
+        _ = ex.ShouldBeOfType<InvalidQueryException>();
         ex.Message.ShouldContain("secret");
+    }
+
+    // --- System fields ---
+
+    [Fact]
+    public static void system_created_field_is_case_insensitive()
+    {
+        var resolver = ResolverWith();
+
+        var field = resolver.ResolveField("Created_At");
+
+        field.Path.ShouldBe(SystemFields.CreatedAtField.Path);
+    }
+
+    [Fact]
+    public static void system_last_updated_field_is_case_insensitive()
+    {
+        var resolver = ResolverWith();
+
+        var field = resolver.ResolveField("Last_Updated_At");
+
+        field.Path.ShouldBe(SystemFields.LastUpdatedAtField.Path);
     }
 
     [Fact]

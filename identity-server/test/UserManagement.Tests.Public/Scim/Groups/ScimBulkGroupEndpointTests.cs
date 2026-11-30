@@ -101,6 +101,125 @@ public sealed class ScimBulkGroupEndpointTests(ITestOutputHelper output, WebServ
         body.RootElement.GetProperty("Operations")[0].GetProperty("status").GetString().ShouldBe("200");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task bulk_patch_group_setting_members_to_null_clears_membership(bool withPath)
+    {
+        await Fixture.InitializeAsync();
+        var userId = await Fixture.CreateUserAsync($"bulk-null-members-{withPath}");
+        var (_, createBody) = await Fixture.GroupClient.CreateGroupAsync("Bulk Null Members", [userId]);
+        var groupId = ScimGroupHttpClient.GetGroupId(createBody);
+
+        var clear = withPath
+            ? new Dictionary<string, object?> { ["op"] = "replace", ["path"] = "members", ["value"] = null }
+            : new Dictionary<string, object?> { ["op"] = "replace", ["value"] = new { members = (string?)null } };
+        var (response, body) = await Fixture.Client.BulkAsync(new
+        {
+            schemas = new[] { ScimHttpClient.BulkRequestSchemaUrn },
+            Operations = new[]
+            {
+                new
+                {
+                    method = "PATCH",
+                    path = $"/Groups/{groupId}",
+                    data = new
+                    {
+                        schemas = new[] { ScimHttpClient.PatchOpSchemaUrn },
+                        Operations = new[] { clear }
+                    }
+                }
+            }
+        });
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        body.RootElement.GetProperty("Operations")[0].GetProperty("status").GetString().ShouldBe("200");
+        var getResponse = await Fixture.GroupClient.GetAsync($"{ScimGroupHttpClient.GroupsRoute}/{groupId}");
+        using var stored = await System.Text.Json.JsonDocument.ParseAsync(await getResponse.Content.ReadAsStreamAsync());
+        stored.RootElement.TryGetProperty("members", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task bulk_patch_group_add_null_members_leaves_membership_unchanged_and_applies_rest()
+    {
+        await Fixture.InitializeAsync();
+        var userId = await Fixture.CreateUserAsync("bulk-add-null-members-existing");
+        var (_, createBody) = await Fixture.GroupClient.CreateGroupAsync("Bulk Add Null Members", [userId]);
+        var groupId = ScimGroupHttpClient.GetGroupId(createBody);
+
+        var (response, body) = await Fixture.Client.BulkAsync(new
+        {
+            schemas = new[] { ScimHttpClient.BulkRequestSchemaUrn },
+            Operations = new object[]
+            {
+                new
+                {
+                    method = "PATCH",
+                    path = $"/Groups/{groupId}",
+                    data = new
+                    {
+                        schemas = new[] { ScimHttpClient.PatchOpSchemaUrn },
+                        Operations = new object[]
+                        {
+                            new Dictionary<string, object?> { ["op"] = "add", ["path"] = "members", ["value"] = null },
+                            new { op = "replace", path = "displayName", value = "Bulk Add Null Members Renamed" }
+                        }
+                    }
+                }
+            }
+        });
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        body.RootElement.GetProperty("Operations")[0].GetProperty("status").GetString().ShouldBe("200");
+        var getResponse = await Fixture.GroupClient.GetAsync($"{ScimGroupHttpClient.GroupsRoute}/{groupId}");
+        using var stored = await System.Text.Json.JsonDocument.ParseAsync(await getResponse.Content.ReadAsStreamAsync());
+        stored.RootElement.GetProperty("displayName").GetString().ShouldBe("Bulk Add Null Members Renamed");
+        var members = stored.RootElement.GetProperty("members").EnumerateArray().ToList();
+        members.Count.ShouldBe(1);
+        members.Select(m => m.GetProperty("value").GetString()).ShouldContain(userId);
+    }
+
+    [Fact]
+    public async Task bulk_patch_group_add_members_with_missing_value_returns_400_invalid_value_and_leaves_membership_unchanged()
+    {
+        await Fixture.InitializeAsync();
+        var userId = await Fixture.CreateUserAsync("bulk-add-missing-value-existing");
+        var (_, createBody) = await Fixture.GroupClient.CreateGroupAsync("Bulk Add Missing Value Members", [userId]);
+        var groupId = ScimGroupHttpClient.GetGroupId(createBody);
+
+        var (response, body) = await Fixture.Client.BulkAsync(new
+        {
+            schemas = new[] { ScimHttpClient.BulkRequestSchemaUrn },
+            Operations = new object[]
+            {
+                new
+                {
+                    method = "PATCH",
+                    path = $"/Groups/{groupId}",
+                    data = new
+                    {
+                        schemas = new[] { ScimHttpClient.PatchOpSchemaUrn },
+                        Operations = new object[]
+                        {
+                            new Dictionary<string, object?> { ["op"] = "add", ["path"] = "members" }
+                        }
+                    }
+                }
+            }
+        });
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var operations = body.RootElement.GetProperty("Operations");
+        operations[0].GetProperty("status").GetString().ShouldBe("400");
+        operations[0].GetProperty("response").GetProperty("scimType").GetString().ShouldBe("invalidValue");
+
+        var getResponse = await Fixture.GroupClient.GetAsync($"{ScimGroupHttpClient.GroupsRoute}/{groupId}");
+        using var stored = await System.Text.Json.JsonDocument.ParseAsync(await getResponse.Content.ReadAsStreamAsync());
+        var members = stored.RootElement.GetProperty("members").EnumerateArray().ToList();
+        members.Count.ShouldBe(1);
+        members.Select(m => m.GetProperty("value").GetString()).ShouldContain(userId);
+    }
+
     [Fact]
     public async Task bulk_delete_group_returns_204_operation_status()
     {

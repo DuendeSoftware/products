@@ -64,7 +64,7 @@ internal partial class Spaces : IScenario
         await _identityServer.App.Services.GetRequiredService<IStorageInstanceSchema>().MigrateAsync(ct);
 
         var spaceAdmin = _identityServer.App.Services.GetRequiredService<ISpaceAdmin>();
-        await spaceAdmin.CreateAsync(new CreateSpaceConfiguration()
+        await spaceAdmin.CreateAsync(new CreateSpace()
         {
             Name = "space1",
             MatchPatterns = [new SpaceMatchPattern()
@@ -73,7 +73,7 @@ internal partial class Spaces : IScenario
             }]
         }, ct);
 
-        await spaceAdmin.CreateAsync(new CreateSpaceConfiguration()
+        await spaceAdmin.CreateAsync(new CreateSpace()
         {
             Name = "space2",
             MatchPatterns = [new SpaceMatchPattern()

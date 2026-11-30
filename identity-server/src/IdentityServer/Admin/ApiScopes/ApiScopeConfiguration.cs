@@ -61,6 +61,18 @@ public sealed class ApiScopeConfiguration
     public IReadOnlyCollection<AttributeValue> ExtendedProperties { get; init; } = [];
 
     /// <summary>
+    /// When the API scope was first saved. System-maintained; not settable through <see cref="ToUpdate"/> or
+    /// <see cref="ToCreate"/>.
+    /// </summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>
+    /// The time of the last successful save of the API scope, whether or not any value changed.
+    /// System-maintained; not settable through <see cref="ToUpdate"/> or <see cref="ToCreate"/>.
+    /// </summary>
+    public required DateTimeOffset LastUpdated { get; init; }
+
+    /// <summary>
     /// Creates an update model from this configuration.
     /// </summary>
     public UpdateApiScope ToUpdate() => new()

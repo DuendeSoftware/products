@@ -4,7 +4,6 @@
     <PackageId>Duende.IdentityServer.EntityFramework.Storage</PackageId>
     <AssemblyName>Duende.IdentityServer.EntityFramework.Storage</AssemblyName>
     <RootNamespace>Duende.IdentityServer.EntityFramework.Storage</RootNamespace>
-    <TargetFramework>net10.0</TargetFramework>
     <Description>EntityFramework persistence layer for Duende IdentityServer</Description>
   </PropertyGroup>
 

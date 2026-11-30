@@ -48,12 +48,14 @@ internal static class ScimGroupAttributeProjection
     {
         var includeDisplayName = attributes.Contains(ScimConstants.Attributes.DisplayName);
         var includeMembers = attributes.Contains(ScimConstants.Attributes.Members);
+        var includeExternalId = attributes.Contains(ScimConstants.Attributes.ExternalId);
 
         return resource with
         {
             DisplayName = includeDisplayName || AlwaysReturned.Contains(ScimConstants.Attributes.DisplayName)
                 ? resource.DisplayName
                 : null,
+            ExternalId = includeExternalId ? resource.ExternalId : null,
             Members = includeMembers ? resource.Members : null
         };
     }
@@ -62,12 +64,14 @@ internal static class ScimGroupAttributeProjection
     {
         var excludeDisplayName = excludedAttributes.Contains(ScimConstants.Attributes.DisplayName)
                                  && !AlwaysReturned.Contains(ScimConstants.Attributes.DisplayName);
+        var excludeExternalId = excludedAttributes.Contains(ScimConstants.Attributes.ExternalId);
         var excludeMembers = excludedAttributes.Contains(ScimConstants.Attributes.Members)
                              && !AlwaysReturned.Contains(ScimConstants.Attributes.Members);
 
         return resource with
         {
             DisplayName = excludeDisplayName ? null : resource.DisplayName,
+            ExternalId = excludeExternalId ? null : resource.ExternalId,
             Members = excludeMembers ? null : resource.Members
         };
     }

@@ -1,0 +1,26 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#delete-a-specific-group",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Delete a specific Group",
+    "requestBlock": 32,
+    "responseBlock": 33,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta deletes a pushed group.",
+  "request": {
+    "method": "DELETE",
+    "path": "/scim/v2/Groups/3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    }
+  },
+  "response": {
+    "status": 204
+  },
+  "expect": {
+    "status": 204,
+    "fields": {}
+  }
+}

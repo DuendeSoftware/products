@@ -1,0 +1,48 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#create-groups",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Create Groups",
+    "requestBlock": 18,
+    "responseBlock": 19,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta pushes a group with an empty members array.",
+  "request": {
+    "method": "POST",
+    "path": "/scim/v2/Groups",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    },
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group"
+      ],
+      "displayName": "Engineering Pushed",
+      "members": []
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group"
+      ],
+      "id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+      "displayName": "Engineering Pushed",
+      "members": [],
+      "meta": {
+        "resourceType": "Group"
+      }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "fields": {
+      "$.id": "<present>",
+      "$.displayName": "Engineering Pushed",
+      "$.members": []
+    }
+  }
+}

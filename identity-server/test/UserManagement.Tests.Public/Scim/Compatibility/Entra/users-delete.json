@@ -1,0 +1,20 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#delete-user",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Delete User",
+    "licence": "MIT"
+  },
+  "scenario": "Entra deletes a user.",
+  "request": {
+    "method": "DELETE",
+    "path": "/Users/5171a35d82074e068ce2"
+  },
+  "response": {
+    "status": 204
+  },
+  "expect": {
+    "status": 204,
+    "fields": {}
+  }
+}

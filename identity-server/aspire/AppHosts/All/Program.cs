@@ -2,13 +2,14 @@
 // See LICENSE in the project root for license information.
 
 using AppHosts.All;
+using Aspire.Hosting.Dotnet;
 using Microsoft.Extensions.Configuration;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
 // Create a collection of the project resources to be used by the orchestrator
 // This will allow us to refer back to the projects when setting up references.
-var projectRegistry = new Dictionary<string, IResourceBuilder<ProjectResource>>();
+var projectRegistry = new Dictionary<string, IResourceBuilder<DotnetProjectResource>>();
 
 // Configure options
 var appConfig = builder.Configuration
@@ -28,10 +29,10 @@ builder.Build().Run();
 void ConfigureIdentityServerHosts()
 {
     // These hosts don't require additional infrastructure
-    if (HostIsEnabled(nameof(Projects.Host_Main10)))
+    if (HostIsEnabled("Host_Main10"))
     {
         var hostMain = builder
-            .AddProject<Projects.Host_Main10>("is-host")
+            .AddDotnetProject("is-host", "../../../hosts/Main10/Host.Main10.csproj")
             .WithHttpHealthCheck(path: "/.well-known/openid-configuration");
 
         projectRegistry.Add("is-host", hostMain);
@@ -41,8 +42,8 @@ void ConfigureIdentityServerHosts()
     // These hosts require a database
     var dbHosts = new List<string>
     {
-        nameof(Projects.Host_AspNetIdentity10),
-        nameof(Projects.Host_EntityFramework10)
+        "Host_AspNetIdentity10",
+        "Host_EntityFramework10"
     };
 
     if (dbHosts.Any(HostIsEnabled))
@@ -56,15 +57,15 @@ void ConfigureIdentityServerHosts()
         var identityServerDb = sqlServer
             .AddDatabase(name: "IdentityServerDb", databaseName: "IdentityServer");
 
-        if (HostIsEnabled(nameof(Projects.Host_AspNetIdentity10)))
+        if (HostIsEnabled("Host_AspNetIdentity10"))
         {
-            var hostAspNetIdentity = builder.AddProject<Projects.Host_AspNetIdentity10>(name: "is-host")
+            var hostAspNetIdentity = builder.AddDotnetProject("is-host", "../../../hosts/AspNetIdentity10/Host.AspNetIdentity10.csproj")
                 .WithHttpHealthCheck(path: "/.well-known/openid-configuration")
                 .WithReference(identityServerDb, connectionName: "DefaultConnection");
 
             if (appConfig.RunDatabaseMigrations)
             {
-                var aspnetMigration = builder.AddProject<Projects.AspNetIdentityDb>(name: "aspnetidentitydb-migrations")
+                var aspnetMigration = builder.AddDotnetProject("aspnetidentitydb-migrations", "../../../migrations/AspNetIdentityDb/AspNetIdentityDb.csproj")
                     .WithReference(identityServerDb, connectionName: "DefaultConnection")
                     .WaitFor(identityServerDb);
                 _ = hostAspNetIdentity.WaitForCompletion(aspnetMigration);
@@ -73,15 +74,15 @@ void ConfigureIdentityServerHosts()
             projectRegistry.Add("is-host", hostAspNetIdentity);
         }
 
-        if (HostIsEnabled(nameof(Projects.Host_EntityFramework10)))
+        if (HostIsEnabled("Host_EntityFramework10"))
         {
-            var hostEntityFramework = builder.AddProject<Projects.Host_EntityFramework10>(name: "is-host")
+            var hostEntityFramework = builder.AddDotnetProject("is-host", "../../../hosts/EntityFramework10/Host.EntityFramework10.csproj")
                 .WithHttpHealthCheck(path: "/.well-known/openid-configuration")
                 .WithReference(identityServerDb, connectionName: "DefaultConnection");
 
             if (appConfig.RunDatabaseMigrations)
             {
-                var idSrvMigration = builder.AddProject<Projects.IdentityServerDb>(name: "identityserverdb-migrations")
+                var idSrvMigration = builder.AddDotnetProject("identityserverdb-migrations", "../../../migrations/IdentityServerDb/IdentityServerDb.csproj")
                     .WithReference(identityServerDb, connectionName: "DefaultConnection")
                     .WaitFor(identityServerDb);
                 _ = hostEntityFramework.WaitForCompletion(idSrvMigration);
@@ -97,8 +98,8 @@ void ConfigureIdentityServerHosts()
 
 void ConfigureApis()
 {
-    RegisterApiIfEnabled<Projects.ResourceBasedApi>("resource-based-api");
-    RegisterApiIfEnabled<Projects.MtlsApi>("mtls-api");
+    RegisterApiIfEnabled("ResourceBasedApi", "resource-based-api", "../../../clients/src/APIs/ResourceBasedApi/ResourceBasedApi.csproj");
+    RegisterApiIfEnabled("MtlsApi", "mtls-api", "../../../clients/src/APIs/MtlsApi/MtlsApi.csproj");
 }
 
 void ConfigureClients()
@@ -109,23 +110,23 @@ void ConfigureClients()
 
 void ConfigureWebClients()
 {
-    _ = RegisterClientIfEnabled<Projects.JsOidc>("js-oidc");
-    _ = RegisterTemplateIfEnabled<Projects.IdentityServerTemplate>("template-is", 7001);
-    _ = RegisterTemplateIfEnabled<Projects.IdentityServerEmpty>("template-is-empty", 7002);
-    _ = RegisterTemplateIfEnabled<Projects.IdentityServerInMem>("template-is-inmem", 7003);
-    _ = RegisterTemplateIfEnabled<Projects.IdentityServerAspNetIdentity>("template-is-aspid", 7004);
-    _ = RegisterTemplateIfEnabled<Projects.IdentityServerEntityFramework>("template-is-ef", 7005);
+    _ = RegisterClientIfEnabled("JsOidc", "js-oidc", "../../../clients/src/JsOidc/JsOidc.csproj");
+    _ = RegisterTemplateIfEnabled("IdentityServerTemplate", "template-is", "../../../templates/src/IdentityServer/IdentityServerTemplate.csproj", 7001);
+    _ = RegisterTemplateIfEnabled("IdentityServerEmpty", "template-is-empty", "../../../templates/src/IdentityServerEmpty/IdentityServerEmpty.csproj", 7002);
+    _ = RegisterTemplateIfEnabled("IdentityServerInMem", "template-is-inmem", "../../../templates/src/IdentityServerInMem/IdentityServerInMem.csproj", 7003);
+    _ = RegisterTemplateIfEnabled("IdentityServerAspNetIdentity", "template-is-aspid", "../../../templates/src/IdentityServerAspNetIdentity/IdentityServerAspNetIdentity.csproj", 7004);
+    _ = RegisterTemplateIfEnabled("IdentityServerEntityFramework", "template-is-ef", "../../../templates/src/IdentityServerEntityFramework/IdentityServerEntityFramework.csproj", 7005);
 }
 
 void ConfigureConsoleClients()
 {
-    _ = RegisterClientIfEnabled<Projects.ConsoleDcrClient>("console-dcr-client", explicitStart: true);
-    _ = RegisterClientIfEnabled<Projects.ConsoleEphemeralMtlsClient>("console-ephemeral-mtls-client", explicitStart: true);
-    _ = RegisterClientIfEnabled<Projects.ConsoleMTLSClient>("console-mtls-client", explicitStart: true);
-    _ = RegisterClientIfEnabled<Projects.WindowsConsoleSystemBrowser>("console-system-browser", explicitStart: true);
-    _ = RegisterClientIfEnabled<Projects.ConsoleScopesResources>("console-scopes-resources", explicitStart: true);
-    _ = RegisterClientIfEnabled<Projects.ConsoleCode>("console-code", explicitStart: true);
-    _ = RegisterClientIfEnabled<Projects.ConsoleResourceIndicators>("console-resource-indicators", explicitStart: true);
+    _ = RegisterClientIfEnabled("ConsoleDcrClient", "console-dcr-client", "../../../clients/src/ConsoleDcrClient/ConsoleDcrClient.csproj", explicitStart: true);
+    _ = RegisterClientIfEnabled("ConsoleEphemeralMtlsClient", "console-ephemeral-mtls-client", "../../../clients/src/ConsoleEphemeralMtlsClient/ConsoleEphemeralMtlsClient.csproj", explicitStart: true);
+    _ = RegisterClientIfEnabled("ConsoleMTLSClient", "console-mtls-client", "../../../clients/src/ConsoleMTLSClient/ConsoleMTLSClient.csproj", explicitStart: true);
+    _ = RegisterClientIfEnabled("WindowsConsoleSystemBrowser", "console-system-browser", "../../../clients/src/WindowsConsoleSystemBrowser/WindowsConsoleSystemBrowser.csproj", explicitStart: true);
+    _ = RegisterClientIfEnabled("ConsoleScopesResources", "console-scopes-resources", "../../../clients/src/ConsoleScopesResources/ConsoleScopesResources.csproj", explicitStart: true);
+    _ = RegisterClientIfEnabled("ConsoleCode", "console-code", "../../../clients/src/ConsoleCode/ConsoleCode.csproj", explicitStart: true);
+    _ = RegisterClientIfEnabled("ConsoleResourceIndicators", "console-resource-indicators", "../../../clients/src/ConsoleResourceIndicators/ConsoleResourceIndicators.csproj", explicitStart: true);
 }
 
 bool ClientIsEnabled(string name)
@@ -138,11 +139,11 @@ bool ClientIsEnabled(string name)
     return appConfig.UseClients.TryGetValue(name, out var enabled) && enabled;
 }
 
-void RegisterApiIfEnabled<T>(string name) where T : IProjectMetadata, new()
+void RegisterApiIfEnabled(string projectName, string name, string projectPath)
 {
-    if (ApiIsEnabled(typeof(T).Name))
+    if (ApiIsEnabled(projectName))
     {
-        var api = builder.AddProject<T>(name)
+        var api = builder.AddDotnetProject(name, projectPath)
             .WithEnvironment(
                 name: "is-host",
                 endpointReference: projectRegistry["is-host"].GetEndpoint(name: "https")
@@ -151,28 +152,28 @@ void RegisterApiIfEnabled<T>(string name) where T : IProjectMetadata, new()
     }
 }
 
-bool ApiIsEnabled(string name)
+bool ApiIsEnabled(string projectName)
 {
     if (appConfig.UseApis == null)
     {
         return false;
     }
 
-    return appConfig.UseApis.TryGetValue(name, out var enabled) && enabled;
+    return appConfig.UseApis.TryGetValue(projectName, out var enabled) && enabled;
 }
 
-IResourceBuilder<ProjectResource>? RegisterTemplateIfEnabled<T>(string name, int port) where T : IProjectMetadata, new() =>
-    RegisterClientIfEnabled<T>(name, useLaunchProfile: false)?
+IResourceBuilder<DotnetProjectResource>? RegisterTemplateIfEnabled(string projectName, string name, string projectPath, int port) =>
+    RegisterClientIfEnabled(projectName, name, projectPath, useLaunchProfile: false)?
         .WithHttpsEndpoint(port: port)
         .WithHttpHealthCheck(path: "/.well-known/openid-configuration");
 
-IResourceBuilder<ProjectResource>? RegisterClientIfEnabled<T>(string name, bool explicitStart = false, bool useLaunchProfile = true) where T : IProjectMetadata, new()
+IResourceBuilder<DotnetProjectResource>? RegisterClientIfEnabled(string projectName, string name, string projectPath, bool explicitStart = false, bool useLaunchProfile = true)
 {
-    if (ClientIsEnabled(typeof(T).Name))
+    if (ClientIsEnabled(projectName))
     {
         var resourceBuilder = useLaunchProfile ?
-            builder.AddProject<T>(name) :
-            builder.AddProject<T>(name, launchProfileName: null);
+            builder.AddDotnetProject(name, projectPath) :
+            builder.AddDotnetProject(name, projectPath, options => options.ExcludeLaunchProfile = true);
         _ = resourceBuilder.AddIdentityAndApiReferences(projectRegistry);
         if (explicitStart)
         {

@@ -1,0 +1,81 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#create-the-user",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Create the User",
+    "requestBlock": 4,
+    "responseBlock": 5,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta creates a user that was not found, sending a placeholder password and an empty groups array.",
+  "request": {
+    "method": "POST",
+    "path": "/scim/v2/Users",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    },
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "userName": "aino.virtanen@example.test",
+      "name": {
+        "givenName": "Aino",
+        "familyName": "Virtanen"
+      },
+      "emails": [
+        {
+          "primary": true,
+          "value": "aino.virtanen@example.test",
+          "type": "work"
+        }
+      ],
+      "displayName": "Aino Virtanen",
+      "locale": "fi-FI",
+      "externalId": "00uZZ9k2mqHn7Ds4Xe51",
+      "groups": [],
+      "password": "t3st-Pw!",
+      "active": true
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "id": "7e3c1b5a-9d42-4f08-a6b1-c0d5e8f21a47",
+      "userName": "aino.virtanen@example.test",
+      "name": {
+        "givenName": "Aino",
+        "familyName": "Virtanen"
+      },
+      "emails": [
+        {
+          "primary": true,
+          "value": "aino.virtanen@example.test",
+          "type": "work"
+        }
+      ],
+      "displayName": "Aino Virtanen",
+      "locale": "fi-FI",
+      "externalId": "00uZZ9k2mqHn7Ds4Xe51",
+      "active": true,
+      "groups": [],
+      "meta": {
+        "resourceType": "User"
+      }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "fields": {
+      "$.id": "<present>",
+      "$.externalId": "<present>",
+      "$.userName": "aino.virtanen@example.test",
+      "$.active": true
+    },
+    "notes": "Okta sends password even when password sync is off; the server must accept and ignore it. An empty response body makes Okta fail the create."
+  }
+}

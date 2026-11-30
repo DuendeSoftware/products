@@ -80,6 +80,47 @@ public sealed class EnableScimHowToTests(WebServerFixture testServer)
         _ = app.MapScim(); // Throws if EnableScim wasn't actually registered.
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Invalid_scim_options_fail_at_host_start(bool endpointOptions)
+    {
+        var builder = WebApplication.CreateBuilder();
+        _ = builder.WebHost.UseTestServer();
+        _ = builder.Services.AddIdentityServer()
+            .AddStorage(storage => storage.AddSqliteInMemory())
+            .AddUserManagement(users =>
+            {
+                if (endpointOptions)
+                {
+                    _ = users.EnableScim(options => options.MaxResults = 0, _ => { });
+                }
+                else
+                {
+                    _ = users.EnableScim(options => options.MaxResults = 0);
+                }
+            });
+        await using var app = builder.Build();
+
+        await Should.ThrowAsync<OptionsValidationException>(() => app.StartAsync());
+    }
+
+    [Fact]
+    public async Task Host_scim_options_validator_remains_active()
+    {
+        var builder = WebApplication.CreateBuilder();
+        _ = builder.WebHost.UseTestServer();
+        _ = builder.Services.AddOptions<ScimOptions>()
+            .Validate(_ => false, "Host validation failed.");
+        _ = builder.Services.AddIdentityServer()
+            .AddStorage(storage => storage.AddSqliteInMemory())
+            .AddUserManagement(users => users.EnableScim(_ => { }));
+        await using var app = builder.Build();
+
+        var exception = await Should.ThrowAsync<OptionsValidationException>(() => app.StartAsync());
+        exception.Failures.ShouldContain("Host validation failed.");
+    }
+
 #pragma warning disable IDE0022 // Use expression body for method: a block body is required so a begin-snippet/end-snippet pair can wrap only the statements, not the signature.
     private static void ConfigureIdentityServerResources(IIdentityServerBuilder identityServer)
     {

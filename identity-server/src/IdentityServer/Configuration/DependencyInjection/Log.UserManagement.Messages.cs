@@ -36,9 +36,9 @@ internal static partial class Log
     internal static partial void IsActiveCalled(this ILogger logger, LogLevel level, string caller);
 
     [LoggerMessage(
-        EventName = nameof(UserHasNoAuthenticator),
-        Message = "User {SubjectId} does not have authenticators. Returning IsActive = false")]
-    internal static partial void UserHasNoAuthenticator(this ILogger logger, LogLevel level, UserSubjectId subjectId);
+        EventName = nameof(UserMissingOrInactive),
+        Message = "User {SubjectId} does not exist or is inactive. Returning IsActive = false")]
+    internal static partial void UserMissingOrInactive(this ILogger logger, LogLevel level, UserSubjectId subjectId);
 
     [LoggerMessage(
         EventName = nameof(ComplexAttributeTypeNotSupported),

@@ -93,7 +93,7 @@ public class ApiSecretValidator : IApiSecretValidator
             return fail;
         }
 
-        var result = await _validator.ValidateAsync(api.ApiSecrets, parsedSecret, ct);
+        var result = await _validator.ValidateAsync(api.ApiSecrets, parsedSecret, new SecretValidationContext(), ct);
         if (result.Success)
         {
             _logger.APIResourceValidationSuccess();

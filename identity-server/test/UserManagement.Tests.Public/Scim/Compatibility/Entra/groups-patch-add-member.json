@@ -1,0 +1,38 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#update-group-add-members",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Update Group [Add Members]",
+    "licence": "MIT"
+  },
+  "scenario": "Entra adds one member with an Add on members whose value carries a null $ref.",
+  "request": {
+    "method": "PATCH",
+    "path": "/Groups/a99962b9f99d4c4fac67",
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+      ],
+      "Operations": [
+        {
+          "op": "Add",
+          "path": "members",
+          "value": [
+            {
+              "$ref": null,
+              "value": "f648f8d5ea4e4cd38e9c"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 204
+  },
+  "expect": {
+    "status": [200, 204],
+    "fields": {},
+    "notes": "Microsoft advises 204 for group PATCH (Entra tutorial); check with a real tenant. RFC 7644 3.5.2 allows 200 or 204, so both pass."
+  }
+}

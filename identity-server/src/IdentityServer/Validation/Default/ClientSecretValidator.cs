@@ -80,7 +80,7 @@ public class ClientSecretValidator : IClientSecretValidator
         }
         else
         {
-            secretValidationResult = await _validator.ValidateAsync(client.ClientSecrets, parsedSecret, ct);
+            secretValidationResult = await _validator.ValidateAsync(client.ClientSecrets, parsedSecret, new SecretValidationContext { Client = client }, ct);
             if (secretValidationResult.Success == false)
             {
                 await RaiseFailureEventAsync(client.ClientId, "Invalid client secret", ct);

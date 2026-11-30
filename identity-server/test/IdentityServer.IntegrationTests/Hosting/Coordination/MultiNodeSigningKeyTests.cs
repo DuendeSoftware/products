@@ -323,7 +323,7 @@ public sealed class MultiNodeSigningKeyTests
     private static async Task<SpaceId> CreateSpaceAsync(ServiceProvider node, string name, string origin, Ct ct)
     {
         var created = await node.GetRequiredService<ISpaceAdmin>().CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]

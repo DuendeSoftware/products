@@ -4,6 +4,7 @@
 #nullable enable
 
 using Duende.Storage.Internal.Operations;
+using Duende.UserManagement.Authentication.Internal;
 using Duende.UserManagement.Authentication.Internal.Storage;
 using Duende.UserManagement.Internal.Licensing;
 using Microsoft.Extensions.Logging;
@@ -15,6 +16,7 @@ namespace Duende.UserManagement.Authentication.Otp.Internal;
 internal sealed class OtpAuthenticator(
     OtpVerifier otpVerifier,
     UserAuthenticatorsRepository authenticatorsRepository,
+    ActiveUserGuard activeUserGuard,
     ILogger<OtpAuthenticator> logger,
     UserManagementLicenseValidator licenseValidator) : IOtpAuthenticator
 {
@@ -33,12 +35,15 @@ internal sealed class OtpAuthenticator(
             return OtpAuthenticationResult.Failure.Instance;
         }
 
-        logger.OtpVerificationSucceeded(LogLevel.Information, otpAddress);
-
         UserSubjectId subjectId;
         if (await authenticatorsRepository.TryReadAsync(otpAddress, ct) is { } authenticatorsRecord)
         {
             subjectId = authenticatorsRecord.UserAuthenticators.SubjectId;
+
+            if (!await activeUserGuard.IsAllowedAsync(subjectId, logger, ct))
+            {
+                return OtpAuthenticationResult.Failure.Instance;
+            }
         }
         else
         {
@@ -51,6 +56,8 @@ internal sealed class OtpAuthenticator(
             licenseValidator.ValidateUserCount();
             subjectId = authenticators.SubjectId;
         }
+
+        logger.OtpVerificationSucceeded(LogLevel.Information, otpAddress);
 
         return new OtpAuthenticationResult.Success(otpAddress, subjectId);
     }

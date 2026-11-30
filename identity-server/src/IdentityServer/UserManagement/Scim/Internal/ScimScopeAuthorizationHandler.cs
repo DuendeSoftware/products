@@ -4,6 +4,7 @@
 #nullable enable
 
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Logging;
 
 namespace Duende.UserManagement.Scim.Internal;
 
@@ -11,7 +12,8 @@ namespace Duende.UserManagement.Scim.Internal;
 /// Authorization handler that validates the authenticated user has one of the required SCIM scopes.
 /// Handles both individual scope claims (array format) and space-delimited scope claims (single string).
 /// </summary>
-internal sealed class ScimScopeAuthorizationHandler : AuthorizationHandler<ScimScopeRequirement>
+internal sealed class ScimScopeAuthorizationHandler(ILogger<ScimScopeAuthorizationHandler> logger)
+    : AuthorizationHandler<ScimScopeRequirement>
 {
     protected override Task HandleRequirementAsync(
         AuthorizationHandlerContext context,
@@ -45,6 +47,17 @@ internal sealed class ScimScopeAuthorizationHandler : AuthorizationHandler<ScimS
                 context.Succeed(requirement);
                 return Task.CompletedTask;
             }
+        }
+
+        // An unauthenticated request fails on authentication; a scope message would point at the wrong cause.
+        if (context.User.Identity?.IsAuthenticated == true && logger.IsEnabled(LogLevel.Debug))
+        {
+            logger.ScimScopeAuthorizationFailed(
+                LogLevel.Debug,
+                string.Join(" or ", requirement.RequiredScopes),
+                string.Join(", ", userScopes
+                    .OrderBy(scope => scope, StringComparer.Ordinal)
+                    .Select(scope => scope.Length == 0 ? "(empty)" : scope)));
         }
 
         return Task.CompletedTask;

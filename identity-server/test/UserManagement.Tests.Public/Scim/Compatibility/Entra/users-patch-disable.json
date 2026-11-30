@@ -1,0 +1,65 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#disable-user",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Disable User",
+    "licence": "MIT"
+  },
+  "scenario": "Entra disables a user by replacing active with the boolean false.",
+  "request": {
+    "method": "PATCH",
+    "path": "/Users/5171a35d82074e068ce2",
+    "body": {
+      "Operations": [
+        {
+          "op": "Replace",
+          "path": "active",
+          "value": false
+        }
+      ],
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "id": "CEC50F275D83C4530A495FCF@834d0e1e5d8235f90a495fda",
+      "userName": "deanruiz@testuser.com",
+      "name": {
+        "familyName": "Harris",
+        "givenName": "Larry"
+      },
+      "active": false,
+      "emails": [
+        {
+          "value": "gloversuzanne@testuser.com",
+          "type": "work",
+          "primary": true
+        }
+      ],
+      "addresses": [
+        {
+          "country": "ML",
+          "type": "work",
+          "primary": true
+        }
+      ],
+      "meta": {
+        "resourceType": "Users",
+        "location": "/scim/5171a35d82074e068ce2/Users/CEC50F265D83B4530B495FCF@5171a35d82074e068ce2"
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.active": false
+    },
+    "notes": "status not stated in source; 200 because the source shows a body. The source response id and userName do not match the request path; only active is relied on."
+  }
+}

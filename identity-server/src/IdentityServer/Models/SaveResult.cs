@@ -4,6 +4,8 @@
 
 #nullable enable
 
+using System.Diagnostics.CodeAnalysis;
+
 namespace Duende.IdentityServer.Models;
 
 /// <summary>
@@ -17,6 +19,8 @@ public sealed record SaveResult<TId> where TId : notnull
     /// When <see langword="true"/>, <see cref="Id"/> and <see cref="Version"/> are non-null.
     /// When <see langword="false"/>, <see cref="Errors"/> is non-null.
     /// </summary>
+    [MemberNotNullWhen(true, nameof(Id), nameof(Version))]
+    [MemberNotNullWhen(false, nameof(Errors))]
     public bool IsSuccess { get; init; }
 
     /// <summary>

@@ -16,6 +16,7 @@ using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Builder;
 using Duende.Storage.Internal.Outbox;
+using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Schema;
 using Duende.Storage.Sqlite;
@@ -196,6 +197,7 @@ public class OutboxProcessorIntegrationTests
         // the processor's own scope factory resolves it.
         services.AddSingleton(_options);
         services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<Duende.IdentityServer.DataExtensions.ISchemaStore>(new Duende.IdentityServer.DataExtensions.InMemorySchemaStore([]));
         services.AddScoped<ClientRepository>();
         services.AddScoped<Duende.IdentityServer.Stores.Storage.ApiScopes.ApiScopeRepository>();
         services.AddScoped<Duende.IdentityServer.Stores.Storage.IdentityResources.IdentityResourceRepository>();
@@ -397,16 +399,23 @@ public class OutboxProcessorIntegrationTests
         Claims = []
     };
 
+    private static readonly StringField ClientIdField = new("ClientId");
+    private static readonly BooleanField EnabledField = new("Enabled");
+    private static readonly StringArrayField GrantTypeField = new("GrantType");
+    private static readonly StringField TypeField = new("Type");
+    private static readonly StringField SubjectIdField = new("SubjectId");
+    private static readonly StringField SessionIdField = new("SessionId");
+
     private static SearchFieldCollection BuildClientSearchFields(ClientDso.V1 dso)
     {
         var builder = new SearchFieldsBuilder()
-            .Add("ClientId", dso.ClientId)
-            .Add("Enabled", dso.Enabled);
+            .Add(ClientIdField, dso.ClientId)
+            .Add(EnabledField, dso.Enabled);
 
         var i = 0;
         foreach (var gt in dso.AllowedGrantTypes)
         {
-            _ = builder.Add("GrantType", i++, gt);
+            _ = builder.Add(GrantTypeField, i++, gt);
         }
 
         return builder.Build();
@@ -415,17 +424,17 @@ public class OutboxProcessorIntegrationTests
     private static SearchFieldCollection BuildGrantSearchFields(PersistedGrantDso.V1 dso)
     {
         var builder = new SearchFieldsBuilder()
-            .Add("ClientId", dso.ClientId)
-            .Add("Type", dso.Type);
+            .Add(ClientIdField, dso.ClientId)
+            .Add(TypeField, dso.Type);
 
         if (dso.SubjectId is not null)
         {
-            _ = builder.Add("SubjectId", dso.SubjectId);
+            _ = builder.Add(SubjectIdField, dso.SubjectId);
         }
 
         if (dso.SessionId is not null)
         {
-            _ = builder.Add("SessionId", dso.SessionId);
+            _ = builder.Add(SessionIdField, dso.SessionId);
         }
 
         return builder.Build();

@@ -34,6 +34,8 @@ public class ClientStructureValidatorTests
         public ClientConfiguration Build() => new()
         {
             ClientId = "client1",
+            Created = DateTimeOffset.UnixEpoch,
+            LastUpdated = DateTimeOffset.UnixEpoch,
             ClientUri = ClientUri,
             LogoUri = LogoUri,
             FrontChannelLogoutUri = FrontChannelLogoutUri,

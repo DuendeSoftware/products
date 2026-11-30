@@ -179,9 +179,9 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
         await using var handle = await CreateServerAsync(nameof(two_spaces_on_one_origin_isolate_authenticated_subjects_under_same_cookie_name));
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 
@@ -222,9 +222,9 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
             });
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 
@@ -261,9 +261,9 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
         await using var handle = await CreateServerAsync(nameof(external_cookie_scheme_is_also_isolated_per_space));
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 
@@ -289,7 +289,7 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
         handle.Server.RegisterHostAlias(originHost);
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Origin Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{originHost}:{handle.Server.BaseAddress.Port}" }]
@@ -332,7 +332,7 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
             beforeSpaces: webapp => webapp.UsePathBase("/hosted"));
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 
@@ -369,7 +369,7 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
                 services.PostConfigure<CookieAuthenticationOptions>(MainScheme, opts => opts.Cookie.Domain = domain));
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 
@@ -403,7 +403,7 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
             configureOptions: opts => opts.Authentication.CookieAuthenticationScheme = customScheme);
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 
@@ -438,7 +438,7 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
             });
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 
@@ -468,9 +468,9 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
             addServerSideSessions: true);
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 
@@ -518,7 +518,7 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
             beforeSpaces: webapp => webapp.UsePathBase("/hosted"));
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 
@@ -556,7 +556,7 @@ public sealed class SpacesCookieTests(WebServerFixture webServerFixture) : IAsyn
             skipSpaceResolution: true);
 
         await handle.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
 
         using var client = CreateBrowserClient(handle.Server);
 

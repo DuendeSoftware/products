@@ -17,7 +17,7 @@ namespace IdentityServerDb.Migrations.ConfigurationDb
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.4")
+                .HasAnnotation("ProductVersion", "10.0.7")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -417,6 +417,9 @@ namespace IdentityServerDb.Migrations.ConfigurationDb
                     b.Property<string>("LogoUri")
                         .HasMaxLength(2000)
                         .HasColumnType("nvarchar(2000)");
+
+                    b.Property<int?>("MaxPrivateKeyJwtLifetime")
+                        .HasColumnType("int");
 
                     b.Property<bool>("NonEditable")
                         .HasColumnType("bit");
@@ -1107,13 +1110,6 @@ namespace IdentityServerDb.Migrations.ConfigurationDb
                     b.Property<int?>("SigningBehavior")
                         .HasColumnType("int");
 
-                    b.Property<int?>("SingleLogoutServiceBinding")
-                        .HasColumnType("int");
-
-                    b.Property<string>("SingleLogoutServiceLocation")
-                        .HasMaxLength(400)
-                        .HasColumnType("nvarchar(400)");
-
                     b.Property<DateTime?>("Updated")
                         .HasColumnType("datetime2");
 
@@ -1123,6 +1119,35 @@ namespace IdentityServerDb.Migrations.ConfigurationDb
                         .IsUnique();
 
                     b.ToTable("SamlServiceProviders", (string)null);
+                });
+
+            modelBuilder.Entity("Duende.IdentityServer.EntityFramework.Entities.SamlSingleLogoutService", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Binding")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Location")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<int>("SamlServiceProviderId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SamlServiceProviderId", "Binding")
+                        .IsUnique();
+
+                    b.ToTable("SamlSingleLogoutServices", (string)null);
                 });
 
             modelBuilder.Entity("Duende.IdentityServer.EntityFramework.Entities.ApiResourceClaim", b =>
@@ -1378,6 +1403,17 @@ namespace IdentityServerDb.Migrations.ConfigurationDb
                     b.Navigation("SamlServiceProvider");
                 });
 
+            modelBuilder.Entity("Duende.IdentityServer.EntityFramework.Entities.SamlSingleLogoutService", b =>
+                {
+                    b.HasOne("Duende.IdentityServer.EntityFramework.Entities.SamlServiceProvider", "SamlServiceProvider")
+                        .WithMany("SingleLogoutServiceUrls")
+                        .HasForeignKey("SamlServiceProviderId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("SamlServiceProvider");
+                });
+
             modelBuilder.Entity("Duende.IdentityServer.EntityFramework.Entities.ApiResource", b =>
                 {
                     b.Navigation("Properties");
@@ -1437,6 +1473,8 @@ namespace IdentityServerDb.Migrations.ConfigurationDb
                     b.Navigation("ClaimMappings");
 
                     b.Navigation("RequestedClaimTypes");
+
+                    b.Navigation("SingleLogoutServiceUrls");
                 });
 #pragma warning restore 612, 618
         }

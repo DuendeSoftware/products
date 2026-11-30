@@ -4,6 +4,8 @@
 #nullable enable
 
 using Duende.IdentityServer.Admin.ApiScopes;
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.Internal;
 using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Operations;
@@ -17,7 +19,7 @@ using Duende.Storage.Internal.Pagination;
 namespace Duende.IdentityServer.Stores.Storage.ApiScopes;
 
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
-internal sealed class ApiScopeRepository(IPartitionedStorageFactory partitionedStorageFactory)
+internal sealed class ApiScopeRepository(IPartitionedStorageFactory partitionedStorageFactory, ISchemaStore schemaStore)
 {
     private Task<IPartitionedStorage> GetPartitionedStorage(Ct ct) => partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.Configuration, ct);
 
@@ -26,58 +28,114 @@ internal sealed class ApiScopeRepository(IPartitionedStorageFactory partitionedS
         Name = 1
     }
 
+    // The API scope's id, not a public query field: no admin filter/sort can name it, but it's still
+    // written next to extended attributes, so it's reserved against schema attribute collisions.
+    internal static class InternalFieldNames
+    {
+        public const string Id = "id";
+    }
+
     internal static class Fields
     {
-        public static readonly StringField Name = new("Name");
-        public static readonly BooleanField Enabled = new("Enabled");
-        public static readonly GuidField Id = new("Id");
+        public static readonly StringField Name = new(ApiScopeQueryFields.Name);
+        public static readonly BooleanField Enabled = new(ApiScopeQueryFields.Enabled);
+        public static readonly GuidField Id = new(InternalFieldNames.Id);
     }
+
+    // The built-in search field names BuildSearchFields below writes, next to an API scope's extended
+    // attributes. Read by ReservedBuiltInFieldNames so a schema attribute can't collide with one of them.
+    internal static readonly IReadOnlyCollection<string> ReservedFieldNames =
+    [
+        ApiScopeQueryFields.Name, ApiScopeQueryFields.Enabled, InternalFieldNames.Id,
+    ];
+
+    internal static readonly AdminQueryModel<ApiScopeSortField> QueryModel = new(
+        "api scope",
+        new Dictionary<string, Field>
+        {
+            [ApiScopeQueryFields.Name] = Fields.Name,
+            [ApiScopeQueryFields.Enabled] = Fields.Enabled,
+        },
+        field => field switch
+        {
+            ApiScopeSortField.Name => Fields.Name,
+            ApiScopeSortField.Enabled => Fields.Enabled,
+            ApiScopeSortField.Created => SystemFields.CreatedAtField,
+            ApiScopeSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+            _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown sort field")
+        });
+
+    private Task<IReadOnlyAttributeSchema> GetSchemaAsync(Ct ct) => schemaStore.GetAsync(SchemaId.ApiScope, ct);
+
+    private static List<DataStorageKey> BuildKeys(ApiScopeDso.V1 dso, IReadOnlyAttributeSchema schema) =>
+        [DataStorageKey.Create(ApiScopeNameDskV1.Create(dso.Name)), .. ExtendedAttributeStorage.UniqueKeys(dso.ExtendedAttributeValues, schema)];
 
     internal async Task<ScopeNameBatchOutcome> CreateAsync(UuidV7 id, ApiScopeDso.V1 dso, Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
             CreateOperation.For(
                 id,
                 dso,
-                [DataStorageKey.Create(ApiScopeNameDskV1.Create(dso.Name))],
-                BuildSearchFields(dso),
+                BuildKeys(dso, schema),
+                BuildSearchFields(dso, schema),
                 Expiration.NoExpiration),
             ScopeNameRepository.CreateGuardOperation(id, dso.Name)
         };
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return ScopeNameRepository.MapBatchOutcome(operations, batchResult);
+        var outcome = ScopeNameRepository.MapBatchOutcome(operations, batchResult);
+        return await ScopeNameRepository.WithAttributeConflictAsync(outcome, partitionedStorage, ApiScopeDso.EntityType, id.Value, dso.ExtendedAttributeValues, schema, ct);
     }
 
-    internal async Task<(ApiScopeDso.V1 Dso, int Version)?> TryReadByIdAsync(Guid id, Ct ct)
+    internal async Task<(ApiScopeDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByIdAsync(Guid id, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(ApiScopeDso.EntityType, UuidV7.From(id), ct);
-        return result.Found ? (ApiScopeDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (ApiScopeDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
-    internal async Task<(ApiScopeDso.V1 Dso, int Version)?> TryReadByNameAsync(string name, Ct ct)
+    internal async Task<(ApiScopeDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByNameAsync(string name, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(
             ApiScopeDso.EntityType,
             DataStorageKey.Create(ApiScopeNameDskV1.Create(name)),
             ct);
-        return result.Found ? (ApiScopeDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (ApiScopeDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
+    }
+
+    /// <summary>
+    /// Reads the API scope that holds <paramref name="value"/> for the unique extended attribute
+    /// <paramref name="code"/>, or <see langword="null"/> when none does or the schema doesn't define the
+    /// attribute as unique.
+    /// </summary>
+    internal async Task<(ApiScopeDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        var schema = await GetSchemaAsync(ct);
+        if (DataExtensions.Internal.Storage.AttributeSearchFields.UniqueKey(schema, code, value) is not { } key)
+        {
+            return null;
+        }
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
+        var result = await partitionedStorage.TryReadAsync(ApiScopeDso.EntityType, key, ct);
+        return result.Found ? (ApiScopeDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
     internal async Task<ScopeNameBatchOutcome> UpdateAsync(UuidV7 id, ApiScopeDso.V1 dso, int expectedVersion, string previousName, Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
             UpdateOperation.For(
                 id,
                 dso,
                 expectedVersion,
-                [DataStorageKey.Create(ApiScopeNameDskV1.Create(dso.Name))],
-                BuildSearchFields(dso),
+                BuildKeys(dso, schema),
+                BuildSearchFields(dso, schema),
                 Expiration.NoExpiration)
         };
 
@@ -93,7 +151,8 @@ internal sealed class ApiScopeRepository(IPartitionedStorageFactory partitionedS
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return ScopeNameRepository.MapBatchOutcome(operations, batchResult);
+        var outcome = ScopeNameRepository.MapBatchOutcome(operations, batchResult);
+        return await ScopeNameRepository.WithAttributeConflictAsync(outcome, partitionedStorage, ApiScopeDso.EntityType, id.Value, dso.ExtendedAttributeValues, schema, ct);
     }
 
     internal async Task<DeleteResult> DeleteAsync(Guid id, Ct ct)
@@ -114,15 +173,21 @@ internal sealed class ApiScopeRepository(IPartitionedStorageFactory partitionedS
         };
     }
 
-    internal async Task<QueryResult<ApiScopeDso.V1>> QueryAsync(
-        QueryRequest<ApiScopeFilter, ApiScopeSortField> request,
+    internal async Task<QueryResult<(ApiScopeDso.V1 Dso, EntityTimestamps Timestamps)>> QueryAsync(
+        Models.FilterBy<ApiScopeFilter>? filterBy,
+        Models.SortBy<ApiScopeSortField>? sortBy,
+        DataRange? range,
         Ct ct)
     {
-        var partitionedStorage = await GetPartitionedStorage(ct);
-        var filter = BuildFilter(request.Filter?.FilterValue);
-        var sort = BuildSort(request.Sort);
-        var range = request.Range ?? DataRange.FromPage(1, DataRangeSize.Default);
+        var schema = await GetSchemaAsync(ct);
+        var filter = filterBy?.SearchExpressionValue is { } expression
+            ? QueryModel.TranslateExpression(expression, schema)
+            : BuildFilter(filterBy?.FilterValue);
 
+        var sort = QueryModel.ResolveSort(sortBy, schema, new SortParameter(Fields.Name));
+        range ??= DataRange.FromPage(1, DataRangeSize.Default);
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.QueryAsync(
             ApiScopeDso.EntityType,
             filter,
@@ -130,7 +195,7 @@ internal sealed class ApiScopeRepository(IPartitionedStorageFactory partitionedS
             range,
             ct);
 
-        return result.ConvertTo(e => ApiScopeDso.ToCurrent(e.Value));
+        return result.ConvertTo(e => (ApiScopeDso.ToCurrent(e.Value), EntityTimestamps.From(e)));
     }
 
     internal async Task<Dictionary<string, ApiScopeDso.V1>> FindByExactNamesAsync(IEnumerable<string> names, Ct ct)
@@ -178,11 +243,14 @@ internal sealed class ApiScopeRepository(IPartitionedStorageFactory partitionedS
         return found;
     }
 
-    private static SearchFieldCollection BuildSearchFields(ApiScopeDso.V1 dso) =>
+    // Internal (not private) so ReservedBuiltInFieldNamesTests can walk every path this writes and assert
+    // ReservedBuiltInFieldNames.ApiScope covers it.
+    internal static SearchFieldCollection BuildSearchFields(ApiScopeDso.V1 dso, IReadOnlyAttributeSchema schema) =>
         new SearchFieldsBuilder()
-            .Add(Fields.Name.Path, dso.Name)
-            .Add(Fields.Enabled.Path, dso.Enabled)
-            .Add(Fields.Id.Path, dso.Id)
+            .Add(Fields.Name, dso.Name)
+            .Add(Fields.Enabled, dso.Enabled)
+            .Add(Fields.Id, dso.Id)
+            .AddExtendedAttributes(SchemaId.ApiScope, dso.ExtendedAttributeValues, schema)
             .Build();
 
     private static IQueryExpression BuildFilter(ApiScopeFilter? filter)
@@ -221,29 +289,5 @@ internal sealed class ApiScopeRepository(IPartitionedStorageFactory partitionedS
         }
 
         return result;
-    }
-
-    private static SortParameter BuildSort(SortBy.SortByField<ApiScopeSortField>? sort)
-    {
-        if (sort is null)
-        {
-            return new SortParameter(Fields.Name);
-        }
-
-        Field field = sort.Field switch
-        {
-            ApiScopeSortField.Name => Fields.Name,
-            ApiScopeSortField.Enabled => Fields.Enabled,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Field, "Unknown sort field")
-        };
-
-        var direction = sort.Direction switch
-        {
-            SortDirection.Ascending => StorageSortDirection.Ascending,
-            SortDirection.Descending => StorageSortDirection.Descending,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Direction, "Unknown sort direction")
-        };
-
-        return new SortParameter(field, direction);
     }
 }

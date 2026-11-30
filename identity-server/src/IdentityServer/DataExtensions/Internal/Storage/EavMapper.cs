@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 #nullable enable
 
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text.Json;
 
@@ -56,71 +57,223 @@ internal static class EavMapper
 
         foreach (var dso in dsos)
         {
-            var code = AttributeCode.Load(dso.Name);
-            if (!schema.AttributeDefinitions.TryGetValue(code, out var definition))
+            if (!schema.AttributeDefinitions.TryGetValue(AttributeCode.Load(dso.Name), out var definition))
             {
                 continue;
             }
 
-            if (definition.AttributeType is not ScalarAttributeType)
+            var code = definition.Code;
+            switch (ConvertValue(dso.Value, definition.AttributeType))
             {
-                var normalized = dso.Value is JsonElement je ? NormalizeJsonElement(je) : dso.Value;
-                if (normalized is IReadOnlyDictionary<string, object> dict)
-                {
+                case bool boolValue:
+                    yield return AttributeValue.Load(code, boolValue);
+                    break;
+                case DateOnly dateValue:
+                    yield return AttributeValue.Load(code, dateValue);
+                    break;
+                case DateTimeOffset dateTimeValue:
+                    yield return AttributeValue.Load(code, dateTimeValue);
+                    break;
+                case decimal decimalValue:
+                    yield return AttributeValue.Load(code, decimalValue);
+                    break;
+                case int intValue:
+                    yield return AttributeValue.Load(code, intValue);
+                    break;
+                case string stringValue:
+                    yield return AttributeValue.Load(code, stringValue);
+                    break;
+                case IReadOnlyDictionary<string, object> dict:
                     yield return AttributeValue.Load(code, dict);
-                }
-                else if (normalized is IReadOnlyList<object> list)
-                {
+                    break;
+                case IReadOnlyList<object> list:
                     yield return AttributeValue.Load(code, list);
-                }
-                continue;
-            }
-
-            var stringValue = dso.Value as string
-                ?? (dso.Value is IFormattable f ? f.ToString(null, CultureInfo.InvariantCulture) : dso.Value?.ToString());
-            switch (definition.DataType)
-            {
-                case ScalarDataType.Boolean:
-                    if (bool.TryParse(stringValue, out var boolValue))
-                    {
-                        yield return AttributeValue.Load(code, boolValue);
-                    }
-                    continue;
-                case ScalarDataType.Date:
-                    if (DateOnly.TryParse(stringValue, CultureInfo.InvariantCulture, out var dateValue))
-                    {
-                        yield return AttributeValue.Load(code, dateValue);
-                    }
-                    continue;
-                case ScalarDataType.DateTime:
-                    if (DateTimeOffset.TryParse(stringValue, CultureInfo.InvariantCulture, out var dateTimeValue))
-                    {
-                        yield return AttributeValue.Load(code, dateTimeValue);
-                    }
-                    continue;
-                case ScalarDataType.Decimal:
-                    if (decimal.TryParse(stringValue, CultureInfo.InvariantCulture, out var decimalValue))
-                    {
-                        yield return AttributeValue.Load(code, decimalValue);
-                    }
-                    continue;
-                case ScalarDataType.Integer:
-                    if (int.TryParse(stringValue, CultureInfo.InvariantCulture, out var intValue))
-                    {
-                        yield return AttributeValue.Load(code, intValue);
-                    }
-                    continue;
-                case ScalarDataType.String:
-                    if (stringValue is not null)
-                    {
-                        yield return AttributeValue.Load(code, stringValue);
-                    }
-                    continue;
-                default:
-                    throw new InvalidOperationException(
-                        $"The {code} schema attribute has an unknown data type: {definition.DataType}");
+                    break;
             }
         }
+    }
+
+    /// <summary>
+    /// Converts a raw stored value (a <see cref="JsonElement"/>, an already-typed CLR value, or a nested
+    /// dictionary/list of either) to the CLR representation its schema <paramref name="type"/> expects, at any
+    /// nesting depth. A value that can't be converted to its schema type is dropped, the same as an unknown
+    /// top-level attribute; a nested property the schema doesn't define is kept as stored. This is the single
+    /// conversion every attribute read path (DataExtensions admins, user profile storage, user profile queries)
+    /// shares, so they stay consistent with each other.
+    /// </summary>
+    internal static object? ConvertValue(object? rawValue, AttributeType type) =>
+        type switch
+        {
+            ScalarAttributeType scalar => ConvertScalar(rawValue, scalar.DataType),
+            ComplexAttributeType complex => ConvertComplex(rawValue, complex),
+            ListAttributeType list => ConvertList(rawValue, list),
+            _ => null
+        };
+
+    internal static object? ConvertScalar(object? rawValue, ScalarDataType dataType)
+    {
+        var value = rawValue is JsonElement je ? NormalizeJsonElement(je) : rawValue;
+        if (value is null || value is IReadOnlyDictionary<string, object> or IReadOnlyList<object>)
+        {
+            return null;
+        }
+
+        // Handle already-typed CLR values directly, avoiding culture-sensitive ToString() round-trips.
+        switch (dataType)
+        {
+            case ScalarDataType.Boolean when value is bool b:
+                return b;
+            case ScalarDataType.Date when value is DateOnly d:
+                return d;
+            case ScalarDataType.DateTime when value is DateTimeOffset dto:
+                return dto;
+            case ScalarDataType.Decimal when value is decimal dec:
+                return dec;
+            case ScalarDataType.Decimal when value is double dbl:
+                return dbl is > (double)decimal.MinValue and < (double)decimal.MaxValue ? (decimal)dbl : null;
+            case ScalarDataType.Integer when value is int i:
+                return i;
+            case ScalarDataType.Integer when value is decimal dec2 && dec2 == decimal.Truncate(dec2) && dec2 >= int.MinValue && dec2 <= int.MaxValue:
+                return (int)dec2;
+            case ScalarDataType.Integer when value is double dbl2 && dbl2 == Math.Truncate(dbl2) && dbl2 >= int.MinValue && dbl2 <= int.MaxValue:
+                return (int)dbl2;
+            case ScalarDataType.String when value is string s:
+                return s;
+        }
+
+        // Fall back to invariant string parsing for other representations.
+        var stringValue = value as string
+            ?? (value is IFormattable f ? f.ToString(null, CultureInfo.InvariantCulture) : value.ToString());
+        if (stringValue is null)
+        {
+            return null;
+        }
+
+        return dataType switch
+        {
+            ScalarDataType.Boolean => bool.TryParse(stringValue, out var boolValue) ? boolValue : null,
+            ScalarDataType.Date => DateOnly.TryParse(stringValue, CultureInfo.InvariantCulture, out var dateValue) ? dateValue : null,
+            ScalarDataType.DateTime => DateTimeOffset.TryParse(stringValue, CultureInfo.InvariantCulture, out var dateTimeValue) ? dateTimeValue : null,
+            ScalarDataType.Decimal => decimal.TryParse(stringValue, CultureInfo.InvariantCulture, out var decimalValue) ? decimalValue : null,
+            ScalarDataType.Integer => int.TryParse(stringValue, CultureInfo.InvariantCulture, out var intValue) ? intValue : null,
+            ScalarDataType.String => stringValue,
+            _ => throw new InvalidOperationException($"Unknown scalar data type: {dataType}")
+        };
+    }
+
+    // Builds the nested dictionary with a case-insensitive comparer, matching how consumers (schema lookups,
+    // SCIM path resolution) compare property names. Walks a JsonElement's properties directly instead of
+    // normalizing it into a plain dictionary first (which would collapse a duplicate JSON property name by
+    // last-value-wins before this method could apply its own rule), so every stored representation — including
+    // genuine duplicate keys — reaches the same resolution rule: a collision between two stored keys that fold
+    // to the same schema property (letter-case differences, or duplicate JSON property names) is resolved by
+    // schema property, not by raw key string — the first stored key wins, is renamed to the schema's spelling,
+    // and only then converted to its property's type. A property the schema doesn't define is kept under its
+    // stored key (first one wins on a raw collision). A value that can't be converted to its property's type
+    // is dropped, even if a later, convertible duplicate for the same property exists: the first stored key
+    // already won the slot.
+    private static ReadOnlyDictionary<string, object>? ConvertComplex(object? rawValue, ComplexAttributeType type)
+    {
+        var chosen = new Dictionary<AttributeCode, object?>();
+        var unknown = new Dictionary<string, object?>();
+
+        if (rawValue is JsonElement { ValueKind: JsonValueKind.Object } element)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                AddComplexProperty(chosen, unknown, type, property.Name, property.Value);
+            }
+        }
+        else
+        {
+            var normalized = rawValue is JsonElement je ? NormalizeJsonElement(je) : rawValue;
+            if (normalized is not IEnumerable<KeyValuePair<string, object>> pairs)
+            {
+                return null;
+            }
+
+            foreach (var (key, raw) in pairs)
+            {
+                AddComplexProperty(chosen, unknown, type, key, raw);
+            }
+        }
+
+        var result = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in unknown)
+        {
+            _ = result.TryAdd(key, value!);
+        }
+
+        foreach (var (canonicalKey, value) in chosen)
+        {
+            if (!type.TryGetProperty(canonicalKey.Value, out _, out var property))
+            {
+                continue;
+            }
+
+            var converted = ConvertValue(value, property.Type);
+            var isExplicitNull = value is null or JsonElement { ValueKind: JsonValueKind.Null };
+            if (converted is not null || isExplicitNull)
+            {
+                result[canonicalKey.Value] = converted!;
+            }
+        }
+
+        return result.AsReadOnly();
+    }
+
+    private static void AddComplexProperty(
+        Dictionary<AttributeCode, object?> chosen,
+        Dictionary<string, object?> unknown,
+        ComplexAttributeType type,
+        string key,
+        object? raw)
+    {
+        if (!type.TryGetProperty(key, out var canonicalKey, out _))
+        {
+            var subValue = raw is JsonElement je ? NormalizeJsonElement(je) : raw;
+            _ = unknown.TryAdd(key, subValue);
+            return;
+        }
+
+        if (!chosen.ContainsKey(canonicalKey))
+        {
+            chosen[canonicalKey] = raw;
+        }
+    }
+
+    private static ReadOnlyCollection<object>? ConvertList(object? rawValue, ListAttributeType type)
+    {
+        if (rawValue is JsonElement { ValueKind: JsonValueKind.Array } arrayElement)
+        {
+            var resultFromJson = new List<object>();
+            foreach (var item in arrayElement.EnumerateArray())
+            {
+                var converted = ConvertValue(item, type.ElementType);
+                if (converted is not null || item.ValueKind == JsonValueKind.Null)
+                {
+                    resultFromJson.Add(converted!);
+                }
+            }
+            return resultFromJson.AsReadOnly();
+        }
+
+        var value = rawValue is JsonElement je ? NormalizeJsonElement(je) : rawValue;
+        if (value is not IReadOnlyList<object> items)
+        {
+            return null;
+        }
+
+        var result = new List<object>(items.Count);
+        foreach (var item in items)
+        {
+            var converted = ConvertValue(item, type.ElementType);
+            if (converted is not null || item is null)
+            {
+                result.Add(converted!);
+            }
+        }
+        return result.AsReadOnly();
     }
 
     /// <summary>
@@ -154,7 +307,9 @@ internal static class EavMapper
         });
 
     /// <summary>
-    /// Converts a <see cref="JsonElement"/> to a CLR object suitable for domain use.
+    /// Converts a <see cref="JsonElement"/> to a CLR object suitable for domain use. An object with duplicate
+    /// property names never throws: the last occurrence wins, the same as assigning into a
+    /// <see cref="Dictionary{TKey,TValue}"/> by indexer.
     /// </summary>
     internal static object? NormalizeJsonElement(JsonElement element) =>
         element.ValueKind switch
@@ -165,13 +320,22 @@ internal static class EavMapper
             JsonValueKind.False => false,
             JsonValueKind.Null => null,
             JsonValueKind.Undefined => null,
-            JsonValueKind.Object => (object)element.EnumerateObject()
-                .ToDictionary(p => p.Name, p => NormalizeJsonElement(p.Value))
-                .AsReadOnly(),
+            JsonValueKind.Object => (object)BuildNormalizedObject(element).AsReadOnly(),
             JsonValueKind.Array => element.EnumerateArray()
                 .Select(NormalizeJsonElement)
                 .ToList()
                 .AsReadOnly(),
             _ => element.GetRawText()
         };
+
+    private static Dictionary<string, object?> BuildNormalizedObject(JsonElement element)
+    {
+        var result = new Dictionary<string, object?>();
+        foreach (var property in element.EnumerateObject())
+        {
+            result[property.Name] = NormalizeJsonElement(property.Value);
+        }
+
+        return result;
+    }
 }

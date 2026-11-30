@@ -1,0 +1,57 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#update-specific-group-membership",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Update specific Group membership",
+    "requestBlock": 29,
+    "responseBlock": 30,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta replaces a group with PUT, sending displayName and the full members list.",
+  "request": {
+    "method": "PUT",
+    "path": "/scim/v2/Groups/3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    },
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group"
+      ],
+      "displayName": "Engineering Pushed",
+      "members": [
+        {
+          "value": "5b2e9f47-1c83-4d6a-b0e7-94a1d8c3f6e2",
+          "display": "Member Zeta"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group"
+      ],
+      "id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+      "displayName": "Engineering Renamed",
+      "members": [
+        {
+          "value": "5b2e9f47-1c83-4d6a-b0e7-94a1d8c3f6e2",
+          "display": "Member Zeta"
+        }
+      ],
+      "meta": {
+        "resourceType": "Group"
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350"
+    },
+    "notes": "members is not checked in the response: Okta says it does not require the list of users to be returned; the test checks the stored membership."
+  }
+}

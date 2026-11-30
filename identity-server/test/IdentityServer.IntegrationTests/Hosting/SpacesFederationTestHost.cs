@@ -215,12 +215,12 @@ internal sealed class SpacesFederationTestHost : IAsyncDisposable
         var spaceAdmin = federationServer.GetRequiredService<ISpaceAdmin>();
 
         var createSpaceAResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             ct);
         createSpaceAResult.IsSuccess.ShouldBeTrue($"Create space A failed: {createSpaceAResult}");
 
         var createSpaceBResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
             ct);
         createSpaceBResult.IsSuccess.ShouldBeTrue($"Create space B failed: {createSpaceBResult}");
 
@@ -426,12 +426,12 @@ internal sealed class SpacesFederationTestHost : IAsyncDisposable
         var originB = new UriBuilder(FederationServer.BaseAddress) { Host = HostSpaceBHostAlias }.Uri;
 
         var createHostSpaceAResult = await SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Host Space A", MatchPatterns = [new SpaceMatchPattern { Origin = originA.GetLeftPart(UriPartial.Authority) }] },
+            new CreateSpace { Name = "Host Space A", MatchPatterns = [new SpaceMatchPattern { Origin = originA.GetLeftPart(UriPartial.Authority) }] },
             ct);
         createHostSpaceAResult.IsSuccess.ShouldBeTrue($"Create host space A failed: {createHostSpaceAResult}");
 
         var createHostSpaceBResult = await SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Host Space B", MatchPatterns = [new SpaceMatchPattern { Origin = originB.GetLeftPart(UriPartial.Authority) }] },
+            new CreateSpace { Name = "Host Space B", MatchPatterns = [new SpaceMatchPattern { Origin = originB.GetLeftPart(UriPartial.Authority) }] },
             ct);
         createHostSpaceBResult.IsSuccess.ShouldBeTrue($"Create host space B failed: {createHostSpaceBResult}");
 

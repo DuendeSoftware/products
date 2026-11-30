@@ -10,8 +10,8 @@ using Duende.UserManagement.Internal.Licensing;
 using Duende.UserManagement.Internal.Storage;
 using Duende.UserManagement.Membership.Internal.Storage;
 using Microsoft.Extensions.Logging;
-using IPartitionedStorageFactory = Duende.Storage.Internal.IPartitionedStorageFactory;
 using DataCategoryName = Duende.Storage.DataCategoryName;
+using IPartitionedStorageFactory = Duende.Storage.Internal.IPartitionedStorageFactory;
 
 namespace Duende.UserManagement.Membership.Internal;
 
@@ -276,11 +276,15 @@ internal sealed class MembershipAdmin(
             Items = result.Items.Select(e =>
             {
                 var dso = GroupDso.ToCurrent(e.Value);
+                var timestamps = EntityTimestamps.From(e);
                 return new GroupListItem
                 {
                     Id = GroupId.Load(dso.GroupId),
                     Name = GroupName.Load(dso.Name),
-                    Description = dso.Description is null ? (GroupDescription?)null : GroupDescription.Load(dso.Description)
+                    Description = dso.Description is null ? (GroupDescription?)null : GroupDescription.Load(dso.Description),
+                    ExternalId = dso.ExternalId is null ? (GroupExternalId?)null : GroupExternalId.Load(dso.ExternalId),
+                    Created = timestamps.Created,
+                    LastUpdated = timestamps.LastUpdated
                 };
             }).ToList(),
             TotalCount = result.TotalCount,
@@ -405,11 +409,14 @@ internal sealed class MembershipAdmin(
             Items = result.Items.Select(e =>
             {
                 var dso = RoleDso.ToCurrent(e.Value);
+                var timestamps = EntityTimestamps.From(e);
                 return new RoleListItem
                 {
                     Id = RoleId.Load(dso.RoleId),
                     Name = RoleName.Load(dso.Name),
-                    Description = dso.Description is not null ? RoleDescription.Load(dso.Description) : (RoleDescription?)null
+                    Description = dso.Description is not null ? RoleDescription.Load(dso.Description) : (RoleDescription?)null,
+                    Created = timestamps.Created,
+                    LastUpdated = timestamps.LastUpdated
                 };
             }).ToList(),
             TotalCount = result.TotalCount,
@@ -421,5 +428,5 @@ internal sealed class MembershipAdmin(
         }.ToModel(range);
 
     private static QueryResult<T> EmptyResult<T>() =>
-        new() { Results = [], TotalCount = 0, TotalPages = 0, HasNextResults = false, HasPrevResults = false, ResultsToken = "" };
+        new() { Results = [], TotalCount = 0, TotalPages = 0, HasNextResults = false, HasPreviousResults = false, ResultsToken = "" };
 }

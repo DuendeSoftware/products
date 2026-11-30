@@ -4,26 +4,34 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
-using Duende.Platform.UserManagement.Scim.Groups;
-using Duende.Storage;
+using System.Text.Json;
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.DataExtensions.Internal;
+using Duende.IdentityServer.DataExtensions.Internal.Storage;
+using Duende.Platform.UserManagement.Scim.Groups;
+using Duende.Storage;
 using Duende.Storage.Internal;
+using Duende.Storage.Internal.Operations;
+using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Schema;
 using Duende.Storage.Sqlite;
 using Duende.UserManagement;
 using Duende.UserManagement.Authentication;
+using Duende.UserManagement.Internal.Storage;
 using Duende.UserManagement.Membership;
 using Duende.UserManagement.Profiles;
+using Duende.UserManagement.Profiles.Internal.Storage;
 using Duende.UserManagement.Scim;
 using Duende.UserManagement.TestIsolation;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
+using ProfileSubjectKey = Duende.UserManagement.Profiles.Internal.Storage.UserSubjectIdDskV1;
 
 namespace Duende.Platform.UserManagement.Scim;
 
@@ -42,17 +50,25 @@ public sealed class ScimFixture : IAsyncDisposable
     public ScimGroupHttpClient GroupClient { get; private set; } = null!;
 
     public IUserProfileAdmin UserProfileAdmin { get; private set; } = null!;
+    public IUserAdmin UserAdmin { get; private set; } = null!;
     public ISchemaAdmin UserSchemaAdmin { get; private set; } = null!;
     public IGroupAdmin GroupAdmin { get; private set; } = null!;
     public IMembershipAdmin MembershipAdmin { get; private set; } = null!;
     public IUserAuthenticatorsAdmin AuthenticatorsAdmin { get; private set; } = null!;
+    public IServiceProvider Services => _server!.Services;
 
     public Action<IServiceCollection> ConfigureServices { get; set; } = s => { };
     public Action<IUserManagementBuilder> ConfigurePlatform { get; set; } = s => { };
     public Action<ScimEndpointOptions> ConfigureScimOptions { get; set; } = s => { };
     public Action<ScimOptions> ConfigureScimCapabilities { get; set; } = s => { };
 
+    public Action<IEndpointRouteBuilder> ConfigureEndpoints { get; set; } = e => { };
+
+    public Action<IApplicationBuilder> ConfigureBeforeAuthorization { get; set; } = a => { };
+
     public Action<ScimOAuthOptions> ConfigureScimAuthOptions { get; set; } = s => { };
+
+    public Action<Exception>? OnUnhandledException { get; set; }
 
     public ScimFixture(
         ITestOutputHelper output,
@@ -105,14 +121,17 @@ public sealed class ScimFixture : IAsyncDisposable
                     }
                     catch (Exception ex)
                     {
+                        OnUnhandledException?.Invoke(ex);
                         _output.WriteLine("Unhandled exception: {0}", ex);
                         throw;
                     }
                 });
 
+                ConfigureBeforeAuthorization(app);
                 _ = app.UseAuthorization();
 
                 _ = app.MapScim();
+                ConfigureEndpoints(app);
             }
         );
 
@@ -121,6 +140,7 @@ public sealed class ScimFixture : IAsyncDisposable
         await _server.Services.GetRequiredService<IStorageInstanceSchema>().MigrateAsync(TestContext.Current.CancellationToken);
 
         UserProfileAdmin = _server.Services.GetRequiredService<IUserProfileAdmin>();
+        UserAdmin = _server.Services.GetRequiredService<IUserAdmin>();
         UserSchemaAdmin = _server.Services.GetRequiredService<ISchemaAdmin>();
         GroupAdmin = _server.Services.GetRequiredService<IGroupAdmin>();
         MembershipAdmin = _server.Services.GetRequiredService<IMembershipAdmin>();
@@ -173,6 +193,9 @@ public sealed class ScimFixture : IAsyncDisposable
     public static string CreateAccessToken(params string[] scopes) =>
         CreateAccessToken(TestIssuer, TestAudience, SigningKey, TimeSpan.FromHours(1), scopes);
 
+    public static string CreateAccessTokenForCaller(string callerId, params string[] scopes) =>
+        CreateAccessToken(TestIssuer, TestAudience, SigningKey, TimeSpan.FromHours(1), callerId, scopes);
+
     /// <summary>
     /// Mints a signed JWT access token with explicit parameters for negative-path tests.
     /// </summary>
@@ -181,12 +204,26 @@ public sealed class ScimFixture : IAsyncDisposable
         string audience,
         SecurityKey signingKey,
         TimeSpan lifetime,
-        params string[] scopes)
+        params string[] scopes) =>
+        CreateAccessToken(issuer, audience, signingKey, lifetime, null, scopes);
+
+    private static string CreateAccessToken(
+        string issuer,
+        string audience,
+        SecurityKey signingKey,
+        TimeSpan lifetime,
+        string? callerId,
+        string[] scopes)
     {
         var claims = new List<Claim>();
         foreach (var scope in scopes)
         {
             claims.Add(new Claim("scope", scope));
+        }
+
+        if (callerId is not null)
+        {
+            claims.Add(new Claim("client_id", callerId));
         }
 
         var now = DateTime.UtcNow;
@@ -299,7 +336,8 @@ public sealed class ScimFixture : IAsyncDisposable
     public async Task RegisterComplexAttributeDefinitionAsync(
         string name,
         AttributeType attributeType,
-        string description)
+        string description,
+        bool isRequired = false)
     {
         var ct = TestContext.Current.CancellationToken;
         await AddDefinitionAsync(
@@ -307,9 +345,81 @@ public sealed class ScimFixture : IAsyncDisposable
             {
                 Code = AttributeCode.Create(name),
                 AttributeType = attributeType,
-                Description = AttributeDescription.Create(description)
+                Description = AttributeDescription.Create(description),
+                IsRequired = isRequired
             },
             ct);
+    }
+
+    /// <summary>
+    /// Replaces the schema's <c>userName</c> attribute definition's data type, so a test can make it
+    /// case-exact. <see cref="InitializeAsync"/> always registers <c>userName</c> non-case-exact and
+    /// unique first; this replaces it in place, keeping uniqueness.
+    /// </summary>
+    public async Task MakeUserNameCaseExactAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var getResult = await UserSchemaAdmin.GetAsync(SchemaId.UserProfile, ct);
+        getResult.Found.ShouldBeTrue();
+        var schema = getResult.Item!;
+        var userName = schema.AttributeDefinitions.Single(d =>
+            d.Code.Value.Equals("username", StringComparison.OrdinalIgnoreCase));
+        schema.AttributeDefinitions.Remove(userName);
+        schema.AttributeDefinitions.Add(userName with
+        {
+            AttributeType = new ScalarAttributeType(ScalarDataType.String, Casing: AttributeCasing.Sensitive)
+        });
+        var updateResult = await UserSchemaAdmin.UpdateAsync(SchemaId.UserProfile, schema, getResult.Version!.Value, ct);
+        updateResult.IsSuccess.ShouldBeTrue();
+    }
+
+    /// <summary>
+    /// Replaces the schema definition whose code matches <paramref name="definition"/> ignoring case,
+    /// so a test can change only the spelling of an attribute or property name.
+    /// </summary>
+    public async Task ReplaceAttributeDefinitionAsync(AttributeDefinition definition)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var getResult = await UserSchemaAdmin.GetAsync(SchemaId.UserProfile, ct);
+        getResult.Found.ShouldBeTrue();
+        var schema = getResult.Item!;
+        _ = schema.AttributeDefinitions.Remove(schema.AttributeDefinitions.Single(d => d.Code == definition.Code));
+        schema.AttributeDefinitions.Add(definition);
+        var updateResult = await UserSchemaAdmin.UpdateAsync(SchemaId.UserProfile, schema, getResult.Version!.Value, ct);
+        updateResult.IsSuccess.ShouldBeTrue();
+    }
+
+    /// <summary>
+    /// Stores a profile record directly, without the checks the profile APIs apply, so a test can
+    /// start from data an earlier version could have stored.
+    /// </summary>
+    internal async Task<UserSubjectId> StoreProfileDirectlyAsync(params AttributeValueDso.V1[] attributes)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var subjectId = UserSubjectId.New();
+        var profile = new Duende.UserManagement.Profiles.Internal.UserProfile(
+            subjectId, await UserProfileAdmin.GetSchemaAsync(ct), ValidatedAttributeValueCollection.Empty);
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value, attributes);
+        var profileOperation = CreateOperation.For(profile.Id.Uuid, dso,
+            [DataStorageKey.Create(ProfileSubjectKey.Create(subjectId))], new SearchFieldsBuilder().Build(), Expiration.NoExpiration);
+        var userOperation = UserRepository.CreateBatchOperation(subjectId, [UserProfileRepository.GetAspectRef(profile, 1)]);
+        var storage = await Services.GetRequiredService<IPartitionedStorageFactory>()
+            .GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
+        (await storage.ExecuteBatchAsync([userOperation, profileOperation], [], ct)).Success.ShouldBeTrue();
+        return subjectId;
+    }
+
+    /// <summary>
+    /// Reads a profile's stored attributes directly, with names and values exactly as stored.
+    /// </summary>
+    internal async Task<IReadOnlyDictionary<string, JsonElement>> ReadStoredProfileAttributesAsync(UserSubjectId subjectId)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var storage = await Services.GetRequiredService<IPartitionedStorageFactory>()
+            .GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
+        var result = await storage.TryReadAsync(UserProfileDso.EntityType, DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)), ct);
+        result.Found.ShouldBeTrue();
+        return UserProfileDso.ToCurrent(result.Dso).Attributes.ToDictionary(a => a.Name, a => JsonSerializer.SerializeToElement(a.Value));
     }
 
     private async Task AddDefinitionAsync(AttributeDefinition definition, Ct ct)

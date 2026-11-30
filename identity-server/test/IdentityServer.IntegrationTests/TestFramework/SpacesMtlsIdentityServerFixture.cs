@@ -132,10 +132,10 @@ public sealed class SpacesMtlsIdentityServerFixture : IAsyncDisposable
         var admin = scope.ServiceProvider.GetRequiredService<ISpaceAdmin>();
 
         var result = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
-                MatchPatterns = patterns
+                MatchPatterns = [.. patterns]
             },
             TestContext.Current.CancellationToken);
 
@@ -229,7 +229,7 @@ public sealed class SpacesMtlsIdentityServerFixture : IAsyncDisposable
         var existing = await clientRepository.TryReadByIdAsync(clientId.Value, ct)
             ?? throw new InvalidOperationException($"Client {clientId} was not found immediately after creation.");
 
-        var (dso, version) = existing;
+        var (dso, version, _) = existing;
 
         var correctedSecrets = dso.ClientSecrets
             .Select(s => s.Type == IdentityServerConstants.SecretTypes.X509CertificateThumbprint

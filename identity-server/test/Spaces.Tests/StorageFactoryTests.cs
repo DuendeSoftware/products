@@ -49,7 +49,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
     public async Task factory_returns_store_for_resolved_pool()
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Factory Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://factory.example.com" }]
@@ -87,7 +87,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
     public async Task data_written_in_one_space_is_invisible_from_another()
     {
         var spaceA = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space A",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://a.example.com" }]
@@ -95,7 +95,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
             _ct);
 
         var spaceB = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://b.example.com" }]
@@ -131,7 +131,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
     public async Task storage_obtained_for_one_space_keeps_reading_that_space_after_another_space_is_opened()
     {
         var spaceA = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space A",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://a.example.com" }]
@@ -139,7 +139,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
             _ct);
 
         var spaceB = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://b.example.com" }]
@@ -215,7 +215,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
         // Sanity check. Try accessing it via a different space.
         // This proves that enabling Spaces does not move, hide, or break existing data.
         var space = await spacesServiceProvider.GetRequiredService<ISpaceAdmin>().CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "bob",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://bob.example.com" }]
@@ -234,7 +234,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
     public async Task factory_throws_when_current_space_has_been_deleted()
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Doomed Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://doomed.example.com" }]
@@ -257,7 +257,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
     public async Task factory_returns_store_for_live_space()
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Live Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://live.example.com" }]
@@ -277,7 +277,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
     public async Task factory_throws_when_current_space_has_been_purged()
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Purged Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://purged.example.com" }]
@@ -301,7 +301,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
     public async Task Storage_for_a_space_is_unavailable_while_the_space_is_disabled_and_available_again_once_it_is_re_enabled()
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Disabled Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://disabled.example.com" }]
@@ -330,7 +330,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
     public async Task Storage_for_a_space_is_unavailable_once_the_space_is_deleted_and_available_again_once_it_is_restored()
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deleted Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://deleted.example.com" }]
@@ -382,7 +382,7 @@ public sealed class StorageFactoryTests : IAsyncLifetime
     private async Task SetEnabledAsync(SpaceId id, bool enabled)
     {
         var current = await _admin.GetAsync(id, _ct);
-        var item = current.Item!;
+        var item = current.Item!.ToUpdate();
         item.Enabled = enabled;
         var result = await _admin.UpdateAsync(id, item, current.Version!, _ct);
         result.IsSuccess.ShouldBeTrue($"the space should be updated to Enabled = {enabled}");

@@ -3,8 +3,6 @@
 
 #nullable enable
 
-using System.Globalization;
-using System.Text.Json;
 using Duende.Storage;
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.DataExtensions.Internal.Storage;
@@ -14,6 +12,7 @@ using Duende.Storage.Internal.Querying;
 using Duende.Storage.Internal.Querying.Sorting;
 using Duende.Storage.Internal.Pagination;
 using Duende.UserManagement.Internal.Storage;
+using Duende.UserManagement.Scim.Internal;
 using QueryBuilder = Duende.Storage.Internal.Querying.Query;
 
 namespace Duende.UserManagement.Profiles.Internal.Storage;
@@ -33,7 +32,7 @@ internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedSt
     /// A SCIM filter expression string (e.g., <c>userName eq "john"</c>,
     /// <c>attribute_1 eq true</c>). Pass null or empty to return all users.
     /// </param>
-    /// <param name="sortBy">The attribute name to sort by. Pass null for no sorting.</param>
+    /// <param name="sortBy">The attribute name to sort by. Pass null for no sorting. An attribute that cannot be resolved throws <see cref="UnsupportedSortAttributeException"/>.</param>
     /// <param name="sortDirection">The sort direction.</param>
     /// <param name="pageNumber">The 1-based page number.</param>
     /// <param name="pageSize">The number of items per page. Clamped to [1, 200].</param>
@@ -58,7 +57,7 @@ internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedSt
     /// Use <see cref="DataRange.FromOffset(OffsetSkip?, DataRangeSize?)"/> for SCIM-style offset-based pagination.
     /// </summary>
     /// <param name="filter">A SCIM filter expression string. Pass null or empty to return all users.</param>
-    /// <param name="sortBy">The attribute name to sort by. Pass null for no sorting.</param>
+    /// <param name="sortBy">The attribute name to sort by. Pass null for no sorting. An attribute that cannot be resolved throws <see cref="UnsupportedSortAttributeException"/>.</param>
     /// <param name="sortDirection">The sort direction.</param>
     /// <param name="dataRange">The data range controlling skip and take. Use <see cref="DataRange.FromOffset(OffsetSkip?, DataRangeSize?)"/> for SCIM offset pagination.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -94,7 +93,7 @@ internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedSt
             dataRange,
             ct);
 
-        return result.ConvertTo(e => ToListItem(UserProfileDso.ToCurrent(e.Value), schema));
+        return result.ConvertTo(e => ToListItem(UserProfileDso.ToCurrent(e.Value), schema, e.CreatedAt, e.LastUpdatedAt));
     }
 
     private static SortParameter BuildSortParameter(
@@ -110,12 +109,12 @@ internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedSt
         var resolver = new AttributeTypeResolver(attributeDefinitions);
         try
         {
-            var field = resolver.ResolveField(sortBy);
+            var field = resolver.ResolveField(ScimAttributeName.RemoveSchemaUrn(sortBy, ScimConstants.UserSchemaUrn));
             return new SortParameter(field, sortDirection);
         }
-        catch (NotSupportedException)
+        catch (Duende.IdentityServer.Models.InvalidQueryException ex)
         {
-            return SortParameter.Empty; // Unknown sort field → ignore sort
+            throw new UnsupportedSortAttributeException(sortBy, ex);
         }
     }
 
@@ -130,14 +129,14 @@ internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedSt
 
         var resolver = new AttributeTypeResolver(attributeDefinitions);
         var translator = new FilterTranslator(resolver);
-        var translated = translator.Translate(filter);
+        var translated = translator.Translate(ScimFilterParser.Parse(filter, ScimConstants.UserSchemaUrn));
 
         return translated is not null
-            ? QueryBuilder.Where(translated)
+            ? QueryBuilder.Where(AttributeTypeResolver.RewriteActiveComparisons(translated))
             : QueryBuilder.All();
     }
 
-    private static UserProfileListItem ToListItem(UserProfileDso.V1 dso, IReadOnlyAttributeSchema? schema)
+    private static UserProfileListItem ToListItem(UserProfileDso.V2 dso, IReadOnlyAttributeSchema? schema, DateTimeOffset created, DateTimeOffset lastUpdated)
     {
         var subjectId = UserSubjectId.Load(dso.SubjectId);
 
@@ -154,142 +153,14 @@ internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedSt
                     continue;
                 }
 
-                var value = ParseAttributeValue(attrDso.Value, definition.AttributeType);
+                var value = EavMapper.ConvertValue(attrDso.Value, definition.AttributeType);
                 if (value is not null)
                 {
-                    attributes[attrDso.Name] = value;
+                    _ = attributes.TryAdd(definition.Code.Value, value);
                 }
             }
         }
 
-        return new UserProfileListItem(subjectId, attributes);
+        return new UserProfileListItem(subjectId, attributes, dso.IsActive, created, lastUpdated);
     }
-
-    private static object? ParseAttributeValue(object? rawValue, AttributeType type)
-    {
-        // System.Text.Json may return JsonElement on deserialization — normalize first.
-        var value = rawValue is JsonElement je ? NormalizeJsonElement(je) : rawValue;
-
-        return type switch
-        {
-            ScalarAttributeType scalar => ParseScalarValue(value, scalar.DataType),
-            ComplexAttributeType complexType => ParseComplexValue(value, complexType),
-            ListAttributeType listType => ParseListValue(value, listType),
-            _ => null
-        };
-    }
-
-    private static object? ParseScalarValue(object? value, ScalarDataType dataType)
-    {
-        if (value is null)
-        {
-            return null;
-        }
-
-        // Handle already-typed CLR values (e.g. from NormalizeJsonElement) directly,
-        // avoiding culture-sensitive ToString() round-trips.
-        switch (dataType)
-        {
-            case ScalarDataType.Boolean when value is bool b:
-                return b;
-            case ScalarDataType.Date when value is DateOnly d:
-                return d;
-            case ScalarDataType.DateTime when value is DateTimeOffset dto:
-                return dto;
-            case ScalarDataType.Decimal when value is decimal dec:
-                return dec;
-            case ScalarDataType.Decimal when value is double dbl:
-                return (decimal)dbl;
-            case ScalarDataType.Integer when value is int i:
-                return i;
-            case ScalarDataType.Integer when value is decimal dec:
-                return (int)dec;
-            case ScalarDataType.String when value is string s:
-                return s;
-        }
-
-        // Fall back to invariant string parsing for other representations.
-        var str = value is IFormattable formattable
-            ? formattable.ToString(null, CultureInfo.InvariantCulture)
-            : value.ToString();
-
-        if (str is null)
-        {
-            return null;
-        }
-
-        return dataType switch
-        {
-            ScalarDataType.Boolean => bool.TryParse(str, out var b) ? b : null,
-            ScalarDataType.Date => DateOnly.TryParse(str, CultureInfo.InvariantCulture, out var d) ? d : (object?)null,
-            ScalarDataType.DateTime => DateTimeOffset.TryParse(str, CultureInfo.InvariantCulture, out var dt) ? dt : null,
-            ScalarDataType.Decimal => decimal.TryParse(str, CultureInfo.InvariantCulture, out var dec) ? dec : null,
-            ScalarDataType.Integer => int.TryParse(str, CultureInfo.InvariantCulture, out var i) ? i : null,
-            ScalarDataType.String => str,
-            _ => null
-        };
-    }
-
-    private static Dictionary<string, object>? ParseComplexValue(object? value, ComplexAttributeType type)
-    {
-        if (value is not IDictionary<string, object> dict)
-        {
-            return null;
-        }
-
-        var result = new Dictionary<string, object>();
-        foreach (var (key, propRaw) in dict)
-        {
-            if (!type.TryGetProperty(key, out _, out var prop))
-            {
-                continue;
-            }
-
-            var parsed = ParseAttributeValue(propRaw, prop.Type);
-            if (parsed is not null)
-            {
-                result[key] = parsed;
-            }
-        }
-        return result;
-    }
-
-    private static List<object>? ParseListValue(object? value, ListAttributeType type)
-    {
-        if (value is not IList<object> list)
-        {
-            return null;
-        }
-
-        var result = new List<object>(list.Count);
-        foreach (var element in list)
-        {
-            var parsed = ParseAttributeValue(element, type.ElementType);
-            if (parsed is not null)
-            {
-                result.Add(parsed);
-            }
-        }
-        return result;
-    }
-
-    /// <summary>
-    ///     Converts a <see cref="JsonElement"/> to a CLR object suitable for further parsing.
-    /// </summary>
-    private static object? NormalizeJsonElement(JsonElement element) =>
-        element.ValueKind switch
-        {
-            JsonValueKind.String => element.GetString(),
-            JsonValueKind.Number => element.TryGetDecimal(out var d) ? (object)d : element.GetDouble(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Null => null,
-            JsonValueKind.Undefined => null,
-            JsonValueKind.Object => element.EnumerateObject()
-                .ToDictionary(p => p.Name, p => NormalizeJsonElement(p.Value)),
-            JsonValueKind.Array => element.EnumerateArray()
-                .Select(NormalizeJsonElement)
-                .ToList() as object,
-            _ => element.GetRawText()
-        };
 }

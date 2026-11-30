@@ -29,6 +29,7 @@ internal static class ScimGroupMapper
         {
             Schemas = [ScimConstants.GroupSchemaUrn],
             Id = id,
+            ExternalId = group.ExternalId?.Value,
             DisplayName = group.Name.Value,
             Members = members,
             Meta = new ScimMeta
@@ -55,6 +56,7 @@ internal static class ScimGroupMapper
         {
             Schemas = [ScimConstants.GroupSchemaUrn],
             Id = id,
+            ExternalId = item.ExternalId?.Value,
             DisplayName = item.Name.Value,
             Members = members,
             Meta = new ScimMeta

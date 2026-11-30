@@ -2,7 +2,6 @@
 
   <PropertyGroup>
     <PackageId>Duende.IdentityServer</PackageId>
-    <TargetFramework>net10.0</TargetFramework>
     <Description>OpenID Connect and OAuth 2.0 Framework for ASP.NET Core</Description>
     <AssemblyName>Duende.IdentityServer</AssemblyName>
     <RootNamespace>Duende.IdentityServer</RootNamespace>

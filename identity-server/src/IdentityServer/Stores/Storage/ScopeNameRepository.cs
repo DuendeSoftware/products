@@ -3,6 +3,8 @@
 
 #nullable enable
 
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.DataExtensions.Internal.Storage;
 using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Operations;
@@ -37,10 +39,16 @@ internal enum ScopeNameBatchOutcomeKind
     /// <summary>
     /// Update failed: the entity version did not match the expected version.
     /// </summary>
-    UnexpectedVersion
+    UnexpectedVersion,
+
+    /// <summary>
+    /// Create or update failed: a unique extended attribute value is already held by another entity.
+    /// Reported instead of <see cref="AlreadyExists"/> when both could apply. See <see cref="ScopeNameBatchOutcome.Error"/>.
+    /// </summary>
+    AttributeConflict
 }
 
-internal readonly record struct ScopeNameBatchOutcome(ScopeNameBatchOutcomeKind Kind)
+internal readonly record struct ScopeNameBatchOutcome(ScopeNameBatchOutcomeKind Kind, Models.StorageError? Error = null)
 {
     public static readonly ScopeNameBatchOutcome Success = new(ScopeNameBatchOutcomeKind.Success);
 }
@@ -132,5 +140,30 @@ internal static class ScopeNameRepository
             OperationOutcome.AlreadyExists => new ScopeNameBatchOutcome(ScopeNameBatchOutcomeKind.AlreadyExists),
             _ => throw new InvalidOperationException($"Unexpected OperationOutcome: {failure.Outcome}")
         };
+    }
+
+    /// <summary>
+    /// When <paramref name="outcome"/> is <see cref="ScopeNameBatchOutcomeKind.AlreadyExists"/> (the entity's
+    /// own key, e.g. its name, already indexes a key held by another entity), checks whether the conflict is
+    /// actually on one of the entity's unique extended attributes, and if so, reports that conflict instead:
+    /// it names the attribute, which the generic "already exists" name error doesn't.
+    /// </summary>
+    internal static async Task<ScopeNameBatchOutcome> WithAttributeConflictAsync(
+        ScopeNameBatchOutcome outcome,
+        IPartitionedStorage partitionedStorage,
+        EntityType entityType,
+        Guid ownId,
+        IReadOnlyList<AttributeValueDso.V1>? extendedAttributeValues,
+        IReadOnlyAttributeSchema schema,
+        Ct ct)
+    {
+        if (outcome.Kind != ScopeNameBatchOutcomeKind.AlreadyExists)
+        {
+            return outcome;
+        }
+
+        var conflict = await ExtendedAttributeStorage.FindUniqueConflictAsync(
+            partitionedStorage, entityType, ownId, extendedAttributeValues, schema, ct);
+        return conflict is null ? outcome : new ScopeNameBatchOutcome(ScopeNameBatchOutcomeKind.AttributeConflict, conflict);
     }
 }

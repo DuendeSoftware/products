@@ -188,7 +188,7 @@ public sealed class SpaceAwareUserCountProviderTests : IAsyncDisposable
 
     private static async Task<SpaceId> CreateSpaceAsync(IServiceProvider sp, string name)
     {
-        var created = await sp.GetRequiredService<ISpaceAdmin>().CreateAsync(new CreateSpaceConfiguration
+        var created = await sp.GetRequiredService<ISpaceAdmin>().CreateAsync(new CreateSpace
         {
             Name = name,
             MatchPatterns = [new SpaceMatchPattern { Path = $"/{name}" }]
@@ -202,8 +202,9 @@ public sealed class SpaceAwareUserCountProviderTests : IAsyncDisposable
         var spaceAdmin = sp.GetRequiredService<ISpaceAdmin>();
         var current = await spaceAdmin.GetAsync(spaceId, Ct);
         current.Found.ShouldBeTrue();
-        current.Item!.Enabled = false;
-        var updated = await spaceAdmin.UpdateAsync(spaceId, current.Item, current.Version!, Ct);
+        var update = current.Item!.ToUpdate();
+        update.Enabled = false;
+        var updated = await spaceAdmin.UpdateAsync(spaceId, update, current.Version!, Ct);
         updated.IsSuccess.ShouldBeTrue($"Update failed: {updated}");
     }
 

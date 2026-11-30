@@ -1,0 +1,46 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#update-specific-group-membership",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Update specific Group membership",
+    "requestBlock": 31,
+    "responseBlock": null,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta pushes the full membership with a replace on members.",
+  "request": {
+    "method": "PATCH",
+    "path": "/scim/v2/Groups/3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    },
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+      ],
+      "Operations": [
+        {
+          "op": "replace",
+          "path": "members",
+          "value": [
+            {
+              "value": "5b2e9f47-1c83-4d6a-b0e7-94a1d8c3f6e2",
+              "display": "Member Zeta"
+            },
+            {
+              "value": "c4a7e019-83bd-4f52-9a16-2e5d0b7f8c93",
+              "display": "Member Eta"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": null,
+  "expect": {
+    "status": [200, 204],
+    "fields": {},
+    "notes": "The source shows no response for this request and says PATCH may return 204 with no body or 200 with the group; 200 with the group is also fine. status ours: Okta's example shows no response; RFC 7644 3.5.2 allows 200 with the resource or 204."
+  }
+}

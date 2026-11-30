@@ -42,7 +42,7 @@ public sealed class AddSpacesHowToTests
 
         var admin = provider.GetRequiredService<ISpaceAdmin>();
         var created = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Contoso",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/contoso" }]
@@ -111,7 +111,7 @@ public sealed class AddSpacesHowToTests
 
         var admin = app.Services.GetRequiredService<ISpaceAdmin>();
         var created = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]

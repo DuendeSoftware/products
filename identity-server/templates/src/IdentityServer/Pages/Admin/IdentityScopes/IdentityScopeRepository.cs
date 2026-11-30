@@ -157,7 +157,7 @@ public class IdentityScopeRepository(ConfigurationDbContext context)
         _ = await _context.SaveChangesAsync();
     }
 
-    public async Task DeleteAsync(string id, Ct ct)
+    public async Task DeleteAsync(string id, CancellationToken ct)
     {
         var scope = await _context.IdentityResources.SingleOrDefaultAsync(x => x.Name == id, ct)
             ?? throw new ArgumentException("Invalid Identity Scope");

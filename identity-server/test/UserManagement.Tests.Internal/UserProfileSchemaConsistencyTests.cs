@@ -2,15 +2,16 @@
 // See LICENSE in the project root for license information.
 
 using System.Text.Json;
-using Duende.Storage;
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.DataExtensions.Internal;
 using Duende.IdentityServer.DataExtensions.Internal.Storage;
+using Duende.IdentityServer.Models;
+using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Operations;
 using Duende.Storage.Internal.Querying.Fields;
+using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Internal.Querying.Sorting;
-using Duende.Storage.Internal.Pagination;
 using Duende.UserManagement;
 using Duende.UserManagement.Import;
 using Duende.UserManagement.Internal.Services;
@@ -21,9 +22,11 @@ using Duende.UserManagement.Scim.Internal;
 using Duende.UserManagement.Scim.Internal.Endpoints.Users;
 using Duende.UserManagement.Scim.Internal.Models;
 using Microsoft.Extensions.DependencyInjection;
+using DataRange = Duende.Storage.Internal.Pagination.DataRange;
 using Profile = Duende.UserManagement.Profiles.Internal.UserProfile;
 using ProfileSubjectKey = Duende.UserManagement.Profiles.Internal.Storage.UserSubjectIdDskV1;
 using StoreQuery = Duende.Storage.Internal.Querying.Query;
+using ModelsDataRange = Duende.IdentityServer.Models.DataRange;
 
 namespace Duende.Platform.UserManagement;
 
@@ -32,6 +35,9 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
     private static readonly AttributeCode UserName = AttributeCode.Create("username");
     private static readonly AttributeCode Department = AttributeCode.Create("department");
     private static readonly AttributeCode Retained = AttributeCode.Create("retained");
+    private static readonly AttributeCode Contact = AttributeCode.Create("contact");
+    private static readonly AttributeCode Contacts = AttributeCode.Create("contacts");
+    private static readonly AttributeCode ActiveCode = AttributeCode.Create("active");
 
     private readonly IReadOnlyAttributeSchema _schema = AttributeSchemaFactory.Create(
         [Definition(UserName, true), Definition(Department, false)]);
@@ -60,6 +66,711 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _services.DisposeAsync();
 
+    [Fact]
+    public async Task unique_non_case_exact_attribute_rejects_value_differing_only_by_case()
+    {
+        var schema = AttributeSchemaFactory.Create([Definition(UserName, true, casing: AttributeCasing.Insensitive)]);
+        _schemaStore.Use(schema);
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+
+        var first = new AttributeValueCollection(schema);
+        first.Set(UserName, "alice");
+        (await admin.CreateAsync(UserSubjectId.New(), first, _ct)).IsSuccess.ShouldBeTrue();
+
+        var second = new AttributeValueCollection(schema);
+        second.Set(UserName, "Alice");
+        (await admin.CreateAsync(UserSubjectId.New(), second, _ct)).IsSuccess.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task unique_case_exact_attribute_allows_values_differing_only_by_case()
+    {
+        var schema = AttributeSchemaFactory.Create([Definition(UserName, true, casing: AttributeCasing.Sensitive)]);
+        _schemaStore.Use(schema);
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+
+        var first = new AttributeValueCollection(schema);
+        first.Set(UserName, "alice");
+        (await admin.CreateAsync(UserSubjectId.New(), first, _ct)).IsSuccess.ShouldBeTrue();
+
+        var second = new AttributeValueCollection(schema);
+        second.Set(UserName, "Alice");
+        (await admin.CreateAsync(UserSubjectId.New(), second, _ct)).IsSuccess.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task lookup_by_value_for_non_case_exact_attribute_ignores_case()
+    {
+        var schema = AttributeSchemaFactory.Create([Definition(UserName, true, casing: AttributeCasing.Insensitive)]);
+        _schemaStore.Use(schema);
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var attributes = new AttributeValueCollection(schema);
+        attributes.Set(UserName, "alice");
+        var subjectId = UserSubjectId.New();
+        (await admin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
+
+        var result = await _repository.TryReadAsync(UserName, "ALICE", _ct);
+
+        result.ShouldNotBeNull();
+        result.Value.UserProfile.SubjectId.ShouldBe(subjectId);
+    }
+
+    [Fact]
+    public async Task lookup_by_value_for_case_exact_attribute_requires_exact_casing()
+    {
+        var schema = AttributeSchemaFactory.Create([Definition(UserName, true, casing: AttributeCasing.Sensitive)]);
+        _schemaStore.Use(schema);
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var attributes = new AttributeValueCollection(schema);
+        attributes.Set(UserName, "alice");
+        var subjectId = UserSubjectId.New();
+        (await admin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
+
+        var differentCasing = await _repository.TryReadAsync(UserName, "ALICE", _ct);
+        var exactCasing = await _repository.TryReadAsync(UserName, "alice", _ct);
+
+        differentCasing.ShouldBeNull();
+        exactCasing.ShouldNotBeNull();
+        exactCasing.Value.UserProfile.SubjectId.ShouldBe(subjectId);
+    }
+
+    [Fact]
+    public async Task resaving_v1_users_upgrades_to_v2_keys_and_detects_case_collisions_for_insensitive_attribute()
+    {
+        var schema = AttributeSchemaFactory.Create([Definition(UserName, true, casing: AttributeCasing.Insensitive)]);
+        _schemaStore.Use(schema);
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var selfService = _services.GetRequiredService<IUserProfileSelfService>();
+
+        // Seeded exactly as main stored them: a V1 key holds the value as written, so "alice" and
+        // "Alice" coexist even though the schema is case-insensitive -- that collision is only
+        // detected once the records are re-saved and their keys move to V2.
+        var alice = await SeedLegacyUserAsync(schema, "alice", _ct);
+        var aliceCased = await SeedLegacyUserAsync(schema, "Alice", _ct);
+        var carol = await SeedLegacyUserAsync(schema, "carol", _ct);
+
+        // Page through all users with the public admin/query API, as the upgrade guide instructs,
+        // with a small page size so the 3 seeded users span more than one page.
+        var subjectIds = await CollectAllSubjectIdsAsync(admin, _ct);
+        subjectIds.Count.ShouldBe(3);
+
+        // Read and re-save each user through the public self-service update API, as the upgrade
+        // guide instructs. That API collapses "not found" and "conflict" into a null result, so a
+        // null outcome here (after a successful read) means the re-save hit the uniqueness conflict.
+        var outcomes = new Dictionary<UserSubjectId, UserProfile?>();
+        foreach (var subjectId in subjectIds)
+        {
+            var profile = (await admin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull();
+            outcomes[subjectId] = await selfService.TryUpdateAsync(subjectId, profile.ToUpdate().Validate(), _ct);
+        }
+
+        outcomes[carol].ShouldNotBeNull();
+        var collisionOutcomes = new[] { outcomes[alice], outcomes[aliceCased] };
+        collisionOutcomes.Count(outcome => outcome is not null).ShouldBe(1);
+        collisionOutcomes.Count(outcome => outcome is null).ShouldBe(1);
+        var survivor = outcomes[alice] is not null ? alice : aliceCased;
+
+        // The non-colliding user is found by lookup-by-value with any casing.
+        (await admin.GetByAttributeAsync(UserName, "carol", _ct)).Item.ShouldNotBeNull().SubjectId.ShouldBe(carol);
+        (await admin.GetByAttributeAsync(UserName, "CAROL", _ct)).Item.ShouldNotBeNull().SubjectId.ShouldBe(carol);
+
+        // The surviving half of the colliding pair is found by lookup-by-value with any casing too.
+        (await admin.GetByAttributeAsync(UserName, "alice", _ct)).Item.ShouldNotBeNull().SubjectId.ShouldBe(survivor);
+        (await admin.GetByAttributeAsync(UserName, "ALICE", _ct)).Item.ShouldNotBeNull().SubjectId.ShouldBe(survivor);
+    }
+
+    [Fact]
+    public async Task resaving_v1_users_upgrades_to_v2_keys_without_collisions_for_sensitive_attribute()
+    {
+        var schema = AttributeSchemaFactory.Create([Definition(UserName, true, casing: AttributeCasing.Sensitive)]);
+        _schemaStore.Use(schema);
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var selfService = _services.GetRequiredService<IUserProfileSelfService>();
+
+        var alice = await SeedLegacyUserAsync(schema, "alice", _ct);
+        var aliceCased = await SeedLegacyUserAsync(schema, "Alice", _ct);
+        var carol = await SeedLegacyUserAsync(schema, "carol", _ct);
+
+        // Page through all users with the public admin/query API, as the upgrade guide instructs,
+        // with a small page size so the 3 seeded users span more than one page.
+        var subjectIds = await CollectAllSubjectIdsAsync(admin, _ct);
+        subjectIds.Count.ShouldBe(3);
+
+        // Read and re-save each user through the public self-service update API, as the upgrade
+        // guide instructs.
+        foreach (var subjectId in subjectIds)
+        {
+            var profile = (await admin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull();
+            (await selfService.TryUpdateAsync(subjectId, profile.ToUpdate().Validate(), _ct)).ShouldNotBeNull();
+        }
+
+        (await admin.GetByAttributeAsync(UserName, "alice", _ct)).Item.ShouldNotBeNull().SubjectId.ShouldBe(alice);
+        (await admin.GetByAttributeAsync(UserName, "Alice", _ct)).Item.ShouldNotBeNull().SubjectId.ShouldBe(aliceCased);
+        (await admin.GetByAttributeAsync(UserName, "carol", _ct)).Item.ShouldNotBeNull().SubjectId.ShouldBe(carol);
+        (await admin.GetByAttributeAsync(UserName, "ALICE", _ct)).Item.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// Pages through every user with the public admin query API, following the continuation token
+    /// until no more pages remain, using a small page size so the 3 seeded users span multiple pages.
+    /// </summary>
+    private static async Task<List<UserSubjectId>> CollectAllSubjectIdsAsync(IUserProfileAdmin admin, Ct ct)
+    {
+        var subjectIds = new List<UserSubjectId>();
+        var range = ModelsDataRange.FromContinuationToken(token: null, size: 2);
+
+        do
+        {
+            var page = await admin.QueryAsync(new QueryRequest<UserProfileFilter, UserProfileSortField> { Sort = SortBy.Attribute(UserName), Range = range! }, ct);
+            subjectIds.AddRange(page.Results.Select(profile => profile.SubjectId));
+
+            range = page.HasNextResults && page.ResultsToken is { } nextToken
+                ? ModelsDataRange.FromContinuationToken(nextToken, 2)
+                : null;
+        }
+        while (range is not null);
+
+        return subjectIds;
+    }
+
+    /// <summary>
+    /// Writes a <see cref="UserProfileDso.V1"/> directly through partitioned storage with a subject key and an
+    /// <see cref="AttributeValueDskV1"/> key for the unique "username" attribute, the way main stored it before
+    /// <see cref="AttributeValueDskV2"/> existed: the value is stored exactly as written, with no case folding.
+    /// </summary>
+    private async Task<UserSubjectId> SeedLegacyUserAsync(IReadOnlyAttributeSchema schema, string username, Ct ct)
+    {
+        var subjectId = UserSubjectId.New();
+        var attributes = new AttributeValueCollection(schema);
+        attributes.Set(UserName, username);
+        var profile = new Profile(subjectId, schema, attributes.Validate());
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value, EavMapper.ToDsoList(profile.Attributes.Values));
+        var keys = new List<DataStorageKey>
+        {
+            DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)),
+            DataStorageKey.Create(AttributeValueDskV1.Create(UserName, username))
+        };
+        var searchFields = new SearchFieldsBuilder().Add(new StringField(UserName.Value), username).Build();
+        var createOp = CreateOperation.For(profile.Id.Uuid, dso, keys, searchFields, Expiration.NoExpiration);
+
+        var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
+        (await partitionedStorage.ExecuteBatchAsync([createOp], [], ct)).Success.ShouldBeTrue();
+
+        return subjectId;
+    }
+
+    [Fact]
+    public async Task stored_names_that_differ_from_the_schema_are_read_in_schema_spelling_and_the_first_duplicate_wins()
+    {
+        var schema = ComplexSchema(isQueryable: false);
+        _schemaStore.Use(schema);
+        var subjectId = UserSubjectId.New();
+        var profile = new Profile(subjectId, schema, ValidatedAttributeValueCollection.Empty);
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value,
+        [
+            new AttributeValueDso.V1("CONTACT", new Dictionary<string, object> { [" value "] = "first", ["VALUE"] = "second" }),
+            new AttributeValueDso.V1("contacts", new List<object> { new Dictionary<string, object> { ["VALUE"] = "first", ["value"] = "second" } })
+        ]);
+        var createOp = CreateOperation.For(profile.Id.Uuid, dso,
+            [DataStorageKey.Create(ProfileSubjectKey.Create(subjectId))], new SearchFieldsBuilder().Build(), Expiration.NoExpiration);
+        var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        (await partitionedStorage.ExecuteBatchAsync([createOp], [], _ct)).Success.ShouldBeTrue();
+        var selfService = _services.GetRequiredService<IUserProfileSelfService>();
+        var stored = (await selfService.TryGetAsync(subjectId, _ct)).ShouldNotBeNull();
+
+        var saved = (await selfService.TryUpdateAsync(subjectId, stored.ToUpdate().Validate(), _ct)).ShouldNotBeNull();
+
+        foreach (var read in new[] { stored, saved, (await selfService.TryGetAsync(subjectId, _ct)).ShouldNotBeNull() })
+        {
+            var contact = read.Attributes.Values.Single(a => a.Code.Value == Contact.Value)
+                .UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull();
+            contact.ShouldHaveSingleItem().ShouldBe(new KeyValuePair<string, object>("value", "first"));
+            var entry = read.Attributes[Contacts].UntypedValue.ShouldBeAssignableTo<IReadOnlyList<object>>().ShouldNotBeNull()
+                .ShouldHaveSingleItem().ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull();
+            entry.ShouldHaveSingleItem().ShouldBe(new KeyValuePair<string, object>("value", "first"));
+        }
+
+        var record = await partitionedStorage.TryReadAsync(UserProfileDso.EntityType, DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)), _ct);
+        record.Found.ShouldBeTrue();
+        var storedAttributes = UserProfileDso.ToCurrent(record.Dso!).Attributes
+            .ToDictionary(a => a.Name, a => JsonSerializer.SerializeToElement(a.Value));
+        storedAttributes.Keys.ShouldBe(["contact", "contacts"], ignoreOrder: true);
+        foreach (var value in new[] { storedAttributes["contact"], storedAttributes["contacts"].EnumerateArray().ShouldHaveSingleItem() })
+        {
+            var property = value.EnumerateObject().ShouldHaveSingleItem();
+            property.Name.ShouldBe("value");
+            property.Value.GetString().ShouldBe("first");
+        }
+    }
+
+    [Fact]
+    public async Task direct_writes_and_import_reject_unindexable_complex_properties()
+    {
+        var schema = ComplexSchema(isQueryable: true);
+        _schemaStore.Use(schema);
+        var invalidValue = new Dictionary<string, object> { ["value"] = new string('x', 501) };
+        var complex = new AttributeValueCollection(schema);
+        complex.Set(Contact, (IReadOnlyDictionary<string, object>)invalidValue);
+        var list = new AttributeValueCollection(schema);
+        list.Set(Contacts, (IReadOnlyList<object>)new List<object> { invalidValue });
+        var good = new AttributeValueCollection(schema);
+        good.Set(UserName, "valid");
+
+        var subjectId = UserSubjectId.New();
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var createResult = await admin.CreateAsync(subjectId, complex, _ct);
+
+        createResult.IsSuccess.ShouldBeFalse();
+        var createError = createResult.Errors.ShouldNotBeNull().ShouldHaveSingleItem();
+        createError.Code.ShouldBe("validation_failed");
+        createError.Message.ShouldContain("contact.value");
+        (await admin.GetAsync(subjectId, _ct)).Found.ShouldBeFalse();
+
+        var importedSubject = UserSubjectId.New();
+        var result = await _services.GetRequiredService<IUserImporter>().ImportAsync(
+            [
+                new UserImportRecord { SubjectId = importedSubject, ProfileAttributes = list.Validate() },
+                new UserImportRecord { SubjectId = UserSubjectId.New(), ProfileAttributes = good.Validate() }
+            ], _ct);
+
+        result.Results[0].Status.ShouldBe(UserImportStatus.Failed);
+        result.Results[0].Error.ShouldNotBeNull().ShouldContain("contacts.value");
+        result.Results[1].Status.ShouldBe(UserImportStatus.Created);
+        (await admin.GetAsync(importedSubject, _ct)).Found.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task normalized_complex_and_list_properties_are_queryable()
+    {
+        // Attribute writes must spell every name exactly as the schema does (reserved by
+        // UserProfileRepository.ValidateNames), so the values below use canonical casing; this
+        // test's focus is that the resulting dotted/bracket search-field paths are queryable.
+        var schema = ComplexSchema(isQueryable: true);
+        _schemaStore.Use(schema);
+        var attributes = new AttributeValueCollection(schema);
+        attributes.Set(Contact, (IReadOnlyDictionary<string, object>)new Dictionary<string, object>
+        {
+            ["value"] = "office"
+        });
+        attributes.Set(Contacts, (IReadOnlyList<object>)new List<object>
+        {
+            new Dictionary<string, object> { ["value"] = "first" },
+            new Dictionary<string, object> { ["value"] = "second" }
+        });
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var subjectId = UserSubjectId.New();
+        (await admin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
+
+        foreach (var expression in new[] { "contact.value eq \"office\"", "contacts[value eq \"second\"]" })
+        {
+            var filter = (FilterBy<UserProfileFilter>)SearchExpression.Create(expression);
+            var result = await admin.QueryAsync(new QueryRequest<UserProfileFilter, UserProfileSortField> { Filter = filter }, _ct);
+            result.Results.ShouldHaveSingleItem().SubjectId.ShouldBe(subjectId);
+        }
+    }
+
+    [Fact]
+    public async Task legacy_duplicate_complex_properties_are_read_with_the_first_value_and_can_be_saved_back()
+    {
+        // Before UserProfileReader.ToSchemaNames (added for #4926 on main) started collapsing
+        // duplicate stored names to the first on read, this scenario required an explicit repair
+        // step that threw ArgumentException until the caller fixed the duplicate. Reading now
+        // resolves it silently (first value wins; stored_names_that_differ_from_the_schema_...
+        // above covers the general case), so an update right after reading just succeeds.
+        var oldSchema = ComplexSchema(isQueryable: false);
+        var newSchema = ComplexSchema(isQueryable: true);
+        var service = _services.GetRequiredService<IUserProfileSelfService>();
+        var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+
+        foreach (var (code, alias) in new[] { (Contact, "VALUE"), (Contacts, "VALUE"), (Contact, " value ") })
+        {
+            _schemaStore.Use(oldSchema);
+            var duplicate = new Dictionary<string, object> { ["value"] = "first", [alias] = "second" };
+            object storedValue = code == Contact
+                ? duplicate
+                : new List<object> { duplicate };
+
+            var subjectId = UserSubjectId.New();
+            var profile = new Profile(subjectId, oldSchema, ValidatedAttributeValueCollection.Empty);
+            var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value,
+            [
+                new AttributeValueDso.V1(UserName.Value, "original"),
+                new AttributeValueDso.V1(code.Value, storedValue)
+            ]);
+            var createOp = CreateOperation.For(profile.Id.Uuid, dso,
+                [DataStorageKey.Create(ProfileSubjectKey.Create(subjectId))], new SearchFieldsBuilder().Build(), Expiration.NoExpiration);
+            (await partitionedStorage.ExecuteBatchAsync([createOp], [], _ct)).Success.ShouldBeTrue();
+
+            _schemaStore.Use(newSchema);
+            var stored = (await service.TryGetAsync(subjectId, _ct)).ShouldNotBeNull();
+            var value = code == Contact
+                ? stored.Attributes[code].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull()
+                : stored.Attributes[code].UntypedValue.ShouldBeAssignableTo<IReadOnlyList<object>>().ShouldNotBeNull()
+                    .ShouldHaveSingleItem().ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull();
+            value.ShouldHaveSingleItem().ShouldBe(new KeyValuePair<string, object>("value", "first"));
+
+            var update = stored.ToUpdate();
+            update.Set(UserName, "changed");
+
+            var updated = (await service.TryUpdateAsync(subjectId, update.Validate(), _ct)).ShouldNotBeNull();
+
+            updated.Attributes[UserName].UntypedValue.ShouldBe("changed");
+        }
+    }
+
+    [Fact]
+    public async Task concurrent_creates_for_a_subject_with_an_existing_user_record_report_already_exists_or_version_conflict()
+    {
+        // Simulates a subject whose user record already exists for another reason (e.g. it already has
+        // an authenticator): the first create's user-record write is an UPDATE, not a CREATE, so two
+        // concurrent creates can race on that shared record's version, not only on the profile's own key.
+        var subjectId = UserSubjectId.New();
+        var userRepository = _services.GetRequiredService<UserRepository>();
+        (await userRepository.CreateAsync(subjectId, _ct)).ShouldBe(CreateResult.Success);
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+            admin.CreateAsync(subjectId, new AttributeValueCollection(_schema), _ct)));
+
+        results.Count(r => r.IsSuccess).ShouldBe(1);
+        var losers = results.Where(r => !r.IsSuccess).ToList();
+        losers.Count.ShouldBe(results.Length - 1);
+        // The loser must be told the profile now exists (already_exists) rather than a bare
+        // version_conflict on the shared user record, since the profile's own create did succeed.
+        losers.ShouldAllBe(r => r.Errors.ShouldNotBeNull().Any(e => e.Code == "already_exists" || e.Code == "version_conflict"));
+        losers.Any(r => r.Errors!.Any(e => e.Code == "already_exists")).ShouldBeTrue();
+        (await _repository.TryReadAsync(subjectId, _ct)).ShouldNotBeNull();
+    }
+
+    [Theory]
+    [InlineData("admin_create")]
+    [InlineData("admin_update")]
+    [InlineData("self_service_create")]
+    [InlineData("self_service_update")]
+    [InlineData("import")]
+    [InlineData("import_merge")]
+    [InlineData("scim_create")]
+    [InlineData("scim_replace")]
+    [InlineData("scim_patch")]
+    public async Task writes_reject_a_schema_attribute_code_reserved_for_the_native_active_state(string operation)
+    {
+        // Simulates a schema stored before "active" became reserved (e.g. a preview build): injected
+        // directly through the schema store, bypassing ISchemaAdmin/InMemorySchemaStore registration,
+        // which would otherwise reject it up front.
+        var reservedSchema = AttributeSchemaFactory.Create(
+            [Definition(UserName, true), Definition(ActiveCode, false)]);
+        var subjectId = UserSubjectId.New();
+
+        if (operation is "admin_update" or "self_service_update" or "import_merge" or "scim_replace" or "scim_patch")
+        {
+            // Seeded while "active" wasn't part of the schema, so the write path under test is the
+            // only place that can still reject it.
+            _ = await SeedAsync(subjectId, _schema, Attributes(_schema, "before"));
+        }
+
+        _schemaStore.Use(reservedSchema);
+
+        var attributes = new AttributeValueCollection(reservedSchema);
+        attributes.Set(UserName, "after");
+        attributes.Set(ActiveCode, "yes");
+
+        switch (operation)
+        {
+            case "admin_create":
+            {
+                var result = await _services.GetRequiredService<IUserProfileAdmin>().CreateAsync(subjectId, attributes, _ct);
+                result.IsSuccess.ShouldBeFalse();
+                var error = result.Errors.ShouldNotBeNull().ShouldHaveSingleItem();
+                error.Code.ShouldBe("validation_failed");
+                error.PropertyNames.ShouldNotBeNull().ShouldContain("Attributes");
+                error.Message.ShouldContain(ActiveCode.Value);
+                (await _repository.TryReadAsync(subjectId, _ct)).ShouldBeNull();
+                break;
+            }
+            case "admin_update":
+            {
+                var result = await _services.GetRequiredService<IUserProfileAdmin>().UpdateAsync(subjectId, attributes, (Duende.IdentityServer.Models.DataVersion)1, _ct);
+                result.IsSuccess.ShouldBeFalse();
+                var error = result.Errors.ShouldNotBeNull().ShouldHaveSingleItem();
+                error.Code.ShouldBe("validation_failed");
+                error.Message.ShouldContain(ActiveCode.Value);
+                var unchanged = (await _repository.TryReadAsync(subjectId, _ct)).ShouldNotBeNull();
+                unchanged.UserProfile.Attributes[UserName].UntypedValue.ShouldBe("before");
+                break;
+            }
+            case "self_service_create":
+            {
+                var exception = await Should.ThrowAsync<ArgumentException>(async () =>
+                    await _services.GetRequiredService<IUserProfileSelfService>().TryCreateAsync(subjectId, attributes.Validate(), _ct));
+                exception.Message.ShouldContain(ActiveCode.Value);
+                (await _repository.TryReadAsync(subjectId, _ct)).ShouldBeNull();
+                break;
+            }
+            case "self_service_update":
+            {
+                var exception = await Should.ThrowAsync<ArgumentException>(async () =>
+                    await _services.GetRequiredService<IUserProfileSelfService>().TryUpdateAsync(subjectId, attributes.Validate(), _ct));
+                exception.Message.ShouldContain(ActiveCode.Value);
+                var unchanged = (await _repository.TryReadAsync(subjectId, _ct)).ShouldNotBeNull();
+                unchanged.UserProfile.Attributes[UserName].UntypedValue.ShouldBe("before");
+                break;
+            }
+            case "import":
+            {
+                var result = await _services.GetRequiredService<IUserImporter>().ImportAsync(
+                    [new UserImportRecord { SubjectId = subjectId, ProfileAttributes = attributes.Validate() }], _ct);
+                result.Results.ShouldHaveSingleItem().Status.ShouldBe(UserImportStatus.Failed);
+                result.Results[0].Error.ShouldNotBeNull().ShouldContain(ActiveCode.Value);
+                (await _repository.TryReadAsync(subjectId, _ct)).ShouldBeNull();
+                break;
+            }
+            case "import_merge":
+            {
+                _conflictResolver.TargetSubjectId = subjectId;
+                var result = await _services.GetRequiredService<IUserImporter>().ImportAsync(
+                    [new UserImportRecord { SubjectId = subjectId, ProfileAttributes = attributes.Validate() }], _ct);
+                result.Results.ShouldHaveSingleItem().Status.ShouldBe(UserImportStatus.Failed);
+                result.Results[0].Error.ShouldNotBeNull().ShouldContain(ActiveCode.Value);
+                var unchanged = (await _repository.TryReadAsync(subjectId, _ct)).ShouldNotBeNull();
+                unchanged.UserProfile.Attributes[UserName].UntypedValue.ShouldBe("before");
+                break;
+            }
+            case "scim_create":
+            {
+                var processor = _services.GetRequiredService<ScimUserCommandProcessor>();
+                var result = await processor.CreateAsync(new ScimUserRequest
+                {
+                    Schemas = [ScimConstants.UserSchemaUrn],
+                    UserName = "after",
+                    AdditionalAttributes = new Dictionary<string, JsonElement> { [ActiveCode.Value] = JsonSerializer.SerializeToElement("yes") },
+                }, _ct);
+                result.StatusCode.ShouldBe(400);
+                result.Detail.ShouldNotBeNull().ShouldContain(ActiveCode.Value);
+                break;
+            }
+            case "scim_replace":
+            {
+                var processor = _services.GetRequiredService<ScimUserCommandProcessor>();
+                var result = await processor.ReplaceAsync(subjectId.Value, new ScimUserRequest
+                {
+                    Schemas = [ScimConstants.UserSchemaUrn],
+                    UserName = "after",
+                    AdditionalAttributes = new Dictionary<string, JsonElement> { [ActiveCode.Value] = JsonSerializer.SerializeToElement("yes") },
+                }, null, _ct);
+                result.StatusCode.ShouldBe(400);
+                result.Detail.ShouldNotBeNull().ShouldContain(ActiveCode.Value);
+                var unchanged = (await _repository.TryReadAsync(subjectId, _ct)).ShouldNotBeNull();
+                unchanged.UserProfile.Attributes[UserName].UntypedValue.ShouldBe("before");
+                break;
+            }
+            case "scim_patch":
+            {
+                var processor = _services.GetRequiredService<ScimUserCommandProcessor>();
+                var result = await processor.PatchAsync(subjectId.Value, new ScimPatchRequest
+                {
+                    Schemas = [ScimConstants.PatchOpSchemaUrn],
+                    Operations = [new ScimPatchOperation { Op = "replace", Path = ActiveCode.Value, Value = JsonSerializer.SerializeToElement("yes") }]
+                }, null, _ct);
+                result.StatusCode.ShouldBe(400);
+                result.Detail.ShouldNotBeNull().ShouldContain(ActiveCode.Value);
+                var unchanged = (await _repository.TryReadAsync(subjectId, _ct)).ShouldNotBeNull();
+                unchanged.UserProfile.Attributes[UserName].UntypedValue.ShouldBe("before");
+                break;
+            }
+            default:
+                throw new InvalidOperationException(operation);
+        }
+    }
+
+    [Theory]
+    [InlineData("create")]
+    [InlineData("replace")]
+    [InlineData("patch")]
+    public async Task scim_writes_that_set_the_native_active_flag_do_not_hit_the_reserved_code_check(string operation)
+    {
+        // SCIM maps its "active" field to the profile's native IsActive flag (ScimUserCommandProcessor),
+        // never to a schema attribute named "active", so these requests must keep working even though
+        // "active" is reserved for extended attributes.
+        var subjectId = UserSubjectId.New();
+        if (operation is "replace" or "patch")
+        {
+            _ = await SeedAsync(subjectId, _schema, Attributes(_schema, "before"));
+        }
+
+        _schemaStore.Use(_schema);
+        var processor = _services.GetRequiredService<ScimUserCommandProcessor>();
+
+        var result = operation switch
+        {
+            "create" => await processor.CreateAsync(new ScimUserRequest
+            {
+                Schemas = [ScimConstants.UserSchemaUrn],
+                UserName = "after",
+                AdditionalAttributes = new Dictionary<string, JsonElement> { ["active"] = JsonSerializer.SerializeToElement(false) },
+            }, _ct),
+            "replace" => await processor.ReplaceAsync(subjectId.Value, new ScimUserRequest
+            {
+                Schemas = [ScimConstants.UserSchemaUrn],
+                UserName = "after",
+                AdditionalAttributes = new Dictionary<string, JsonElement> { ["active"] = JsonSerializer.SerializeToElement(false) },
+            }, null, _ct),
+            "patch" => await processor.PatchAsync(subjectId.Value, new ScimPatchRequest
+            {
+                Schemas = [ScimConstants.PatchOpSchemaUrn],
+                Operations = [new ScimPatchOperation { Op = "replace", Path = "active", Value = JsonSerializer.SerializeToElement(false) }]
+            }, null, _ct),
+            _ => throw new InvalidOperationException(operation)
+        };
+
+        result.StatusCode.ShouldBe(operation == "create" ? 201 : 200, result.Detail);
+        var resource = result.Value.ShouldBeOfType<ScimUserResource>();
+        resource.AdditionalAttributes.ShouldNotBeNull()["active"].ShouldBe(false);
+    }
+
+    [Theory]
+    [InlineData("admin_create")]
+    [InlineData("admin_update")]
+    [InlineData("self_service_create")]
+    [InlineData("self_service_update")]
+    public async Task service_rejects_values_validated_before_the_attribute_became_queryable(string operation)
+    {
+        var subjectId = UserSubjectId.New();
+        if (operation == "self_service_update")
+        {
+            _ = await SeedAsync(subjectId, _nextSchema, Attributes(_nextSchema, "before"));
+        }
+        else if (operation == "admin_update")
+        {
+            // Seeded while "department" is not yet queryable, so a long value was fine at the time.
+            _ = await SeedAsync(subjectId, _schema, Attributes(_schema, "before"));
+        }
+
+        var stale = new AttributeValueCollection(_schema);
+        stale.Set(UserName, "after");
+        stale.Set(Department, new string('x', 501));
+        var validatedStale = stale.Validate();
+        _schemaStore.Use(_nextSchema);
+
+        if (operation == "admin_create")
+        {
+            var result = await _services.GetRequiredService<IUserProfileAdmin>().CreateAsync(subjectId, stale, _ct);
+
+            result.IsSuccess.ShouldBeFalse();
+            var error = result.Errors.ShouldNotBeNull().ShouldHaveSingleItem();
+            error.Code.ShouldBe("validation_failed");
+            error.Message.ShouldContain(Department.Value);
+            (await _repository.TryReadAsync(subjectId, _ct)).ShouldBeNull();
+            return;
+        }
+
+        if (operation == "admin_update")
+        {
+            // "department" has since become queryable (schemaStore now returns _nextSchema). Reading
+            // the profile first and validating against existingProfile.Schema (rather than a separately
+            // fetched schema snapshot) means validation and persistence always agree, so the over-long
+            // value is now caught as validation_failed instead of throwing ArgumentException deep in
+            // the repository's search-field building.
+            var result = await _services.GetRequiredService<IUserProfileAdmin>().UpdateAsync(subjectId, stale, (Duende.IdentityServer.Models.DataVersion)1, _ct);
+
+            result.IsSuccess.ShouldBeFalse();
+            var error = result.Errors.ShouldNotBeNull().ShouldHaveSingleItem();
+            error.Code.ShouldBe("validation_failed");
+            error.Message.ShouldContain(Department.Value);
+            var unchanged = await _repository.TryReadAsync(subjectId, _ct);
+            unchanged.ShouldNotBeNull().UserProfile.Attributes[Department].UntypedValue.ShouldBe("before-department");
+            return;
+        }
+
+        var exception = await Should.ThrowAsync<ArgumentException>(async () =>
+        {
+            _ = operation switch
+            {
+                "self_service_create" => await _services.GetRequiredService<IUserProfileSelfService>().TryCreateAsync(subjectId, validatedStale, _ct),
+                "self_service_update" => await _services.GetRequiredService<IUserProfileSelfService>().TryUpdateAsync(subjectId, validatedStale, _ct),
+                _ => throw new InvalidOperationException(operation)
+            };
+        });
+
+        exception.ParamName.ShouldBe("attributes");
+        exception.Message.ShouldContain(Department.Value);
+        exception.Message.ShouldNotContain("(Parameter 'value')");
+        var stored = await _repository.TryReadAsync(subjectId, _ct);
+        if (operation == "self_service_update")
+        {
+            stored.ShouldNotBeNull().UserProfile.Attributes[Department].UntypedValue.ShouldBe("before-department");
+        }
+        else
+        {
+            stored.ShouldBeNull();
+        }
+    }
+
+    [Fact]
+    public async Task non_queryable_profile_strings_are_not_limited_by_search_index_rules()
+    {
+        _schemaStore.Use(_schema);
+        var service = _services.GetRequiredService<IUserProfileSelfService>();
+        var values = new[] { "", "a\0b", new string('x', 501) };
+        for (var i = 0; i < values.Length; i++)
+        {
+            var attributes = new AttributeValueCollection(_schema);
+            attributes.Set(UserName, $"user-{i}");
+            attributes.Set(Department, values[i]);
+            var subjectId = UserSubjectId.New();
+
+            var created = await service.TryCreateAsync(subjectId, attributes.Validate(), _ct);
+
+            created.ShouldNotBeNull();
+            var stored = await service.TryGetAsync(subjectId, _ct);
+            stored.ShouldNotBeNull().Attributes[Department].UntypedValue.ShouldBe(values[i]);
+        }
+    }
+
+    [Fact]
+    public async Task import_rejects_stale_unindexable_values_without_blocking_next_record()
+    {
+        var stale = new AttributeValueCollection(_schema);
+        stale.Set(UserName, "bad");
+        stale.Set(Department, new string('x', 501));
+        var bad = UserSubjectId.New();
+        var good = UserSubjectId.New();
+        _schemaStore.Use(_nextSchema);
+
+        var result = await _services.GetRequiredService<IUserImporter>().ImportAsync(
+            [
+                new UserImportRecord { SubjectId = bad, ProfileAttributes = stale.Validate() },
+                new UserImportRecord { SubjectId = good, ProfileAttributes = Attributes(_nextSchema, "good") }
+            ], _ct);
+
+        result.Results[0].Status.ShouldBe(UserImportStatus.Failed);
+        result.Results[0].Error.ShouldNotBeNull().ShouldContain(Department.Value);
+        result.Results[1].Status.ShouldBe(UserImportStatus.Created);
+        (await _repository.TryReadAsync(bad, _ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task import_merge_rejects_retained_unindexable_value_without_changing_profile()
+    {
+        var subjectId = UserSubjectId.New();
+        var old = new AttributeValueCollection(_schema);
+        old.Set(UserName, "before");
+        old.Set(Department, new string('x', 501));
+        _ = await SeedAsync(subjectId, _schema, old.Validate());
+        _conflictResolver.TargetSubjectId = subjectId;
+        var incoming = new AttributeValueCollection(_nextSchema);
+        incoming.Set(UserName, "after");
+        _schemaStore.Use(_nextSchema);
+
+        var result = await _services.GetRequiredService<IUserImporter>().ImportAsync(
+            [new UserImportRecord { SubjectId = subjectId, ProfileAttributes = incoming.Validate() }], _ct);
+
+        result.Results.ShouldHaveSingleItem().Status.ShouldBe(UserImportStatus.Failed);
+        result.Results[0].Error.ShouldNotBeNull().ShouldContain(Department.Value);
+        var stored = (await _repository.TryReadAsync(subjectId, _ct)).ShouldNotBeNull();
+        stored.UserProfile.Attributes[Department].UntypedValue.ShouldBe(new string('x', 501));
+        stored.UserProfile.Attributes[UserName].UntypedValue.ShouldBe("before");
+    }
+
     [Theory]
     [InlineData("admin_create")]
     [InlineData("self_service_create")]
@@ -72,17 +783,28 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
             _ = await SeedAsync(subjectId, _schema, Attributes(_schema, "before"));
         }
         _schemaStore.Use(_schema, _nextSchema);
-        var attributes = Attributes(_schema, "after");
 
-        var profile = operation switch
+        if (operation == "admin_create")
         {
-            "admin_create" => await _services.GetRequiredService<IUserProfileAdmin>().TryAddAsync(subjectId, attributes, _ct),
-            "self_service_create" => await _services.GetRequiredService<IUserProfileSelfService>().TryCreateAsync(subjectId, attributes, _ct),
-            "self_service_update" => await _services.GetRequiredService<IUserProfileSelfService>().TryUpdateAsync(subjectId, attributes, _ct),
-            _ => throw new InvalidOperationException(operation)
-        };
+            var plainAttributes = new AttributeValueCollection(_schema);
+            plainAttributes.Set(UserName, "after");
+            plainAttributes.Set(Department, "after-department");
+            var createResult = await _services.GetRequiredService<IUserProfileAdmin>().CreateAsync(subjectId, plainAttributes, _ct);
+            createResult.IsSuccess.ShouldBeTrue();
+            createResult.Id.ShouldBe(subjectId);
+        }
+        else
+        {
+            var attributes = Attributes(_schema, "after");
+            var profile = operation switch
+            {
+                "self_service_create" => await _services.GetRequiredService<IUserProfileSelfService>().TryCreateAsync(subjectId, attributes, _ct),
+                "self_service_update" => await _services.GetRequiredService<IUserProfileSelfService>().TryUpdateAsync(subjectId, attributes, _ct),
+                _ => throw new InvalidOperationException(operation)
+            };
+            profile.ShouldNotBeNull().SubjectId.ShouldBe(subjectId);
+        }
 
-        profile.ShouldNotBeNull().SubjectId.ShouldBe(subjectId);
         _schemaStore.ReadCount.ShouldBe(1);
         await AssertIndexesAsync(subjectId, "after");
         if (operation == "self_service_update")
@@ -277,7 +999,7 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
         var persisted = await partitionedStorageAfter.TryReadAsync(
             UserProfileDso.EntityType, DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)), _ct);
         persisted.Version.ShouldBe(retry ? 3 : 2);
-        var storedAttributes = EavMapper.ToAttributeValues(persisted.Dso.ShouldBeOfType<UserProfileDso.V1>().Attributes, profileSchema);
+        var storedAttributes = EavMapper.ToAttributeValues(persisted.Dso.ShouldBeOfType<UserProfileDso.V2>().Attributes, profileSchema);
         storedAttributes.Single(attribute => attribute.Code == Retained).UntypedValue.ShouldBe("keep-me");
         _schemaStore.ReadCount.ShouldBe(retry ? 3 : 2);
     }
@@ -331,7 +1053,7 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
         var persisted = await partitionedStorage.TryReadAsync(
             UserProfileDso.EntityType, DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)), _ct);
         persisted.Version.ShouldBe(1);
-        var storedAttributes = EavMapper.ToAttributeValues(persisted.Dso.ShouldBeOfType<UserProfileDso.V1>().Attributes, _schema);
+        var storedAttributes = EavMapper.ToAttributeValues(persisted.Dso.ShouldBeOfType<UserProfileDso.V2>().Attributes, _schema);
         storedAttributes.ShouldBe(initial, ignoreOrder: true);
         await AssertIndexesAsync(subjectId, "before");
         await AssertAttributeIndexAsync(subjectId, UserName, "after", false);
@@ -356,11 +1078,11 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
         // Query partitioned storage directly so verification cannot consume another schema from the sequence.
         var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
         var keyed = await partitionedStorage.TryReadAsync(
-            UserProfileDso.EntityType, DataStorageKey.Create(AttributeValueDskV1.Create(code, value)), _ct);
+            UserProfileDso.EntityType, DataStorageKey.Create(AttributeValueDskV2.Create(code, value, caseExact: false)), _ct);
         keyed.Found.ShouldBe(indexed);
         if (indexed)
         {
-            keyed.Dso.ShouldBeOfType<UserProfileDso.V1>().SubjectId.ShouldBe(subjectId.Value);
+            keyed.Dso.ShouldBeOfType<UserProfileDso.V2>().SubjectId.ShouldBe(subjectId.Value);
         }
         var field = new StringField(code.Value);
         var query = await partitionedStorage.QueryFieldsAsync(
@@ -373,14 +1095,28 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
         query.TotalCount.ShouldBe(indexed ? 1 : 0);
     }
 
-    private static AttributeDefinition Definition(AttributeCode code, bool indexed) => new()
+    private static AttributeDefinition Definition(AttributeCode code, bool indexed, AttributeCasing casing = AttributeCasing.Insensitive) => new()
     {
         Code = code,
-        AttributeType = new ScalarAttributeType(ScalarDataType.String),
+        AttributeType = new ScalarAttributeType(ScalarDataType.String, Casing: casing),
         Description = AttributeDescription.Create(code.Value),
         IsUnique = indexed,
         IsQueryable = indexed
     };
+
+    private static IReadOnlyAttributeSchema ComplexSchema(bool isQueryable)
+    {
+        var contactType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("value")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        return AttributeSchemaFactory.Create(
+        [
+            Definition(UserName, false),
+            new AttributeDefinition { Code = Contact, AttributeType = contactType, IsQueryable = isQueryable },
+            new AttributeDefinition { Code = Contacts, AttributeType = new ListAttributeType(contactType), IsQueryable = isQueryable }
+        ]);
+    }
 
     private static ValidatedAttributeValueCollection Attributes(IReadOnlyAttributeSchema schema, string value)
     {

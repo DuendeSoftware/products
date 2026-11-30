@@ -15,8 +15,19 @@ namespace Duende.IdentityServer.DataExtensions.Internal;
 internal sealed class StorageSchemaAdmin(AttributeSchemaRepository repository) : ISchemaAdmin
 {
     /// <inheritdoc/>
-    public async Task<SaveResult<SchemaId>> CreateAsync(SchemaConfiguration schema, Ct ct) =>
-        await repository.CreateAsync(schema, ct) switch
+    public async Task<SaveResult<SchemaId>> CreateAsync(SchemaConfiguration schema, Ct ct)
+    {
+        if (ValidateNoReservedCodes(schema) is { } error)
+        {
+            return SaveResult.Failure<SchemaId>(error);
+        }
+
+        if (ValidateNoUniqueNonScalar(schema) is { } uniqueError)
+        {
+            return SaveResult.Failure<SchemaId>(uniqueError);
+        }
+
+        return await repository.CreateAsync(schema, ct) switch
         {
             CreateResult.Success => SaveResult.Success(schema.SchemaId, (DataVersion)1),
             CreateResult.AlreadyExists or CreateResult.KeyConflict =>
@@ -24,6 +35,7 @@ internal sealed class StorageSchemaAdmin(AttributeSchemaRepository repository) :
             CreateResult.ConcurrencyConflict => SaveResult.Failure<SchemaId>(StorageError.VersionConflict()),
             _ => SaveResult.Failure<SchemaId>(StorageError.ValidationFailed("Failed to create schema."))
         };
+    }
 
     /// <inheritdoc/>
     public async Task<GetResult<SchemaConfiguration>> GetAsync(SchemaId schemaId, Ct ct) =>
@@ -44,6 +56,16 @@ internal sealed class StorageSchemaAdmin(AttributeSchemaRepository repository) :
                 StorageError.ValidationFailed("Schema ID in the body must match the route schema ID."));
         }
 
+        if (ValidateNoReservedCodes(schema) is { } error)
+        {
+            return SaveResult.Failure<SchemaId>(error);
+        }
+
+        if (ValidateNoUniqueNonScalar(schema) is { } uniqueError)
+        {
+            return SaveResult.Failure<SchemaId>(uniqueError);
+        }
+
         return await repository.UpdateAsync(schema, expectedVersion.Value, ct) switch
         {
             UpdateResult.Success => SaveResult.Success(schema.SchemaId, (DataVersion)(expectedVersion.Value + 1)),
@@ -51,6 +73,39 @@ internal sealed class StorageSchemaAdmin(AttributeSchemaRepository repository) :
             UpdateResult.KeyConflict => SaveResult.Failure<SchemaId>(StorageError.AlreadyExists("schema", schema.SchemaId.ToString())),
             _ => SaveResult.Failure<SchemaId>(StorageError.NotFound("schema", schemaId.ToString()))
         };
+    }
+
+    private static StorageError? ValidateNoReservedCodes(SchemaConfiguration schema)
+    {
+        var reserved = ReservedBuiltInFieldNames.ForSchema(schema.SchemaId);
+        if (reserved is null)
+        {
+            return null;
+        }
+
+        foreach (var attribute in schema.AttributeDefinitions)
+        {
+            if (reserved.TryGetValue(attribute.Code.Value, out var builtIn))
+            {
+                return StorageError.ValidationFailed(
+                    $"Attribute code '{attribute.Code.Value}' can't be used: it is reserved for the built-in field '{builtIn}'.",
+                    $"AttributeDefinitions.{attribute.Code.Value}");
+            }
+        }
+
+        return null;
+    }
+
+    private static StorageError? ValidateNoUniqueNonScalar(SchemaConfiguration schema)
+    {
+        if (AttributeSchemaValidation.FindInvalidUniqueNonScalar(schema.AttributeDefinitions) is { } code)
+        {
+            return StorageError.ValidationFailed(
+                $"Attribute code '{code.Value}' can't be used: a unique attribute must be a scalar type, not a complex or list type.",
+                $"AttributeDefinitions.{code.Value}");
+        }
+
+        return null;
     }
 
     /// <inheritdoc/>

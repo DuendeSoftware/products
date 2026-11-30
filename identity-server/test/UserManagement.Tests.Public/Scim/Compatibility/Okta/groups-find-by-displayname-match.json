@@ -1,0 +1,50 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#retrieve-groups",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Retrieve Groups",
+    "requestBlock": 21,
+    "responseBlock": 22,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta looks a group up by displayName and gets one match.",
+  "request": {
+    "method": "GET",
+    "path": "/scim/v2/Groups?filter=displayName%20eq%20%22Engineering%20Pushed%22&startIndex=1&count=100",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+      ],
+      "totalResults": 1,
+      "startIndex": 1,
+      "itemsPerPage": 1,
+      "Resources": [
+        {
+          "id": "f19b2c7d4e8a4035b6d1a7c0e3f94b28",
+          "meta": {
+            "created": "2026-01-12T08:15:00",
+            "lastModified": "2026-01-12T08:15:00",
+            "version": "v4.2"
+          },
+          "displayName": "Engineering Pushed"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.totalResults": 1,
+      "$.Resources[0].id": "<present>",
+      "$.Resources[0].displayName": "Engineering Pushed"
+    },
+    "notes": "The source resource has no schemas and no members attribute, and a meta with version; the source example ends the Resources array with a trailing comma."
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#retrieve-groups",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Retrieve Groups",
+    "requestBlock": 21,
+    "responseBlock": 23,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta looks a group up by displayName and gets no match.",
+  "request": {
+    "method": "GET",
+    "path": "/scim/v2/Groups?filter=displayName%20eq%20%22Engineering%20Pushed%22&startIndex=1&count=100",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+      ],
+      "totalResults": 0,
+      "startIndex": 1,
+      "itemsPerPage": 0,
+      "Resources": []
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.totalResults": 0,
+      "$.Resources": []
+    }
+  }
+}

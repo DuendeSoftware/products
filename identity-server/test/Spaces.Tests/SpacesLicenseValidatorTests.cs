@@ -63,7 +63,7 @@ public class SpacesLicenseValidatorTests
         await using var _ = services;
 
         var createSpace = async () => await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Unentitled Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://unentitled.example.com" }]
@@ -93,12 +93,10 @@ public class SpacesLicenseValidatorTests
         await using var _ = services;
 
         var spaceId = SpaceId.New();
-        var config = new SpaceConfiguration
+        var config = new UpdateSpace
         {
-            Id = spaceId.Value,
             Name = "Unentitled Update",
             Enabled = true,
-            PoolId = 1,
             MatchPatterns = [new SpaceMatchPattern { Origin = "https://unentitled-update.example.com" }]
         };
 
@@ -183,7 +181,7 @@ public class SpacesLicenseValidatorTests
         await using var _ = services;
 
         var first = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "First Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://license-count-first.example.com" }]
@@ -196,7 +194,7 @@ public class SpacesLicenseValidatorTests
         timeProvider.Advance(TimeSpan.FromMinutes(30));
 
         var result = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Second Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://license-count-second.example.com" }]
@@ -215,7 +213,7 @@ public class SpacesLicenseValidatorTests
         await using var _ = services;
 
         var first = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Undelete First",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://license-count-undelete-first.example.com" }]
@@ -226,7 +224,7 @@ public class SpacesLicenseValidatorTests
         await admin.DeleteAsync(first.Id!, Ct);
 
         var second = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Undelete Second",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://license-count-undelete-second.example.com" }]
@@ -282,7 +280,7 @@ public class SpacesLicenseValidatorTests
         foreach (var spaceName in new[] { "space-a", "space-b", "space-c" })
         {
             var created = await admin.CreateAsync(
-                new CreateSpaceConfiguration { Name = spaceName, MatchPatterns = [new SpaceMatchPattern { Path = $"/{spaceName}" }] },
+                new CreateSpace { Name = spaceName, MatchPatterns = [new SpaceMatchPattern { Path = $"/{spaceName}" }] },
                 Ct);
             created.IsSuccess.ShouldBeTrue();
         }

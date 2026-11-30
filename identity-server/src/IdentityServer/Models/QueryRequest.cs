@@ -183,11 +183,14 @@ public sealed record QueryRequest
 /// <typeparam name="TSort">The typed sort field enum.</typeparam>
 public sealed record QueryRequest<TFilter, TSort> where TSort : struct, Enum
 {
-    /// <summary>Optional typed filter criteria.</summary>
+    /// <summary>Optional filter criteria: either a typed filter or a search expression, never both.</summary>
     public FilterBy<TFilter>? Filter { get; init; }
 
-    /// <summary>Optional typed sort criteria.</summary>
-    public SortBy.SortByField<TSort>? Sort { get; init; }
+    /// <summary>
+    /// Optional sort criteria: one built-in field of <typeparamref name="TSort"/>, or one queryable,
+    /// single-valued extended attribute (<see cref="SortBy.Attribute(Duende.IdentityServer.DataExtensions.AttributeDefinition, SortDirection)"/>).
+    /// </summary>
+    public SortBy<TSort>? Sort { get; init; }
 
     /// <summary>Optional pagination parameters.</summary>
     public DataRange? Range { get; init; }

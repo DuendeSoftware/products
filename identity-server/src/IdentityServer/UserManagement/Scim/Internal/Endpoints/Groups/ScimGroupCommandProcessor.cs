@@ -9,16 +9,16 @@ using Duende.IdentityServer.Models;
 using Duende.Storage.Internal.Filtering;
 using Duende.Storage.Internal.Filtering.Expressions;
 using Duende.Storage.Internal.Operations;
-using UuidV7 = Duende.Storage.UuidV7;
 using Duende.UserManagement.Internal;
 using Duende.UserManagement.Internal.Services;
+using Duende.UserManagement.Internal.Storage;
 using Duende.UserManagement.Membership;
 using Duende.UserManagement.Membership.Internal.Storage;
 using Duende.UserManagement.Scim.Internal.Endpoints.Users;
 using Duende.UserManagement.Scim.Internal.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Group = Duende.UserManagement.Membership.Group;
+using UuidV7 = Duende.Storage.UuidV7;
 
 namespace Duende.UserManagement.Scim.Internal.Endpoints.Groups;
 
@@ -30,8 +30,11 @@ internal sealed class ScimGroupCommandProcessor(
     IServerUrls serverUrls,
     IOptions<ScimEndpointOptions> scimOptions,
     IOptions<ScimOptions> options,
+    TimeProvider timeProvider,
     ILogger<ScimGroupCommandProcessor> logger)
 {
+    private const int MaxWriteAttempts = 3;
+
     internal async Task<ScimOperationResult> CreateAsync(ScimGroupRequest? body, Ct ct)
     {
         if (body is null)
@@ -64,7 +67,7 @@ internal sealed class ScimGroupCommandProcessor(
             return await CreateWithMembersAsync(mapping, memberSubjectIds, ct);
         }
 
-        var dto = new Group { Name = mapping.GroupName!.Value };
+        var dto = new CreateGroup { Name = mapping.GroupName!.Value, ExternalId = mapping.ExternalId?.Value };
         var createResult = await groupAdmin.CreateAsync(dto, ct);
         if (!createResult.IsSuccess)
         {
@@ -74,6 +77,7 @@ internal sealed class ScimGroupCommandProcessor(
         return BuildCreatedResponse(
             createResult.Id!.Value,
             mapping.GroupName!.Value,
+            mapping.ExternalId,
             createResult.Version!.Value,
             mapping.MemberIds);
     }
@@ -121,18 +125,6 @@ internal sealed class ScimGroupCommandProcessor(
         var toAdd = requestedSubjectIds.Where(r => !currentIds.Contains(r)).ToList();
         var toRemove = currentIds.Where(c => !requestedSubjectIds.Contains(c)).ToList();
 
-        List<UuidV7>? addUuids = null;
-        if (toAdd.Count > 0)
-        {
-            var resolveResult = await ResolveAndValidateMemberUuidsAsync(toAdd, ct);
-            if (!resolveResult.Success)
-            {
-                return resolveResult.Error!;
-            }
-
-            addUuids = resolveResult.Value!;
-        }
-
         List<UuidV7>? removeUuids = null;
         if (toRemove.Count > 0)
         {
@@ -146,11 +138,15 @@ internal sealed class ScimGroupCommandProcessor(
             return ScimOperationResult.Error(404, "Group not found.");
         }
 
-        var (group, _) = existingGroup.Value;
+        var (group, _, _) = existingGroup.Value;
         group.SetName(mapping.GroupName!.Value);
+        group.SetExternalId(mapping.ExternalId);
 
-        var batchResult = await groupRepository.UpdateWithMembershipChangesAsync(
-            group, currentVersion, addUuids ?? [], removeUuids ?? [], ct);
+        var batchResult = await WriteGroupWithMembersAsync(
+            toAdd,
+            (addUuids, usersToCreate) => groupRepository.UpdateWithMembershipChangesAsync(
+                group, currentVersion, addUuids, removeUuids ?? [], usersToCreate, ct),
+            ct);
 
         if (!batchResult.Success)
         {
@@ -158,11 +154,23 @@ internal sealed class ScimGroupCommandProcessor(
         }
 
         var newVersion = currentVersion + 1;
-        var resource = await BuildResourceAsync(groupId, mapping.GroupName!.Value, newVersion, ct);
+        var resource = await BuildResourceAsync(
+            groupId, mapping.GroupName!.Value, mapping.ExternalId, newVersion, existing.Item!.Created, timeProvider.GetUtcNow(), ct);
         return ScimOperationResult.Ok(resource, ((ScimETag)newVersion).ToHeaderValue(), groupId.Value);
     }
 
     internal async Task<ScimOperationResult> PatchAsync(string id, ScimPatchRequest? body, string? ifMatch, Ct ct)
+    {
+        var result = await PatchCoreAsync(id, body, ifMatch, ct);
+        if (result.StatusCode == 400)
+        {
+            logger.ScimPatchGroupValidationFailed(LogLevel.Information, id, result.Detail ?? string.Empty);
+        }
+
+        return result;
+    }
+
+    private async Task<ScimOperationResult> PatchCoreAsync(string id, ScimPatchRequest? body, string? ifMatch, Ct ct)
     {
         if (!GroupId.TryCreate(id, out var parsedGroupId))
         {
@@ -201,9 +209,14 @@ internal sealed class ScimGroupCommandProcessor(
             return preconditionError;
         }
 
-        var patchState = new PatchState(existing.Item!.Name);
+        var patchState = new PatchState(existing.Item!.Name, GroupExternalId.CreateOrDefault(existing.Item.ExternalId));
         foreach (var op in body.Operations)
         {
+            if (ScimAttributePath.NameWithWhitespaceError(op) is { } nameError)
+            {
+                return nameError;
+            }
+
             var applyResult = await ApplyOperationAsync(op, groupId, patchState, ct);
             if (!applyResult.Success)
             {
@@ -212,9 +225,11 @@ internal sealed class ScimGroupCommandProcessor(
         }
 
         var nameChanged = patchState.CurrentName != existing.Item.Name;
+        var externalIdChanged = patchState.CurrentExternalId?.Value != existing.Item.ExternalId;
         var hasMembershipChanges = patchState.MembersToAdd.Count > 0 || patchState.MembersToRemove.Count > 0;
 
-        if (nameChanged || hasMembershipChanges)
+        var lastUpdated = existing.Item!.LastUpdated;
+        if (nameChanged || externalIdChanged || hasMembershipChanges)
         {
             var persistError = await PersistChangesAtomicallyAsync(
                 groupId, existing.Item, patchState, currentVersion, ct);
@@ -224,9 +239,11 @@ internal sealed class ScimGroupCommandProcessor(
             }
 
             currentVersion++;
+            lastUpdated = timeProvider.GetUtcNow();
         }
 
-        var resource = await BuildResourceAsync(groupId, patchState.CurrentName, currentVersion, ct);
+        var resource = await BuildResourceAsync(
+            groupId, patchState.CurrentName, patchState.CurrentExternalId, currentVersion, existing.Item!.Created, lastUpdated, ct);
         return ScimOperationResult.Ok(resource, ((ScimETag)currentVersion).ToHeaderValue(), groupId.Value);
     }
 
@@ -257,7 +274,7 @@ internal sealed class ScimGroupCommandProcessor(
             var first = deleteResult.Errors![0];
             return first.Code switch
             {
-                "not_found" => ScimOperationResult.Error(404, "Group not found."),
+                StorageErrorCodes.NotFound => ScimOperationResult.Error(404, "Group not found."),
                 _ => ScimOperationResult.Error(500, "An unexpected error occurred while deleting the group.")
             };
         }
@@ -270,42 +287,27 @@ internal sealed class ScimGroupCommandProcessor(
         List<UserSubjectId> memberSubjectIds,
         Ct ct)
     {
-        var resolveResult = await ResolveAndValidateMemberUuidsAsync(memberSubjectIds, ct);
-        if (!resolveResult.Success)
-        {
-            return resolveResult.Error!;
-        }
-
         var group = Membership.Internal.Group.Create(mapping.GroupName!.Value);
-        var batchResult = await groupRepository.CreateWithMembersAsync(group, resolveResult.Value!, ct);
+        group.SetExternalId(mapping.ExternalId);
+        var batchResult = await WriteGroupWithMembersAsync(
+            memberSubjectIds,
+            (memberUuids, usersToCreate) => groupRepository.CreateWithMembersAsync(group, memberUuids, usersToCreate, ct),
+            ct);
         if (!batchResult.Success)
         {
             return MapCreateBatchErrors(batchResult, mapping.GroupName!.Value);
         }
 
-        return BuildCreatedResponse(group.Id, mapping.GroupName!.Value, 1, mapping.MemberIds);
+        return BuildCreatedResponse(group.Id, mapping.GroupName!.Value, mapping.ExternalId, 1, mapping.MemberIds);
     }
 
     private async Task<ScimOperationResult?> PersistChangesAtomicallyAsync(
         GroupId groupId,
-        Group current,
+        GroupConfiguration current,
         PatchState patchState,
         int currentVersion,
         Ct ct)
     {
-        List<UuidV7>? addUuids = null;
-        if (patchState.MembersToAdd.Count > 0)
-        {
-            var addSubjectIds = patchState.MembersToAdd.ToList();
-            var resolveResult = await ResolveAndValidateMemberUuidsAsync(addSubjectIds, ct);
-            if (!resolveResult.Success)
-            {
-                return resolveResult.Error;
-            }
-
-            addUuids = resolveResult.Value;
-        }
-
         List<UuidV7>? removeUuids = null;
         if (patchState.MembersToRemove.Count > 0)
         {
@@ -320,17 +322,28 @@ internal sealed class ScimGroupCommandProcessor(
             return ScimOperationResult.Error(404, "Group not found.");
         }
 
-        var (group, _) = existingGroup.Value;
+        var (group, _, _) = existingGroup.Value;
         group.SetName(patchState.CurrentName);
-        group.SetDescription(current.Description);
+        group.SetExternalId(patchState.CurrentExternalId);
+        group.SetDescription(GroupDescription.CreateOrDefault(current.Description));
 
-        var batchResult = await groupRepository.UpdateWithMembershipChangesAsync(
-            group, currentVersion, addUuids ?? [], removeUuids ?? [], ct);
+        var batchResult = await WriteGroupWithMembersAsync(
+            patchState.MembersToAdd.ToList(),
+            (addUuids, usersToCreate) => groupRepository.UpdateWithMembershipChangesAsync(
+                group, currentVersion, addUuids, removeUuids ?? [], usersToCreate, ct),
+            ct);
 
         return batchResult.Success ? null : MapBatchErrors(batchResult);
     }
 
-    private async Task<ScimGroupResource> BuildResourceAsync(GroupId groupId, GroupName groupName, int version, Ct ct)
+    private async Task<ScimGroupResource> BuildResourceAsync(
+        GroupId groupId,
+        GroupName groupName,
+        GroupExternalId? externalId,
+        int version,
+        DateTimeOffset created,
+        DateTimeOffset lastUpdated,
+        Ct ct)
     {
         var members = await ScimGroupMemberHelper.FetchMembersWithTruncationAsync(
             membershipAdmin,
@@ -341,10 +354,15 @@ internal sealed class ScimGroupCommandProcessor(
             logger,
             ct);
 
+        // SCIM output doesn't use Created/LastUpdated (no meta.created/meta.lastModified mapping today), so
+        // the caller's best-known values are used here rather than an extra read.
         var groupListDto = new GroupListItem
         {
             Id = groupId,
-            Name = groupName
+            Name = groupName,
+            ExternalId = externalId,
+            Created = created,
+            LastUpdated = lastUpdated
         };
 
         return ScimGroupMapper.MapToResource(
@@ -358,6 +376,7 @@ internal sealed class ScimGroupCommandProcessor(
     private ScimOperationResult BuildCreatedResponse(
         GroupId groupId,
         GroupName groupName,
+        GroupExternalId? externalId,
         int version,
         IReadOnlyList<string>? memberIds)
     {
@@ -374,10 +393,17 @@ internal sealed class ScimGroupCommandProcessor(
                 .ToList();
         }
 
+        // Just created: Created and LastUpdated are both "now". SCIM output doesn't use them (no
+        // meta.created/meta.lastModified mapping today), so the write time from TimeProvider is close
+        // enough without an extra read.
+        var now = timeProvider.GetUtcNow();
         var groupListDto = new GroupListItem
         {
             Id = groupId,
-            Name = groupName
+            Name = groupName,
+            ExternalId = externalId,
+            Created = now,
+            LastUpdated = now
         };
 
         var resource = ScimGroupMapper.MapToResource(
@@ -421,18 +447,52 @@ internal sealed class ScimGroupCommandProcessor(
             : subjectIds;
     }
 
-    private async Task<Result<List<UuidV7>, ScimOperationResult>> ResolveAndValidateMemberUuidsAsync(
+    private async Task<BatchResult> WriteGroupWithMembersAsync(
+        List<UserSubjectId> memberSubjectIds,
+        Func<List<UuidV7>, List<CreateOperation>, Task<BatchResult>> writeGroup,
+        Ct ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var (memberUuids, usersToCreate) = await ResolveMembersAsync(memberSubjectIds, ct);
+            var batchResult = await writeGroup(memberUuids, usersToCreate);
+
+            if (batchResult.Success || !FailedAtUserCreate(batchResult, usersToCreate.Count))
+            {
+                return batchResult;
+            }
+
+            if (attempt == MaxWriteAttempts)
+            {
+                throw new InvalidOperationException(
+                    $"Failed to create the user records of the group's members after {MaxWriteAttempts} attempts.");
+            }
+        }
+    }
+
+    private static bool FailedAtUserCreate(BatchResult batchResult, int userCreateCount)
+    {
+        var failedOp = batchResult.Results[^1];
+        return failedOp.Index >= 1
+            && failedOp.Index <= userCreateCount
+            && failedOp.Outcome is OperationOutcome.KeyConflict or OperationOutcome.AlreadyExists;
+    }
+
+    private async Task<(List<UuidV7> MemberUuids, List<CreateOperation> UsersToCreate)> ResolveMembersAsync(
         List<UserSubjectId> subjectIds,
         Ct ct)
     {
-        var resolved = new Dictionary<UserSubjectId, UuidV7>(subjectIds.Count);
-        foreach (var subjectId in subjectIds)
+        var (memberUuids, notFound) = await membershipRepository.ResolveUserUuidsAsync(subjectIds, ct);
+
+        var usersToCreate = new List<CreateOperation>(notFound.Count);
+        foreach (var subjectId in notFound)
         {
-            var userUuid = await membershipRepository.GetOrCreateUserUuidAsync(subjectId, ct);
-            resolved[subjectId] = userUuid;
+            var userUuid = UuidV7.New();
+            memberUuids[subjectId] = userUuid;
+            usersToCreate.Add(UserRepository.CreateBatchOperation(userUuid, subjectId, []));
         }
 
-        return resolved.Values.ToList();
+        return (memberUuids.Values.ToList(), usersToCreate);
     }
 
     private static Result<HashSet<UserSubjectId>, ScimOperationResult> ParseRequestedMemberIds(IReadOnlyList<string>? memberIds)
@@ -462,9 +522,10 @@ internal sealed class ScimGroupCommandProcessor(
             : requestedIds;
     }
 
-    private sealed class PatchState(GroupName initialName)
+    private sealed class PatchState(GroupName initialName, GroupExternalId? initialExternalId)
     {
         internal GroupName CurrentName { get; set; } = initialName;
+        internal GroupExternalId? CurrentExternalId { get; set; } = initialExternalId;
         private HashSet<UserSubjectId>? _effectiveMembers;
         internal HashSet<UserSubjectId> MembersToAdd { get; } = [];
         internal HashSet<UserSubjectId> MembersToRemove { get; } = [];
@@ -587,6 +648,11 @@ internal sealed class ScimGroupCommandProcessor(
         PatchState state,
         Ct ct)
     {
+        if (op.Path is not null && ScimAttributePath.IsReadOnlyCommonAttribute(op.Path))
+        {
+            return ReadOnlyAttributeError(op.Path);
+        }
+
         if (string.Equals(op.Path, ScimConstants.Attributes.Members, StringComparison.OrdinalIgnoreCase))
         {
             return AddMembers(op, state);
@@ -595,6 +661,11 @@ internal sealed class ScimGroupCommandProcessor(
         if (string.Equals(op.Path, ScimConstants.Attributes.DisplayName, StringComparison.OrdinalIgnoreCase))
         {
             return ApplyDisplayNameChange(op, state);
+        }
+
+        if (string.Equals(op.Path, ScimConstants.Attributes.ExternalId, StringComparison.OrdinalIgnoreCase))
+        {
+            return ApplyExternalIdChange(op.Value, state);
         }
 
         if (op.Path is null && op.Value is { ValueKind: JsonValueKind.Object } valueObj)
@@ -612,6 +683,11 @@ internal sealed class ScimGroupCommandProcessor(
         PatchState state,
         Ct ct)
     {
+        if (op.Path is not null && ScimAttributePath.IsReadOnlyCommonAttribute(op.Path))
+        {
+            return ReadOnlyAttributeError(op.Path);
+        }
+
         if (string.Equals(op.Path, ScimConstants.Attributes.DisplayName, StringComparison.OrdinalIgnoreCase))
         {
             return ApplyDisplayNameChange(op, state);
@@ -620,6 +696,11 @@ internal sealed class ScimGroupCommandProcessor(
         if (string.Equals(op.Path, ScimConstants.Attributes.Members, StringComparison.OrdinalIgnoreCase))
         {
             return await ReplaceMembersAsync(op, groupId, state, ct);
+        }
+
+        if (string.Equals(op.Path, ScimConstants.Attributes.ExternalId, StringComparison.OrdinalIgnoreCase))
+        {
+            return ApplyExternalIdChange(op.Value, state);
         }
 
         if (op.Path is null && op.Value is { ValueKind: JsonValueKind.Object } valueObj)
@@ -643,9 +724,20 @@ internal sealed class ScimGroupCommandProcessor(
                 "Operation 'remove' requires a 'path'."));
         }
 
+        if (ScimAttributePath.IsReadOnlyCommonAttribute(op.Path))
+        {
+            return ReadOnlyAttributeError(op.Path);
+        }
+
         if (string.Equals(op.Path, ScimConstants.Attributes.Members, StringComparison.OrdinalIgnoreCase))
         {
             return await RemoveMembersAsync(op, groupId, state, ct);
+        }
+
+        if (string.Equals(op.Path, ScimConstants.Attributes.ExternalId, StringComparison.OrdinalIgnoreCase))
+        {
+            state.CurrentExternalId = null;
+            return ApplyResult.Ok;
         }
 
         if (TryParseMemberValueFilter(op.Path, out var memberId))
@@ -663,6 +755,10 @@ internal sealed class ScimGroupCommandProcessor(
         return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidPath,
             $"Unsupported path '{op.Path}' for remove operation on Group."));
     }
+
+    private static ApplyResult ReadOnlyAttributeError(string path) =>
+        ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.Mutability,
+            $"Attribute '{path}' is read-only and cannot be modified."));
 
     private async Task<ApplyResult> ApplyObjectKeysAsync(
         JsonElement valueObj,
@@ -682,6 +778,14 @@ internal sealed class ScimGroupCommandProcessor(
                     return nameResult;
                 }
             }
+            else if (string.Equals(prop.Name, ScimConstants.Attributes.ExternalId, StringComparison.OrdinalIgnoreCase))
+            {
+                var externalIdResult = ApplyExternalIdChange(prop.Value, state);
+                if (!externalIdResult.Success)
+                {
+                    return externalIdResult;
+                }
+            }
             else if (string.Equals(prop.Name, ScimConstants.Attributes.Members, StringComparison.OrdinalIgnoreCase))
             {
                 var fakeOp = new ScimPatchOperation { Op = enclosingOp, Path = prop.Name, Value = prop.Value };
@@ -694,20 +798,59 @@ internal sealed class ScimGroupCommandProcessor(
                     return membersResult;
                 }
             }
+            else if (string.Equals(prop.Name, ScimConstants.Attributes.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsGroupIdValue(prop.Value, groupId))
+                {
+                    return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.Mutability,
+                        $"Attribute '{prop.Name}' is read-only and cannot be modified."));
+                }
+            }
+            else if (string.Equals(prop.Name, ScimConstants.Attributes.Schemas, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(prop.Name, ScimConstants.Attributes.Meta, StringComparison.OrdinalIgnoreCase))
+            {
+                return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.Mutability,
+                    $"Attribute '{prop.Name}' is read-only and cannot be modified."));
+            }
+            else
+            {
+                return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidPath,
+                    $"Unsupported attribute '{prop.Name}' for {enclosingOp} operation on Group."));
+            }
         }
 
         return ApplyResult.Ok;
     }
 
+    private static bool IsGroupIdValue(JsonElement value, GroupId groupId)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        string? raw;
+        try
+        {
+            raw = value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+
+        return GroupId.TryCreate(raw, out var valueId) && valueId == groupId;
+    }
+
     private static ApplyResult ApplyDisplayNameChange(ScimPatchOperation op, PatchState state)
     {
-        if (!op.Value.HasValue || op.Value.Value.ValueKind != JsonValueKind.String)
+        if (op.Value.ValueKind != JsonValueKind.String)
         {
             return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
                 "displayName must be a string."));
         }
 
-        var nameStr = op.Value.Value.GetString() ?? string.Empty;
+        var nameStr = op.Value.GetString() ?? string.Empty;
         if (!GroupName.TryCreate(nameStr, out var groupName))
         {
             return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
@@ -718,8 +861,35 @@ internal sealed class ScimGroupCommandProcessor(
         return ApplyResult.Ok;
     }
 
+    private static ApplyResult ApplyExternalIdChange(JsonElement value, PatchState state)
+    {
+        if (value.ValueKind == JsonValueKind.Null)
+        {
+            state.CurrentExternalId = null;
+            return ApplyResult.Ok;
+        }
+
+        if (!ScimGroupRequestMapper.TryParseExternalId(value, out var externalId, out var error))
+        {
+            return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue, error));
+        }
+
+        state.CurrentExternalId = externalId;
+        return ApplyResult.Ok;
+    }
+
     private static ApplyResult AddMembers(ScimPatchOperation op, PatchState state)
     {
+        // RFC 7643 section 2.5: null and an empty array are the same "no values" state for a
+        // multi-valued attribute, so adding an explicit null leaves the attribute (and any other
+        // operations in the same PATCH request) unaffected, rather than failing the whole request.
+        // A missing value is different: RFC 7644 section 3.5.2.1 requires "value" for "add", so it
+        // falls through to ExtractMemberIds below and returns 400 invalidValue.
+        if (op.Value.ValueKind == JsonValueKind.Null)
+        {
+            return ApplyResult.Ok;
+        }
+
         var memberIds = ExtractMemberIds(op.Value);
         if (memberIds is null)
         {
@@ -752,7 +922,7 @@ internal sealed class ScimGroupCommandProcessor(
         PatchState state,
         Ct ct)
     {
-        if (op.Value.HasValue)
+        if (HasValue(op.Value))
         {
             var memberIds = ExtractMemberIds(op.Value);
             if (memberIds is null)
@@ -796,8 +966,14 @@ internal sealed class ScimGroupCommandProcessor(
         PatchState state,
         Ct ct)
     {
+        if (op.Value.ValueKind == JsonValueKind.Undefined)
+        {
+            return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
+                "members value must be an array of objects with a 'value' property."));
+        }
+
         var requestedIds = new HashSet<UserSubjectId>();
-        if (op.Value.HasValue)
+        if (HasValue(op.Value))
         {
             var memberIds = ExtractMemberIds(op.Value);
             if (memberIds is null)
@@ -836,7 +1012,10 @@ internal sealed class ScimGroupCommandProcessor(
         return ApplyResult.Ok;
     }
 
-    private static List<string>? ExtractMemberIds(JsonElement? value)
+    private static bool HasValue(JsonElement value) =>
+        value.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
+
+    private static List<string>? ExtractMemberIds(JsonElement value)
     {
         if (value is not { ValueKind: JsonValueKind.Array } arr)
         {
@@ -883,8 +1062,8 @@ internal sealed class ScimGroupCommandProcessor(
         var first = errors[0];
         return first.Code switch
         {
-            "already_exists" => ScimOperationResult.Error(409, ScimConstants.ErrorTypes.Uniqueness, first.Message),
-            "duplicate_value" => ScimOperationResult.Error(409, ScimConstants.ErrorTypes.Uniqueness, first.Message),
+            StorageErrorCodes.AlreadyExists => ScimOperationResult.Error(409, ScimConstants.ErrorTypes.Uniqueness, first.Message),
+            StorageErrorCodes.DuplicateValue => ScimOperationResult.Error(409, ScimConstants.ErrorTypes.Uniqueness, first.Message),
             _ => ScimOperationResult.Error(400, first.Message)
         };
     }

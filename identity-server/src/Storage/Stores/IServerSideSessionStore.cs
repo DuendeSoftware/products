@@ -111,7 +111,7 @@ public interface IServerSideSessionStore
     /// <returns>
     /// A <see cref="QueryResult{T}"/> containing the matching <see cref="ServerSideSession"/>
     /// objects for the current page, along with pagination metadata such as
-    /// <c>HasNextResults</c>, <c>HasPrevResults</c>, and <c>ResultsToken</c>.
+    /// <c>HasNextResults</c>, <c>HasPreviousResults</c>, and <c>ResultsToken</c>.
     /// </returns>
     Task<QueryResult<ServerSideSession>> QuerySessionsAsync(Ct ct, SessionQuery? filter = null);
 }

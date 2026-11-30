@@ -5,6 +5,7 @@
 
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.DataExtensions.Internal.Storage;
+using Duende.IdentityServer.Internal;
 using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Operations;
@@ -34,21 +35,40 @@ internal sealed class SpaceRepository(
     private static readonly DataStorageKey PoolIdHighWaterMarkKey =
         DataStorageKey.Create(new SpacePoolIdHighWaterMarkDskV1());
 
-    private static readonly NumberField PoolIdField = new("poolId");
-    private static readonly StringField NameField = new("name");
-    private static readonly BooleanField EnabledField = new("enabled");
-    private static readonly BooleanField IsDeletedField = new("isDeleted");
+    // poolId, origin and originWithPath are not public query fields: no admin filter/sort can name them
+    // (poolId is sorted through PoolId directly; origin/originWithPath back internal lookups only), but
+    // they're still written next to extended attributes, so they're reserved against schema attribute
+    // collisions.
+    private static class InternalFieldNames
+    {
+        public const string PoolId = "poolId";
+        public const string Origin = "origin";
+        public const string OriginWithPath = "originWithPath";
+    }
+
+    private static readonly NumberField PoolIdField = new(InternalFieldNames.PoolId);
+    private static readonly StringField NameField = new(SpaceQueryFields.Name);
+    private static readonly BooleanField EnabledField = new(SpaceQueryFields.Enabled);
+    private static readonly BooleanField IsDeletedField = new(SpaceQueryFields.IsDeleted);
 
     // One item per match pattern with a non-null Origin (any path), written with AddExactMatch.
     // StringField.Equals compares the same case-insensitive hash, and isMultiValued matches any item.
-    private static readonly StringField OriginField = new("origin", isMultiValued: true);
+    private static readonly StringField OriginField = new(InternalFieldNames.Origin, isMultiValued: true);
 
     // One item per match pattern with a non-null Origin and a non-null Path. Used only by the admin
     // origin/path consistency check (CheckOriginPathConsistencyAsync in SpaceAdmin).
-    private static readonly StringField OriginWithPathField = new("originWithPath", isMultiValued: true);
+    private static readonly StringField OriginWithPathField = new(InternalFieldNames.OriginWithPath, isMultiValued: true);
+
+    // The built-in search field names BuildSearchFields below writes, next to a space's extended
+    // attributes. Read by ReservedBuiltInFieldNames so a schema attribute can't collide with one of them.
+    internal static readonly IReadOnlyCollection<string> ReservedFieldNames =
+    [
+        SpaceQueryFields.Name, SpaceQueryFields.Enabled, InternalFieldNames.PoolId, SpaceQueryFields.IsDeleted, InternalFieldNames.Origin, InternalFieldNames.OriginWithPath,
+    ];
 
     internal async Task<SaveResult<SpaceId>> CreateAsync(
         string name,
+        bool enabled,
         IReadOnlyList<SpaceMatchPattern> patterns,
         PoolId? poolId,
         AttributeValueCollection extendedProperties,
@@ -56,14 +76,15 @@ internal sealed class SpaceRepository(
     {
         if (poolId is not null)
         {
-            return await CreateWithExplicitPoolIdAsync(name, patterns, poolId.Value, extendedProperties, ct);
+            return await CreateWithExplicitPoolIdAsync(name, enabled, patterns, poolId.Value, extendedProperties, ct);
         }
 
-        return await CreateWithAutoPoolIdAsync(name, patterns, extendedProperties, ct);
+        return await CreateWithAutoPoolIdAsync(name, enabled, patterns, extendedProperties, ct);
     }
 
     private async Task<SaveResult<SpaceId>> CreateWithExplicitPoolIdAsync(
         string name,
+        bool enabled,
         IReadOnlyList<SpaceMatchPattern> patterns,
         int poolId,
         AttributeValueCollection extendedProperties,
@@ -79,11 +100,11 @@ internal sealed class SpaceRepository(
             var nextMaxPoolId = Math.Max(currentMaxPoolId, poolId);
             if (highWaterMark.Found && nextMaxPoolId == currentMaxPoolId)
             {
-                return await CreateWithPoolIdAsync(name, patterns, poolId, extendedProperties, ct);
+                return await CreateWithPoolIdAsync(name, enabled, patterns, poolId, extendedProperties, ct);
             }
 
             var result = await TryCreateWithPoolIdAndHighWaterMarkAsync(
-                name, patterns, poolId, nextMaxPoolId, highWaterMark, extendedProperties, ct);
+                name, enabled, patterns, poolId, nextMaxPoolId, highWaterMark, extendedProperties, ct);
             if (result is not null)
             {
                 return result;
@@ -96,6 +117,7 @@ internal sealed class SpaceRepository(
 
     private async Task<SaveResult<SpaceId>> CreateWithAutoPoolIdAsync(
         string name,
+        bool enabled,
         IReadOnlyList<SpaceMatchPattern> patterns,
         AttributeValueCollection extendedProperties,
         Ct ct)
@@ -116,7 +138,7 @@ internal sealed class SpaceRepository(
             var nextPoolId = maxPoolId + 1;
 
             var result = await TryCreateWithPoolIdAndHighWaterMarkAsync(
-                name, patterns, nextPoolId, nextPoolId, highWaterMark, extendedProperties, ct);
+                name, enabled, patterns, nextPoolId, nextPoolId, highWaterMark, extendedProperties, ct);
 
             if (result is not null)
             {
@@ -130,6 +152,7 @@ internal sealed class SpaceRepository(
 
     private async Task<SaveResult<SpaceId>?> TryCreateWithPoolIdAndHighWaterMarkAsync(
         string name,
+        bool enabled,
         IReadOnlyList<SpaceMatchPattern> patterns,
         int poolId,
         int nextMaxPoolId,
@@ -139,7 +162,7 @@ internal sealed class SpaceRepository(
     {
         var spaceGuid = Guid.CreateVersion7();
         SpaceId spaceId = spaceGuid;
-        var spaceDso = ToDso(spaceId, name, enabled: true, poolId, patterns, extendedProperties: extendedProperties);
+        var spaceDso = ToDso(spaceId, name, enabled, poolId, patterns, extendedProperties: extendedProperties);
         var highWaterMarkDso = new SpacePoolIdHighWaterMarkDso.V1(nextMaxPoolId);
         var schema = await GetSpaceSchemaAsync(ct);
         var keys = BuildKeys(patterns, poolId, schema, extendedProperties);
@@ -164,7 +187,7 @@ internal sealed class SpaceRepository(
             UuidV7.From(spaceGuid),
             spaceDso,
             keys,
-            BuildSearchFields(name, enabled: true, poolId, isDeleted: false, patterns, schema, extendedProperties),
+            BuildSearchFields(name, enabled, poolId, isDeleted: false, patterns, schema, extendedProperties),
             Expiration.NoExpiration);
 
         var batch = await partitionedStorage.ExecuteBatchAsync([highWaterMarkOperation, spaceOperation], [], ct);
@@ -192,7 +215,7 @@ internal sealed class SpaceRepository(
 
         if (batch.Results.Count == 2 && failedOperation.Outcome == OperationOutcome.KeyConflict)
         {
-            return await CreateKeyConflictResultAsync(poolId, ct);
+            return await CreateKeyConflictResultAsync(poolId, spaceId, extendedProperties, schema, ct);
         }
 
         return SaveResult.Failure<SpaceId>(ErrorResult.ValidationFailed(
@@ -207,6 +230,7 @@ internal sealed class SpaceRepository(
 
     private async Task<SaveResult<SpaceId>> CreateWithPoolIdAsync(
         string name,
+        bool enabled,
         IReadOnlyList<SpaceMatchPattern> patterns,
         int poolId,
         AttributeValueCollection extendedProperties,
@@ -215,7 +239,7 @@ internal sealed class SpaceRepository(
         var spaceGuid = Guid.CreateVersion7();
         SpaceId spaceId = spaceGuid;
 
-        var dso = ToDso(spaceId, name, enabled: true, poolId, patterns, extendedProperties: extendedProperties);
+        var dso = ToDso(spaceId, name, enabled, poolId, patterns, extendedProperties: extendedProperties);
         var schema = await GetSpaceSchemaAsync(ct);
         var keys = BuildKeys(patterns, poolId, schema, extendedProperties);
 
@@ -224,7 +248,7 @@ internal sealed class SpaceRepository(
             UuidV7.From(spaceGuid),
             dso,
             keys,
-            BuildSearchFields(name, enabled: true, poolId, isDeleted: false, patterns, schema, extendedProperties),
+            BuildSearchFields(name, enabled, poolId, isDeleted: false, patterns, schema, extendedProperties),
             Expiration.NoExpiration,
             [],
             ct);
@@ -237,18 +261,53 @@ internal sealed class SpaceRepository(
 
         if (result == CreateResult.KeyConflict)
         {
-            return await CreateKeyConflictResultAsync(poolId, ct);
+            return await CreateKeyConflictResultAsync(poolId, spaceId, extendedProperties, schema, ct);
         }
 
         return SaveResult.Failure<SpaceId>(ErrorResult.ValidationFailed($"Unexpected store result: {result}"));
     }
 
-    private async Task<SaveResult<SpaceId>> CreateKeyConflictResultAsync(int poolId, Ct ct)
+    /// <summary>
+    /// Reports what a <c>KeyConflict</c> on create collided with: the pool id's unique key, a unique
+    /// extended attribute already held by another space (probed the same way <see cref="DetectEavConflictsAsync"/>
+    /// probes them for undelete, and the way configuration entities probe them via
+    /// <c>ExtendedAttributeStorage.FindUniqueConflictAsync</c>), or otherwise the space's match pattern keys.
+    /// </summary>
+    private async Task<SaveResult<SpaceId>> CreateKeyConflictResultAsync(
+        int poolId, SpaceId spaceId, AttributeValueCollection extendedProperties, IReadOnlyAttributeSchema? schema, Ct ct)
     {
         if (await IsPoolIdInUseAsync(poolId, ct))
         {
             return SaveResult.Failure<SpaceId>(ErrorResult.ValidationFailed(
                 $"Pool ID {poolId} is already in use.", "PoolId"));
+        }
+
+        if (schema is not null)
+        {
+            var partitionedStorage = storageAccessor.GetManagementStorage();
+            foreach (var attribute in extendedProperties)
+            {
+                if (!schema.AttributeDefinitions.TryGetValue(attribute.Code, out var definition) || !definition.IsUnique)
+                {
+                    continue;
+                }
+
+                var dsk = AttributeValueDskV2.Create(definition.Code, attribute.UntypedValue, definition.AttributeType is ScalarAttributeType { Casing: AttributeCasing.Sensitive });
+                var lookup = await partitionedStorage.TryReadAsync(SpaceDso.EntityType, DataStorageKey.Create(dsk), ct);
+                if (!lookup.Found)
+                {
+                    continue;
+                }
+
+                var holderDso = SpaceDso.ToCurrent(lookup.Dso);
+                if (holderDso.SpaceId == spaceId.Value)
+                {
+                    continue;
+                }
+
+                return SaveResult.Failure<SpaceId>(ErrorResult.DuplicateValue(
+                    $"ExtendedProperties.{definition.Code.Value}", AttributeValueDskV2.FormatValue(attribute.UntypedValue)));
+            }
         }
 
         return SaveResult.Failure<SpaceId>(
@@ -297,7 +356,7 @@ internal sealed class SpaceRepository(
         }
 
         var dso = SpaceDso.ToCurrent(result.Dso);
-        return GetResult.Found(await MapToConfigurationAsync(dso, ct), result.Version.Value);
+        return GetResult.Found(ToEntity(dso, await GetSpaceSchemaAsync(ct), EntityTimestamps.From(result)), result.Version.Value);
     }
 
     /// <summary>
@@ -382,17 +441,18 @@ internal sealed class SpaceRepository(
     }
 
     internal async Task<SaveResult<SpaceId>> UpdateAsync(
-        SpaceConfiguration space,
+        SpaceId id,
+        UpdateSpace space,
         AttributeValueCollection extendedProperties,
         int expectedVersion,
         Ct ct)
     {
         var partitionedStorage = storageAccessor.GetManagementStorage();
 
-        var current = await partitionedStorage.TryReadAsync(SpaceDso.EntityType, UuidV7.From(space.Id), ct);
+        var current = await partitionedStorage.TryReadAsync(SpaceDso.EntityType, UuidV7.From(id.Value), ct);
         if (!current.Found)
         {
-            return SaveResult.Failure<SpaceId>(ErrorResult.NotFound("space", space.Id.ToString()));
+            return SaveResult.Failure<SpaceId>(ErrorResult.NotFound("space", id.Value.ToString()));
         }
 
         if (current.Version.Value != expectedVersion)
@@ -427,7 +487,11 @@ internal sealed class SpaceRepository(
             }
         }
 
-        var dso = ToDso(space.Id, space.Name, space.Enabled, space.PoolId.Value, space.MatchPatterns, currentDso.IsDeleted, extendedProperties);
+        // PoolId is immutable via UpdateAsync (UpdateSpace does not expose it); always carry
+        // forward the currently stored value.
+        var poolId = currentDso.PoolId;
+
+        var dso = ToDso(id, space.Name, space.Enabled, poolId, space.MatchPatterns, currentDso.IsDeleted, extendedProperties);
 
         // A logically deleted space keeps its EAV unique keys and attribute search fields dropped
         // (see DeleteAsync), so its attribute values stay reusable by other spaces even if the
@@ -435,14 +499,14 @@ internal sealed class SpaceRepository(
         // those keys here would silently re-claim values that DeleteAsync intentionally released.
         var schema = currentDso.IsDeleted ? null : await GetSpaceSchemaAsync(ct);
         var eavAttributes = currentDso.IsDeleted ? null : extendedProperties;
-        var keys = BuildKeys(space.MatchPatterns, space.PoolId.Value, schema, eavAttributes);
+        var keys = BuildKeys(space.MatchPatterns, poolId, schema, eavAttributes);
 
         var result = await partitionedStorage.UpdateAsync(
-            UuidV7.From(space.Id),
+            UuidV7.From(id.Value),
             dso,
             current.Version.Value,
             keys,
-            BuildSearchFields(space.Name, space.Enabled, space.PoolId.Value, currentDso.IsDeleted, space.MatchPatterns, schema, eavAttributes),
+            BuildSearchFields(space.Name, space.Enabled, poolId, currentDso.IsDeleted, space.MatchPatterns, schema, eavAttributes),
             expiration: null,
             [],
             ct);
@@ -451,7 +515,7 @@ internal sealed class SpaceRepository(
         {
             foreach (var pattern in space.MatchPatterns)
             {
-                if (await IsPatternRegisteredAsync(pattern, excludeSpaceId: space.Id, ct))
+                if (await IsPatternRegisteredAsync(pattern, excludeSpaceId: id, ct))
                 {
                     return SaveResult.Failure<SpaceId>(ErrorResult.AlreadyExists(
                         "match pattern", $"Origin='{pattern.Origin}', Path='{pattern.Path}'", "MatchPatterns"));
@@ -472,9 +536,9 @@ internal sealed class SpaceRepository(
             .Select(p => new SpaceMatchPattern { Origin = p.Origin, Path = p.Path })
             .ToList();
         var allPatterns = oldPatterns.Concat(space.MatchPatterns).Distinct().ToList();
-        await BustCacheForSpaceAsync(space.Id, allPatterns, currentDso.PoolId, ct, additionalPoolId: space.PoolId.Value);
+        await BustCacheForSpaceAsync(id, allPatterns, currentDso.PoolId, ct);
 
-        return SaveResult.Success<SpaceId>(space.Id, current.Version.Value + 1);
+        return SaveResult.Success<SpaceId>(id, current.Version.Value + 1);
     }
 
     internal async Task<SaveResult<SpaceId>> DeleteAsync(SpaceId id, Ct ct)
@@ -608,14 +672,12 @@ internal sealed class SpaceRepository(
     {
         var storedValues = currentDso.ExtendedAttributeValues ?? [];
 
-        // Safe fast-path: EavMapper.ToAttributeValues only yields codes drawn from the
-        // input DSOs, so mapped ⊆ stored. Equal counts therefore imply no drops.
         if (storedValues.Count == extendedProperties.Count)
         {
             return [];
         }
 
-        var mappedCodes = extendedProperties.Select(a => a.Code.Value).ToHashSet(StringComparer.Ordinal);
+        var mappedCodes = extendedProperties.Select(a => a.Code.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var droppedCodes = storedValues
             .Select(v => v.Name)
             .Where(name => !mappedCodes.Contains(name))
@@ -657,7 +719,7 @@ internal sealed class SpaceRepository(
                 continue;
             }
 
-            var dsk = AttributeValueDskV1.Create(attribute);
+            var dsk = AttributeValueDskV2.Create(definition.Code, attribute.UntypedValue, definition.AttributeType is ScalarAttributeType { Casing: AttributeCasing.Sensitive });
             var lookup = await partitionedStorage.TryReadAsync(SpaceDso.EntityType, DataStorageKey.Create(dsk), ct);
             if (!lookup.Found)
             {
@@ -670,7 +732,7 @@ internal sealed class SpaceRepository(
                 continue;
             }
 
-            conflicts.Add((attribute.Code.Value, dsk.Value, holderDso.SpaceId.ToString()));
+            conflicts.Add((definition.Code.Value, AttributeValueDskV2.FormatValue(attribute.UntypedValue), holderDso.SpaceId.ToString()));
         }
 
         return conflicts
@@ -751,12 +813,70 @@ internal sealed class SpaceRepository(
         return failedInstances;
     }
 
+    internal static readonly AdminQueryModel<SpaceSortField> QueryModel = new(
+        "space",
+        new Dictionary<string, Field>
+        {
+            [SpaceQueryFields.Name] = NameField,
+            [SpaceQueryFields.Enabled] = EnabledField,
+            [SpaceQueryFields.IsDeleted] = IsDeletedField,
+        },
+        field => field switch
+        {
+            SpaceSortField.Name => NameField,
+            SpaceSortField.Enabled => EnabledField,
+            SpaceSortField.Created => SystemFields.CreatedAtField,
+            SpaceSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+            _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown sort field")
+        });
+
     internal async Task<QueryResult<SpaceListItem>> QueryAsync(
-        QueryRequest<SpaceFilter, SpaceSortField> request,
+        Duende.IdentityServer.Models.FilterBy<SpaceFilter>? filterBy,
+        Duende.IdentityServer.Models.SortBy<SpaceSortField>? sortBy,
+        DataRange? range,
         Ct ct)
     {
+        var schema = await GetSpaceSchemaAsync(ct);
+        var filter = filterBy?.SearchExpressionValue is { } expression
+            ? QueryModel.TranslateExpression(expression, schema)
+            : BuildFilter(filterBy?.FilterValue);
+
+        var sort = QueryModel.ResolveSort(sortBy, schema, new SortParameter(PoolIdField, StorageSortDirection.Ascending));
+
         var partitionedStorage = storageAccessor.GetManagementStorage();
-        var filter = request.Filter?.FilterValue;
+        var result = await partitionedStorage.QueryAsync(
+            SpaceDso.EntityType,
+            filter,
+            sort,
+            range ?? DataRange.FromContinuationToken(ContinuationToken.Beginning),
+            ct);
+
+        var listItems = result.Items.Select(e => (Dso: SpaceDso.ToCurrent(e.Value), Timestamps: EntityTimestamps.From(e))).Select(x => new SpaceListItem
+        {
+            Id = x.Dso.SpaceId,
+            Name = x.Dso.Name,
+            Enabled = x.Dso.Enabled,
+            PoolId = x.Dso.PoolId,
+            MatchPatternCount = x.Dso.MatchPatterns.Count,
+            IsDeleted = x.Dso.IsDeleted,
+            Created = x.Timestamps.Created,
+            LastUpdated = x.Timestamps.LastUpdated
+        }).ToList();
+
+        return new QueryResult<SpaceListItem>
+        {
+            Items = listItems,
+            HasMoreData = result.HasMoreData,
+            HasPreviousData = result.HasPreviousData,
+            NextToken = result.NextToken,
+            PreviousToken = result.PreviousToken,
+            TotalCount = result.TotalCount,
+            TotalPages = result.TotalPages
+        };
+    }
+
+    private static IQueryFilterExpression BuildFilter(SpaceFilter? filter)
+    {
         var filterExpressions = new List<IQueryFilterExpression>();
         if (filter?.Name is { } nameFilter)
         {
@@ -773,64 +893,12 @@ internal sealed class SpaceRepository(
             filterExpressions.Add(IsDeletedField.Equals(isDeletedFilter));
         }
 
-        var storageFilter = filterExpressions.Count switch
+        return filterExpressions.Count switch
         {
             0 => AllExpression.Instance,
             1 => filterExpressions[0],
             _ => new AndExpression(filterExpressions)
         };
-
-        var result = await partitionedStorage.QueryAsync(
-            SpaceDso.EntityType,
-            storageFilter,
-            BuildSort(request.Sort),
-            request.Range ?? DataRange.FromContinuationToken(ContinuationToken.Beginning),
-            ct);
-
-        var listItems = result.Items.Select(e => SpaceDso.ToCurrent(e.Value)).Select(d => new SpaceListItem
-        {
-            Id = d.SpaceId,
-            Name = d.Name,
-            Enabled = d.Enabled,
-            PoolId = d.PoolId,
-            MatchPatternCount = d.MatchPatterns.Count,
-            IsDeleted = d.IsDeleted
-        }).ToList();
-
-        return new QueryResult<SpaceListItem>
-        {
-            Items = listItems,
-            HasMoreData = result.HasMoreData,
-            HasPreviousData = result.HasPreviousData,
-            NextToken = result.NextToken,
-            PreviousToken = result.PreviousToken,
-            TotalCount = result.TotalCount,
-            TotalPages = result.TotalPages
-        };
-    }
-
-    private static SortParameter BuildSort(SortBy.SortByField<SpaceSortField>? sort)
-    {
-        if (sort is null)
-        {
-            return new SortParameter(PoolIdField, StorageSortDirection.Ascending);
-        }
-
-        Field field = sort.Field switch
-        {
-            SpaceSortField.Name => NameField,
-            SpaceSortField.Enabled => EnabledField,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Field, "Unknown sort field")
-        };
-
-        var direction = sort.Direction switch
-        {
-            StorageSortDirection.Ascending => StorageSortDirection.Ascending,
-            StorageSortDirection.Descending => StorageSortDirection.Descending,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Direction, "Unknown sort direction")
-        };
-
-        return new SortParameter(field, direction);
     }
 
     // Used only to initialize the high-water mark the first time a space is created.
@@ -863,8 +931,7 @@ internal sealed class SpaceRepository(
         SpaceId spaceId,
         IReadOnlyList<SpaceMatchPattern> patterns,
         int poolId,
-        Ct ct,
-        int? additionalPoolId = null)
+        Ct ct)
     {
         // Bust pattern-based cache entries
         foreach (var pattern in patterns)
@@ -881,17 +948,9 @@ internal sealed class SpaceRepository(
         await cache.RemoveAsync(SpaceCacheKeys.ForSpaceIdRouting(spaceId), ct);
 
         // Bust by-PoolId cache entry, so a soft-delete, undelete or purge is never masked by a stale cached hit.
+        // PoolId is immutable after creation (UpdateSpace does not expose it), so there is no
+        // "new PoolId" to additionally bust here.
         await cache.RemoveAsync(SpaceCacheKeys.ForPoolId(poolId), ct);
-
-        // If the space's PoolId itself changed (repository-level defense in depth; SpaceAdmin
-        // rejects PoolId changes, but the repository must not rely on that guard alone), the NEW
-        // PoolId's cache entry must also be busted. Otherwise a stale negative-cached lookup (or a
-        // cached hit belonging to whatever space previously held that PoolId) would keep masking
-        // the space under its new PoolId indefinitely.
-        if (additionalPoolId is { } newPoolId && newPoolId != poolId)
-        {
-            await cache.RemoveAsync(SpaceCacheKeys.ForPoolId(newPoolId), ct);
-        }
     }
 
     // This method gates admin pattern uniqueness/reservation: it answers "is this pattern already
@@ -941,10 +1000,9 @@ internal sealed class SpaceRepository(
                 ? EavMapper.ToDsoList(extendedProperties)
                 : null);
 
-    private static SpaceConfiguration ToEntity(SpaceDso.V1 dso, IReadOnlyAttributeSchema? schema) =>
+    private static SpaceConfiguration ToEntity(SpaceDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
-            Id = dso.SpaceId,
             Name = dso.Name,
             Enabled = dso.Enabled,
             PoolId = dso.PoolId,
@@ -952,8 +1010,23 @@ internal sealed class SpaceRepository(
             MatchPatterns = dso.MatchPatterns
                 .Select(p => new SpaceMatchPattern { Origin = p.Origin, Path = p.Path })
                 .ToList(),
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList()
+            ExtendedProperties = ToExtendedPropertiesCollection(
+                EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema), schema),
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
+
+    private static AttributeValueCollection ToExtendedPropertiesCollection(
+        IEnumerable<AttributeValue> attributes, IReadOnlyAttributeSchema? schema)
+    {
+        var collection = schema is not null ? new AttributeValueCollection(schema) : new AttributeValueCollection();
+        foreach (var attribute in attributes)
+        {
+            collection.Set(attribute);
+        }
+
+        return collection;
+    }
 
     private async Task<IReadOnlyAttributeSchema?> GetSpaceSchemaAsync(Ct ct)
     {
@@ -968,10 +1041,43 @@ internal sealed class SpaceRepository(
     /// <see cref="SpaceStore"/> calls it with cached <see cref="SpaceDso.V1"/> records too, so a cached
     /// read is typed by the schema of the moment, not by the schema that applied when it was cached.
     /// </summary>
-    internal async Task<SpaceConfiguration> MapToConfigurationAsync(SpaceDso.V1 dso, Ct ct)
+    /// <param name="dso">The stored space record.</param>
+    /// <param name="timestamps">
+    /// The space's <c>created_at</c>/<c>last_updated_at</c> times. Callers that read a cached DSO
+    /// (which doesn't carry the storage timestamps) pass <see langword="default"/>: the resulting
+    /// <see cref="SpaceConfiguration"/> is only ever converted to the runtime <see cref="Space"/>
+    /// model via <see cref="SpaceConfiguration.ToSpace"/>, which doesn't expose these times, so a
+    /// placeholder is never observed by an admin caller.
+    /// </param>
+    /// <param name="ct">Cancellation token.</param>
+    internal async Task<SpaceConfiguration> MapToConfigurationAsync(SpaceDso.V1 dso, EntityTimestamps timestamps, Ct ct)
     {
         var schema = await GetSpaceSchemaAsync(ct);
-        return ToEntity(dso, schema);
+        return ToEntity(dso, schema, timestamps);
+    }
+
+    /// <summary>
+    /// Reads the space that holds <paramref name="value"/> for the unique extended attribute
+    /// <paramref name="code"/>, or <see langword="null"/> when none does, the attribute isn't unique,
+    /// or the holder is logically deleted.
+    /// </summary>
+    internal async Task<(SpaceDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        var schema = await GetSpaceSchemaAsync(ct);
+        if (schema is null || AttributeSearchFields.UniqueKey(schema, code, value) is not { } key)
+        {
+            return null;
+        }
+
+        var partitionedStorage = storageAccessor.GetManagementStorage();
+        var result = await partitionedStorage.TryReadAsync(SpaceDso.EntityType, key, ct);
+        if (!result.Found)
+        {
+            return null;
+        }
+
+        var dso = SpaceDso.ToCurrent(result.Dso);
+        return dso.IsDeleted ? null : (dso, result.Version.Value, EntityTimestamps.From(result));
     }
 
     private static List<DataStorageKey> BuildKeys(
@@ -989,28 +1095,17 @@ internal sealed class SpaceRepository(
 
         keys.Add(DataStorageKey.Create(SpacePoolDskV1.Create(poolId)));
 
-        if (schema is not null && attributes is { Count: > 0 })
+        if (attributes is { Count: > 0 })
         {
-            foreach (var attribute in attributes)
-            {
-                if (!schema.AttributeDefinitions.TryGetValue(attribute.Code, out var definition))
-                {
-                    continue;
-                }
-
-                if (!definition.IsUnique)
-                {
-                    continue;
-                }
-
-                keys.Add(DataStorageKey.Create(AttributeValueDskV1.Create(attribute)));
-            }
+            keys.AddRange(AttributeSearchFields.UniqueKeys(schema, attributes));
         }
 
         return keys;
     }
 
-    private static SearchFieldCollection BuildSearchFields(
+    // Internal (not private) so ReservedBuiltInFieldNamesTests (Spaces.Tests) can walk every path this writes
+    // and assert ReservedBuiltInFieldNames.Space covers it.
+    internal static SearchFieldCollection BuildSearchFields(
         string name,
         bool enabled,
         int poolId,
@@ -1020,10 +1115,10 @@ internal sealed class SpaceRepository(
         AttributeValueCollection? attributes)
     {
         var builder = new SearchFieldsBuilder()
-            .Add("name", name)
-            .Add("enabled", enabled)
-            .Add("poolId", poolId)
-            .Add("isDeleted", isDeleted);
+            .Add(NameField, name)
+            .Add(EnabledField, enabled)
+            .Add(PoolIdField, poolId)
+            .Add(IsDeletedField, isDeleted);
 
         // Index patterns regardless of isDeleted: a soft-deleted space's origin must still answer
         // IsOriginUsedWithPathByAnotherSpaceAsync (admin reservation check), even though it must not
@@ -1037,59 +1132,19 @@ internal sealed class SpaceRepository(
                 continue;
             }
 
-            builder.AddExactMatch("origin", originItemIndex++, pattern.Origin);
+            builder.Add(OriginField, originItemIndex++, pattern.Origin);
 
             if (pattern.Path is not null)
             {
-                builder.AddExactMatch("originWithPath", originWithPathItemIndex++, pattern.Origin);
+                builder.Add(OriginWithPathField, originWithPathItemIndex++, pattern.Origin);
             }
         }
 
         if (schema is not null && attributes is { Count: > 0 })
         {
-            foreach (var attribute in attributes)
-            {
-                if (!schema.AttributeDefinitions.TryGetValue(attribute.Code, out var definition))
-                {
-                    continue;
-                }
-
-                if (!definition.IsQueryable)
-                {
-                    continue;
-                }
-
-                AddSearchFieldForAttribute(builder, attribute);
-            }
+            AttributeSearchFields.AddExtendedAttributes(builder, SchemaId.Space, schema, attributes);
         }
 
         return builder.Build();
-    }
-
-    private static void AddSearchFieldForAttribute(SearchFieldsBuilder builder, AttributeValue attribute)
-    {
-        var fieldPath = $"attr:{attribute.Code.Value}";
-        switch (attribute)
-        {
-            case AttributeValue<string> s:
-                _ = builder.Add(fieldPath, s.TypedValue);
-                break;
-            case AttributeValue<int> i:
-                _ = builder.Add(fieldPath, i.TypedValue);
-                break;
-            case AttributeValue<bool> b:
-                _ = builder.Add(fieldPath, b.TypedValue);
-                break;
-            case AttributeValue<decimal> d:
-                _ = builder.Add(fieldPath, d.TypedValue);
-                break;
-            case AttributeValue<DateOnly> dateOnly:
-                var asDto = new DateTimeOffset(dateOnly.TypedValue.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-                _ = builder.Add(fieldPath, asDto);
-                break;
-            case AttributeValue<DateTimeOffset> dto:
-                _ = builder.Add(fieldPath, dto.TypedValue);
-                break;
-        }
     }
 }

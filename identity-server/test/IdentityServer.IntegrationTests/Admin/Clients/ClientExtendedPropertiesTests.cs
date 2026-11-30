@@ -61,6 +61,22 @@ public sealed class ClientExtendedPropertiesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task extended_property_written_in_other_casing_is_read_in_schema_spelling()
+    {
+        var admin = _fixture.ClientAdmin;
+        var client = new CreateClient { ClientId = $"client_{Guid.NewGuid():N}" };
+        client.ExtendedProperties.Set(AttributeCode.Create("DEPARTMENT"), "Engineering");
+
+        var createResult = await admin.CreateAsync(client, _ct);
+        createResult.IsSuccess.ShouldBeTrue($"Create failed: {createResult}");
+
+        var getResult = await admin.GetAsync(createResult.Id!, _ct);
+        var property = getResult.Item.ShouldNotBeNull().ExtendedProperties.ShouldHaveSingleItem();
+        property.Code.Value.ShouldBe("department");
+        property.UntypedValue.ShouldBe("Engineering");
+    }
+
+    [Fact]
     public async Task no_extended_properties_round_trips_as_empty_collection()
     {
         var admin = _fixture.ClientAdmin;

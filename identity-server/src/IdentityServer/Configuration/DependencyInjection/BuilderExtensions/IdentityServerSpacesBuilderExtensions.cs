@@ -76,7 +76,7 @@ public static class IdentityServerSpacesBuilderExtensions
             _ = services.AddTransient<IPartitionedStorageFactory, SpacesPartitionedStorageFactory>();
             services.TryAddTransient<DefaultPartitionedStorageFactory>();
 
-            services.TryAddSingleton<ISpaceContextAccessor, SpaceContextAccessor>();
+            _ = services.AddSingleton<ISpaceContextAccessor, SpaceContextAccessor>();
             services.TryAddSingleton<ISchemaStore, InMemorySchemaStore>();
 
             services.TryAddTransient<ManagementStorageAccessor>();
@@ -91,7 +91,7 @@ public static class IdentityServerSpacesBuilderExtensions
             _ = services.AddTransient<IAmbientOutboxProcessingContextProvider,
                 SpaceAwareAmbientOutboxProcessingContext>();
 
-            services.TryAddTransient<ISpaceAdmin, SpaceAdmin>();
+            _ = services.AddTransient<ISpaceAdmin, SpaceAdmin>();
 
             // Keyed HybridCache for space resolution caching. Spaces uses its own keyed instance so apps
             // can supply a dedicated cache without Spaces registering or sharing the app's default one.

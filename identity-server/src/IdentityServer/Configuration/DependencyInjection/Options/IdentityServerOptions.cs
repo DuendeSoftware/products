@@ -57,7 +57,8 @@ public class IdentityServerOptions
     /// <remarks>
     /// Defaults to <c>at+jwt</c> as specified by
     /// <see href="https://datatracker.ietf.org/doc/html/rfc9068">RFC 9068</see>.
-    /// Set to <c>null</c> or an empty string to omit the <c>typ</c> header entirely.
+    /// When set to <c>null</c>, an empty string, or whitespace, IdentityServer does not specify a
+    /// <c>typ</c> value, and the JWT handler writes <c>JWT</c>.
     /// </remarks>
     public string AccessTokenJwtType { get; set; } = "at+jwt";
 
@@ -314,6 +315,36 @@ public class IdentityServerOptions
     /// </para>
     /// </remarks>
     public bool StrictClientAssertionAudienceValidation { get; set; }
+
+    /// <summary>
+    /// Gets or sets the maximum lifetime, in seconds, for <c>private_key_jwt</c> client
+    /// assertions and for API resource assertions authenticating at the introspection
+    /// endpoint.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The value is in seconds. The default is <see langword="null"/>, which means no limit.
+    /// </para>
+    /// <para>
+    /// When set, an assertion is rejected with <c>invalid_client</c> when its <c>exp</c> claim
+    /// is more than this many seconds after the server's current time. <see
+    /// cref="JwtValidationClockSkew"/> is not added to this check, and the <c>iat</c> and
+    /// <c>nbf</c> claims are not used.
+    /// </para>
+    /// <para>
+    /// <see cref="Client.MaxPrivateKeyJwtLifetime"/> overrides this value for a specific
+    /// client, in both directions (it can be tighter or looser than the global value).
+    /// </para>
+    /// <para>
+    /// A value less than or equal to 0 is invalid and causes IdentityServer's options to throw
+    /// when they are first resolved.
+    /// </para>
+    /// <para>
+    /// See <see href="https://www.rfc-editor.org/rfc/rfc7523.html#section-3">RFC 7523 §3, item
+    /// 4</see>.
+    /// </para>
+    /// </remarks>
+    public int? MaxPrivateKeyJwtLifetime { get; set; }
 
     /// <summary>
     /// <para>

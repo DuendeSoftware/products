@@ -132,7 +132,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // The TestServer uses http:// scheme, so origins must be registered as http://
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Origin Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://tenant1.example.com" }]
@@ -154,7 +154,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
         // SpacePathPrefix is "/t" (default), space path is "/acme"
         // Middleware will match requests starting with /t/acme
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]
@@ -178,7 +178,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     public async Task resolves_space_by_origin_and_path()
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Origin+Path Space",
                 MatchPatterns = [new SpaceMatchPattern
@@ -216,7 +216,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     public async Task disabled_space_returns_default_space()
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Disabled Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://disabled.example.com" }]
@@ -225,7 +225,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
 
         var getResult = await _admin.GetAsync(space.Id!, Ct.None);
         getResult.Found.ShouldBeTrue();
-        var config = getResult.Item!;
+        var config = getResult.Item!.ToUpdate();
         config.Enabled = false;
         await _admin.UpdateAsync(space.Id!, config, getResult.Version!, Ct.None);
 
@@ -243,7 +243,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     public async Task cache_expires_after_configured_ttl()
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Cached Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://cached.example.com" }]
@@ -278,7 +278,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // Two tenants under the same /t prefix, distinguished by path segment
         var acmeSpace = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]
@@ -286,7 +286,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
             Ct.None);
 
         var betaSpace = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Beta Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/beta" }]
@@ -318,7 +318,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // When matched by path, prefix+segment should be moved to PathBase
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Rewrite Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/tenant-x" }]
@@ -338,7 +338,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     public async Task overwriting_space_in_new_scope_proves_scoped_isolation()
     {
         var space1 = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Scope Space 1",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://scope1.example.com" }]
@@ -346,7 +346,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
             Ct.None);
 
         var space2 = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Scope Space 2",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://scope2.example.com" }]
@@ -378,7 +378,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // Space configured with path "/acme"
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]
@@ -398,7 +398,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // Space configured with path "/acme"
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]
@@ -416,7 +416,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // Space configured with path "/acme"
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]
@@ -479,7 +479,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // Space A: matches on https://A AND /t/A (both origin + path)
         var spaceA = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space A",
                 MatchPatterns = [new SpaceMatchPattern
@@ -505,7 +505,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // Space A: matches on origin http://host-a.example.com AND path /space-a
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space A",
                 MatchPatterns = [new SpaceMatchPattern
@@ -518,7 +518,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
 
         // Space C: matches on path /space-c only (no origin)
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space C",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/space-c" }]
@@ -542,7 +542,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // Space B: matches on origin only (http://host-b.example.com)
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://host-b.example.com" }]
@@ -551,7 +551,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
 
         // Space C: matches on path /space-c only (no origin)
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space C",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/space-c" }]
@@ -575,7 +575,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
         for (var i = 0; i < 40; i++)
         {
             await _admin.CreateAsync(
-                new CreateSpaceConfiguration
+                new CreateSpace
                 {
                     Name = $"Filler {i}",
                     MatchPatterns = [new SpaceMatchPattern { Path = $"/filler-{i}" }]
@@ -585,7 +585,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
 
         // Origin-only space, created after 40 filler spaces already exist.
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Origin Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://origin-space.example.com" }]
@@ -594,7 +594,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
 
         // Another space matching only on path /path-space.
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Path Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/path-space" }]
@@ -611,7 +611,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     public async Task origin_of_deleted_space_allows_path_only_resolution()
     {
         var originSpace = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deleted Origin Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://deleted-origin.example.com" }]
@@ -619,7 +619,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
             Ct.None);
 
         var pathSpace = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Path Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/path-space" }]
@@ -641,7 +641,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     public async Task registered_origin_blocks_path_resolution_regardless_of_host_case()
     {
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Origin Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://case-origin.example.com" }]
@@ -649,7 +649,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
             Ct.None);
 
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Path Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/path-space" }]
@@ -666,7 +666,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // Space B: matches on origin only (http://host-b.example.com)
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://host-b.example.com" }]
@@ -675,7 +675,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
 
         // Space C: matches on path /space-c only (no origin)
         var spaceC = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space C",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/space-c" }]
@@ -702,7 +702,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
         // boundary. The real security boundary is the data-plane factory lockout,
         // covered by StorageFactoryTests.
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deletable Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://deletable.example.com" }]
@@ -737,7 +737,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
         // defense-in-depth behavior, not the actual security boundary (which is
         // the data-plane factory lockout, covered by a different test file).
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deletable By Id Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://deletable-byid.example.com" }]
@@ -763,7 +763,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     {
         // Space B: matches on origin only : no path configured
         var spaceB = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "http://host-b.example.com" }]
@@ -817,7 +817,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
         await using var app = builder.Build();
         await app.Services.GetRequiredService<IStorageInstanceSchema>().MigrateAsync(Ct);
         var spaceA = await app.Services.GetRequiredService<ISpaceAdmin>().CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             Ct);
 
         app.Use(async (context, next) =>
@@ -923,7 +923,7 @@ public sealed class SpaceResolutionTests : IAsyncLifetime
     private async Task<SpaceId> CreateSpaceAsync(string name, string path)
     {
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Path = path }]

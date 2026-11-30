@@ -78,7 +78,7 @@ public sealed class PasswordsHowToTests : IAsyncLifetime
 
         var attributes = new AttributeValueCollection(await userAdmin.Profiles.GetSchemaAsync(ct));
         attributes.Set(AttributeCode.Create("email"), email);
-        if (await userAdmin.Profiles.TryAddAsync(subjectId, attributes.Validate(), ct) is null)
+        if (!(await userAdmin.Profiles.CreateAsync(subjectId, attributes, ct)).IsSuccess)
         {
             // Another user already has this email; stop here rather than leave a half-created user.
             return null;
@@ -213,7 +213,7 @@ public sealed class PasswordsHowToTests : IAsyncLifetime
 
         var rejected = await CreateUserWithPassword(_userAdmin, _selfService, email, tooShortPasswordText, _ct);
         rejected.ShouldBeNull();
-        (await _profileAdmin.TryGetAsync(AttributeCode.Create("email"), email, _ct)).ShouldBeNull();
+        (await _profileAdmin.GetByAttributeAsync(AttributeCode.Create("email"), email, _ct)).Item.ShouldBeNull();
 
         var subjectId = (await CreateUserWithPassword(_userAdmin, _selfService, email, validPasswordText, _ct)).ShouldNotBeNull();
 
@@ -240,7 +240,7 @@ public sealed class PasswordsHowToTests : IAsyncLifetime
         var subjectId = await CreateUserWithPassword(userAdmin, selfService, email, "correct-horse-battery-staple-7", _ct);
 
         subjectId.ShouldBeNull();
-        (await profileAdmin.TryGetAsync(AttributeCode.Create("email"), email, _ct)).ShouldBeNull();
+        (await profileAdmin.GetByAttributeAsync(AttributeCode.Create("email"), email, _ct)).Item.ShouldBeNull();
     }
 
     /// <summary>
@@ -300,7 +300,7 @@ public sealed class PasswordsHowToTests : IAsyncLifetime
 
         var attributes = new AttributeValueCollection(await profileAdmin.GetSchemaAsync(_ct));
         attributes.Set(AttributeCode.Create("email"), email);
-        _ = await profileAdmin.TryAddAsync(subjectId, attributes.Validate(), _ct);
+        _ = await profileAdmin.CreateAsync(subjectId, attributes, _ct);
 
         var password = await selfService.ValidatePasswordAsync(subjectId, passwordText, _ct);
         (await selfService.TrySetPasswordAsync(subjectId, password, _ct)).ShouldBeTrue();

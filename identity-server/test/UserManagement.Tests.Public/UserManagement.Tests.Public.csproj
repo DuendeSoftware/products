@@ -24,6 +24,9 @@
     <PackageReference Include="Verify.XunitV3" />
   </ItemGroup>
   <ItemGroup>
+    <None Update="Scim\Compatibility\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Microsoft.Extensions.Time.Testing" />
     <Using Include="Shouldly" />
   </ItemGroup>

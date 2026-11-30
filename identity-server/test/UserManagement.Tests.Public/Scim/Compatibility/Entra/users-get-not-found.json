@@ -1,0 +1,31 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#get-user",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Get User",
+    "licence": "MIT"
+  },
+  "scenario": "Entra reads a user id that does not exist.",
+  "request": {
+    "method": "GET",
+    "path": "/Users/5171a35d82074e068ce2"
+  },
+  "response": {
+    "status": 404,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:Error"
+      ],
+      "status": "404",
+      "detail": "Resource 23B51B0E5D7AE9110A49411D@7cca31655d49f3640a494224 not found"
+    }
+  },
+  "expect": {
+    "status": 404,
+    "fields": {
+      "$.schemas[0]": "urn:ietf:params:scim:api:messages:2.0:Error",
+      "$.status": "404"
+    },
+    "notes": "The source says the detail is not required, only the status. status is the string \"404\" in the source example."
+  }
+}

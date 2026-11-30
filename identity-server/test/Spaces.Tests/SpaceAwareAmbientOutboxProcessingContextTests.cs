@@ -2,9 +2,7 @@
 // See LICENSE in the project root for license information.
 
 using Duende.Spaces.Internal;
-using Duende.Spaces.Internal.Storage;
 using Duende.Storage;
-using Duende.IdentityServer.DataExtensions;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Builder;
 using Duende.Storage.Internal.Operations;
@@ -201,79 +199,9 @@ public sealed class SpaceAwareAmbientOutboxProcessingContextTests : IAsyncLifeti
         await act.ShouldThrowAsync<InvalidOperationException>();
     }
 
-    [Fact]
-    public async Task changing_a_spaces_pool_id_evicts_both_the_old_and_new_pool_id_cache_entries()
-    {
-        // Regression test for a reviewer-caught gap: SpaceRepository.UpdateAsync only busted
-        // currentDso.PoolId (the space's *old* PoolId) after a write. If a space's PoolId ever
-        // changes (SpaceAdmin rejects this at its own layer, but the repository/cache-invalidation
-        // logic must not rely on that guard alone - this test bypasses SpaceAdmin deliberately, by
-        // calling SpaceRepository.UpdateAsync directly), the *new* PoolId's cache entry was never
-        // evicted. If that new PoolId had previously been negative-cached (e.g. probed by an
-        // outbox event for a PoolId that did not yet belong to any space), the stale negative
-        // entry would keep masking the space under its new PoolId indefinitely.
-        var (oldPoolId, spaceId) = await CreateSpaceAsync("PoolId Change Space");
-        var newPoolId = Interlocked.Increment(ref _poolIdCounter);
-
-        var spaceStore = _services.GetRequiredService<ISpaceStore>();
-        var repository = _services.GetRequiredService<SpaceRepository>();
-
-        // Warm both cache entries before the change: a positive hit for the old PoolId, and a
-        // negative (miss) entry for the new PoolId, which nothing occupies yet.
-        var beforeOld = await spaceStore.TryGetSpaceByPoolId(oldPoolId, Ct);
-        beforeOld.ShouldNotBeNull();
-        beforeOld!.Id.ShouldBe(spaceId);
-
-        var beforeNew = await spaceStore.TryGetSpaceByPoolId(newPoolId, Ct);
-        beforeNew.ShouldBeNull();
-
-        // Change the space's PoolId directly through the repository.
-        var getResult = await _admin.GetAsync(spaceId, Ct);
-        getResult.Found.ShouldBeTrue();
-        var config = getResult.Item!;
-        var updated = new SpaceConfiguration
-        {
-            Id = config.Id,
-            Name = config.Name,
-            Enabled = config.Enabled,
-            MatchPatterns = config.MatchPatterns,
-            PoolId = newPoolId,
-            IsDeleted = config.IsDeleted,
-            ExtendedProperties = config.ExtendedProperties,
-        };
-        var updateResult = await repository.UpdateAsync(updated, new AttributeValueCollection(), getResult.Version!.Value, Ct);
-        updateResult.IsSuccess.ShouldBeTrue();
-
-        // The old PoolId must no longer resolve to this space (or anything else).
-        var afterOld = await spaceStore.TryGetSpaceByPoolId(oldPoolId, Ct);
-        afterOld.ShouldBeNull();
-
-        // The new PoolId must resolve correctly, not still reflect the stale negative cache entry
-        // warmed above.
-        var afterNew = await spaceStore.TryGetSpaceByPoolId(newPoolId, Ct);
-        afterNew.ShouldNotBeNull();
-        afterNew!.Id.ShouldBe(spaceId);
-
-        // And the ambient outbox context provider - the actual consumer this bug would have
-        // broken - must resolve lookup/outbox context correctly under the new pool, and must no
-        // longer recognize the old one.
-        SpaceId? observedUnderNewPool = null;
-        _ = await _sut.ExecuteWithContextAsync(
-            CreateEvent(newPoolId),
-            ct =>
-            {
-                observedUnderNewPool = _spaceContext.GetSpaceId();
-                return Task.FromResult(HandleOutcomeResult.Success());
-            },
-            Ct);
-        observedUnderNewPool.ShouldBe(spaceId);
-
-        var actUnderOldPool = async () => await _sut.ExecuteWithContextAsync(
-            CreateEvent(oldPoolId),
-            ct => Task.FromResult(HandleOutcomeResult.Success()),
-            Ct);
-        await actUnderOldPool.ShouldThrowAsync<InvalidOperationException>();
-    }
+    // The "changing a space's PoolId" regression test that used to live here is no longer possible
+    // to construct: UpdateSpace has no PoolId property, so PoolId cannot be changed via
+    // SpaceRepository.UpdateAsync at all (see issue #4887's admin-API-interfaces spec alignment).
 
     [Fact]
     public async Task real_outbox_processor_resolves_the_correct_space_for_each_of_two_real_persisted_events_without_cross_event_leakage()
@@ -332,14 +260,14 @@ public sealed class SpaceAwareAmbientOutboxProcessingContextTests : IAsyncLifeti
         var spaceContext = provider.GetRequiredService<ISpaceContextAccessor>();
 
         var spaceAId = (await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Processor Integration Space A",
                 MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{Guid.NewGuid()}.example.com" }],
             },
             Ct)).Id!;
         var spaceBId = (await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Processor Integration Space B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{Guid.NewGuid()}.example.com" }],
@@ -427,7 +355,7 @@ public sealed class SpaceAwareAmbientOutboxProcessingContextTests : IAsyncLifeti
         var spaceContext = provider.GetRequiredService<ISpaceContextAccessor>();
 
         var spaceId = (await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Processor Integration Space To Delete",
                 MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{Guid.NewGuid()}.example.com" }],
@@ -476,7 +404,7 @@ public sealed class SpaceAwareAmbientOutboxProcessingContextTests : IAsyncLifeti
     {
         var poolId = Interlocked.Increment(ref _poolIdCounter);
         var createResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{Guid.NewGuid()}.example.com" }],

@@ -1,0 +1,46 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#retrieve-specific-groups",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Retrieve specific Groups",
+    "requestBlock": 24,
+    "responseBlock": 25,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta reads a group by id.",
+  "request": {
+    "method": "GET",
+    "path": "/scim/v2/Groups/3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group"
+      ],
+      "id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+      "displayName": "Engineering Pushed",
+      "members": [
+        {
+          "value": "5b2e9f47-1c83-4d6a-b0e7-94a1d8c3f6e2",
+          "display": "Member Zeta"
+        }
+      ],
+      "meta": {
+        "resourceType": "Group"
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+      "$.displayName": "Engineering Pushed",
+      "$.members[0].value": "5b2e9f47-1c83-4d6a-b0e7-94a1d8c3f6e2"
+    }
+  }
+}

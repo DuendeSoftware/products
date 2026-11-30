@@ -22,30 +22,35 @@ namespace UnitTests.Validation.Secrets;
 
 public class PrivateKeyJwtSecretValidation
 {
-    private readonly ISecretValidator _validator;
+    private readonly PrivateKeyJwtSecretValidator _validator;
     private readonly IClientStore _clients;
     private readonly IdentityServerOptions _options;
+    private readonly FakeTimeProvider _timeProvider;
+    private readonly DefaultReplayCache _replayCache;
     private readonly Ct _ct = TestContext.Current.CancellationToken;
 
     public PrivateKeyJwtSecretValidation()
     {
         _options = new IdentityServerOptions();
+        _timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        _replayCache = new DefaultReplayCache(new TestCache());
 
         _validator = new PrivateKeyJwtSecretValidator(
             new TestIssuerNameService("https://idsrv.com"),
-            new DefaultReplayCache(new TestCache()),
+            _replayCache,
             new MockServerUrls() { Origin = "https://idsrv.com" },
             _options,
+            _timeProvider,
             new LoggerFactory().CreateLogger<PrivateKeyJwtSecretValidator>());
 
         _clients = new InMemoryClientStore(ClientValidationTestClients.Get());
     }
 
-    private JwtSecurityToken CreateToken(string clientId, string aud = "https://idsrv.com/", DateTime? nowOverride = null, Typ typ = Typ.None) =>
-        CreateTokenHelper(clientId, new Claim(JwtClaimTypes.Audience, aud), nowOverride, typ);
+    private JwtSecurityToken CreateToken(string clientId, string aud = "https://idsrv.com/", DateTime? nowOverride = null, Typ typ = Typ.None, TimeSpan? lifetime = null) =>
+        CreateTokenHelper(clientId, new Claim(JwtClaimTypes.Audience, aud), nowOverride, typ, lifetime);
 
-    private JwtSecurityToken CreateToken(string clientId, string[] audiences, DateTime? nowOverride = null, Typ typ = Typ.None) =>
-        CreateTokenHelper(clientId, new Claim(JwtClaimTypes.Audience, JsonSerializer.Serialize(audiences), JsonClaimValueTypes.JsonArray), nowOverride, typ);
+    private JwtSecurityToken CreateToken(string clientId, string[] audiences, DateTime? nowOverride = null, Typ typ = Typ.None, TimeSpan? lifetime = null) =>
+        CreateTokenHelper(clientId, new Claim(JwtClaimTypes.Audience, JsonSerializer.Serialize(audiences), JsonClaimValueTypes.JsonArray), nowOverride, typ, lifetime);
 
     public enum Typ
     {
@@ -54,10 +59,11 @@ public class PrivateKeyJwtSecretValidation
         ClientAuthentication
     }
 
-    private JwtSecurityToken CreateTokenHelper(string clientId, Claim aud = null, DateTime? nowOverride = null, Typ jwtTyp = Typ.None)
+    private JwtSecurityToken CreateTokenHelper(string clientId, Claim aud = null, DateTime? nowOverride = null, Typ jwtTyp = Typ.None, TimeSpan? lifetime = null)
     {
         var certificate = TestCert.Load();
         var now = nowOverride ?? DateTime.UtcNow;
+        var tokenLifetime = lifetime ?? TimeSpan.FromMinutes(1);
         aud ??= new Claim("aud", "https://idsrv.com");
 
         var handler = new JwtSecurityTokenHandler();
@@ -73,7 +79,7 @@ public class PrivateKeyJwtSecretValidation
                 aud
             },
             notBefore: now,
-            expires: now.AddMinutes(1),
+            expires: now.Add(tokenLifetime),
             signingCredentials: new SigningCredentials(
                 new X509SecurityKey(certificate),
                 SecurityAlgorithms.RsaSha256
@@ -497,6 +503,222 @@ public class PrivateKeyJwtSecretValidation
         _options.SupportedClientAssertionSigningAlgorithms = ["Test"];
 
         var result = await _validator.ValidateAsync(client.ClientSecrets, secret, _ct);
+
+        result.Success.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Assertion_within_global_max_lifetime_is_accepted()
+    {
+        _options.MaxPrivateKeyJwtLifetime = 300;
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        var token = new JwtSecurityTokenHandler().WriteToken(CreateToken(clientId, lifetime: TimeSpan.FromMinutes(1)));
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = token,
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext { Client = client }, _ct);
+
+        result.Success.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Assertion_with_exp_beyond_global_max_lifetime_is_rejected()
+    {
+        _options.MaxPrivateKeyJwtLifetime = 60;
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        var token = new JwtSecurityTokenHandler().WriteToken(CreateToken(clientId, lifetime: TimeSpan.FromMinutes(10)));
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = token,
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext { Client = client }, _ct);
+
+        result.Success.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Assertion_with_long_exp_is_accepted_when_no_max_lifetime_is_set()
+    {
+        _options.MaxPrivateKeyJwtLifetime = null;
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        var token = new JwtSecurityTokenHandler().WriteToken(CreateToken(clientId, lifetime: TimeSpan.FromHours(1)));
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = token,
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext { Client = client }, _ct);
+
+        result.Success.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Client_max_lifetime_tighter_than_global_rejects_assertion()
+    {
+        _options.MaxPrivateKeyJwtLifetime = 3600;
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        client.MaxPrivateKeyJwtLifetime = 60;
+        var token = new JwtSecurityTokenHandler().WriteToken(CreateToken(clientId, lifetime: TimeSpan.FromMinutes(10)));
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = token,
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext { Client = client }, _ct);
+
+        result.Success.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Client_max_lifetime_looser_than_global_accepts_assertion()
+    {
+        _options.MaxPrivateKeyJwtLifetime = 60;
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        client.MaxPrivateKeyJwtLifetime = 3600;
+        var token = new JwtSecurityTokenHandler().WriteToken(CreateToken(clientId, lifetime: TimeSpan.FromMinutes(10)));
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = token,
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext { Client = client }, _ct);
+
+        result.Success.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Global_max_lifetime_applies_when_context_has_no_client()
+    {
+        _options.MaxPrivateKeyJwtLifetime = 60;
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        var token = new JwtSecurityTokenHandler().WriteToken(CreateToken(clientId, lifetime: TimeSpan.FromMinutes(10)));
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = token,
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext(), _ct);
+
+        result.Success.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Old_overload_applies_global_max_lifetime()
+    {
+        _options.MaxPrivateKeyJwtLifetime = 60;
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        var token = new JwtSecurityTokenHandler().WriteToken(CreateToken(clientId, lifetime: TimeSpan.FromMinutes(10)));
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = token,
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, _ct);
+
+        result.Success.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Rejected_assertion_does_not_add_jti_to_replay_cache()
+    {
+        _options.MaxPrivateKeyJwtLifetime = 60;
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        var token = CreateToken(clientId, lifetime: TimeSpan.FromMinutes(10));
+        var jti = token.Id;
+        var tokenString = new JwtSecurityTokenHandler().WriteToken(token);
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = tokenString,
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext { Client = client }, _ct);
+        result.Success.ShouldBeFalse();
+
+        (await _replayCache.ExistsAsync(nameof(PrivateKeyJwtSecretValidator), jti, _ct)).ShouldBeFalse();
+
+        _options.MaxPrivateKeyJwtLifetime = null;
+
+        result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext { Client = client }, _ct);
+        result.Success.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Assertion_with_exp_exactly_at_max_lifetime_is_accepted()
+    {
+        _options.MaxPrivateKeyJwtLifetime = 60;
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        var tokenNow = new DateTime(_timeProvider.GetUtcNow().UtcDateTime.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, DateTimeKind.Utc).AddSeconds(1);
+        _timeProvider.SetUtcNow(tokenNow);
+        var token = CreateToken(clientId, nowOverride: tokenNow, lifetime: TimeSpan.FromSeconds(60));
+        var exp = token.ValidTo;
+        _timeProvider.SetUtcNow(exp.AddSeconds(-60));
+
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = new JwtSecurityTokenHandler().WriteToken(token),
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext { Client = client }, _ct);
+
+        result.Success.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Assertion_beyond_max_lifetime_but_within_clock_skew_is_rejected()
+    {
+        _options.MaxPrivateKeyJwtLifetime = 60;
+        _options.JwtValidationClockSkew = TimeSpan.FromMinutes(5);
+
+        var clientId = "certificate_base64_valid";
+        var client = await _clients.FindEnabledClientByIdAsync(clientId, _ct);
+        var token = new JwtSecurityTokenHandler().WriteToken(CreateToken(clientId, lifetime: TimeSpan.FromSeconds(90)));
+        var secret = new ParsedSecret
+        {
+            Id = clientId,
+            Credential = token,
+            Type = IdentityServerConstants.ParsedSecretTypes.JwtBearer
+        };
+
+        var result = await _validator.ValidateAsync(client.ClientSecrets, secret, new SecretValidationContext { Client = client }, _ct);
 
         result.Success.ShouldBeFalse();
     }

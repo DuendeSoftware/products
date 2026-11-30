@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using Duende.IdentityServer.DataExtensions;
 using Duende.UserManagement.Internal.Services;
 using Duende.UserManagement.Profiles;
 using Duende.UserManagement.Scim.Internal.Endpoints.Users;
@@ -104,6 +105,8 @@ internal sealed class SchemasEndpoint
 
     private async Task<ScimSchemaDefinition> BuildUserSchemaAsync(string baseUrl, string metadataRoute, Ct ct)
     {
+        var schema = _profileAdmin is not null ? await _profileAdmin.GetSchemaAsync(ct) : null;
+
         // Fixed SCIM User attributes (RFC 7643 §4.1)
         var attributes = new Dictionary<string, ScimSchemaAttribute>(StringComparer.OrdinalIgnoreCase)
         {
@@ -118,6 +121,19 @@ internal sealed class SchemasEndpoint
                 Mutability = ScimConstants.MutabilityValues.ReadWrite,
                 Returned = ScimConstants.ReturnedValues.Default,
                 Uniqueness = ScimConstants.UniquenessValues.Server
+            },
+            ["active"] = new()
+            {
+                Name = "active",
+                Type = ScimConstants.DataTypes.Boolean,
+                MultiValued = false,
+                Description = "A Boolean value indicating the User's administrative status.",
+                Required = false,
+                // No caseExact/uniqueness: RFC 7643 §2.3.2 says a boolean has no case
+                // sensitivity or uniqueness, so these keys are omitted for this entry (see
+                // ScimSchemaAttribute.CaseExact/Uniqueness, which are nullable for this reason).
+                Mutability = ScimConstants.MutabilityValues.ReadWrite,
+                Returned = ScimConstants.ReturnedValues.Default
             }
         };
 
@@ -139,9 +155,8 @@ internal sealed class SchemasEndpoint
         }
 
         // Dynamic attributes from the user profile schema
-        if (_profileAdmin is not null)
+        if (schema is not null)
         {
-            var schema = await _profileAdmin.GetSchemaAsync(ct);
             foreach (var definition in schema.AttributeDefinitions.Values)
             {
                 if (definition.Code.Value.Equals(ScimConstants.Attributes.Password, StringComparison.OrdinalIgnoreCase)
@@ -150,15 +165,21 @@ internal sealed class SchemasEndpoint
                     continue;
                 }
 
-                var mapped = _schemaMapper.Map(definition);
-                if (mapped.Name.Equals(ScimConstants.Attributes.Password, StringComparison.OrdinalIgnoreCase)
-                    && !_capabilities.ChangePasswordSupported)
+                // externalId is an RFC 7643 §3.1 common attribute, so it is not listed, like id and meta.
+                if (definition.Code.Value.Equals(ScimConstants.ExternalIdAttributeName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
-                attributes[mapped.Name] = ApplyFixedAttributeRequirements(MapAttribute(mapped));
+                // active is a fixed attribute (added above); a host's custom schema defining it
+                // too must not produce a duplicate entry.
+                if (definition.Code.Value.Equals("active", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
 
+                var attribute = MapAttribute(_schemaMapper.Map(definition)) with { Name = definition.Code.Value };
+                attributes[definition.Code.Value] = ApplyFixedAttributeRequirements(definition, attribute);
             }
         }
 
@@ -191,15 +212,19 @@ internal sealed class SchemasEndpoint
             SubAttributes = mapped.SubAttributes?.Select(MapAttribute).ToArray()
         };
 
-    private static ScimSchemaAttribute ApplyFixedAttributeRequirements(ScimSchemaAttribute attribute) =>
-        attribute.Name.Equals(ScimConstants.Attributes.UserName, StringComparison.OrdinalIgnoreCase)
+    private static ScimSchemaAttribute ApplyFixedAttributeRequirements(AttributeDefinition definition, ScimSchemaAttribute attribute) =>
+        definition.Code.Value.Equals(ScimConstants.Attributes.UserName, StringComparison.OrdinalIgnoreCase)
             ? attribute with
             {
                 Name = ScimConstants.Attributes.UserName,
+                Type = ScimConstants.DataTypes.String,
+                MultiValued = false,
+                SubAttributes = null,
                 Required = true,
-                Uniqueness = ScimConstants.UniquenessValues.Server
+                Uniqueness = ScimConstants.UniquenessValues.Server,
+                Mutability = ScimConstants.MutabilityValues.ReadWrite
             }
-            : attribute.Name.Equals(ScimConstants.Attributes.Password, StringComparison.OrdinalIgnoreCase)
+            : definition.Code.Value.Equals(ScimConstants.Attributes.Password, StringComparison.OrdinalIgnoreCase)
                 ? attribute with
                 {
                     Name = ScimConstants.Attributes.Password,
@@ -230,6 +255,20 @@ internal sealed class SchemasEndpoint
                 },
                 new ScimSchemaAttribute
                 {
+                    // externalId is caseExact per RFC 7643 §3.1/§4.2; GroupRepository.SearchFieldDefinitions.ExternalId
+                    // stores and compares it case-sensitively to match.
+                    Name = ScimConstants.Attributes.ExternalId,
+                    Type = ScimConstants.DataTypes.String,
+                    MultiValued = false,
+                    Description = "A String that is an identifier for the resource as defined by the provisioning client.",
+                    Required = false,
+                    CaseExact = true,
+                    Mutability = ScimConstants.MutabilityValues.ReadWrite,
+                    Returned = ScimConstants.ReturnedValues.Default,
+                    Uniqueness = ScimConstants.UniquenessValues.None
+                },
+                new ScimSchemaAttribute
+                {
                     Name = "members",
                     Type = ScimConstants.DataTypes.Complex,
                     MultiValued = true,
@@ -245,24 +284,30 @@ internal sealed class SchemasEndpoint
                             Name = ScimConstants.Attributes.Value,
                             Type = ScimConstants.DataTypes.String,
                             Description = "Identifier of the member.",
+                            CaseExact = false,
                             Mutability = ScimConstants.MutabilityValues.Immutable,
-                            Returned = ScimConstants.ReturnedValues.Default
+                            Returned = ScimConstants.ReturnedValues.Default,
+                            Uniqueness = ScimConstants.UniquenessValues.None
                         },
                         new ScimSchemaAttribute
                         {
                             Name = "$ref",
                             Type = ScimConstants.DataTypes.Reference,
                             Description = "The URI of the SCIM resource.",
+                            CaseExact = false,
                             Mutability = ScimConstants.MutabilityValues.Immutable,
-                            Returned = ScimConstants.ReturnedValues.Default
+                            Returned = ScimConstants.ReturnedValues.Default,
+                            Uniqueness = ScimConstants.UniquenessValues.None
                         },
                         new ScimSchemaAttribute
                         {
                             Name = "display",
                             Type = ScimConstants.DataTypes.String,
                             Description = "A human-readable name for the member.",
+                            CaseExact = false,
                             Mutability = ScimConstants.MutabilityValues.ReadOnly,
-                            Returned = ScimConstants.ReturnedValues.Default
+                            Returned = ScimConstants.ReturnedValues.Default,
+                            Uniqueness = ScimConstants.UniquenessValues.None
                         }
                     ]
                 }

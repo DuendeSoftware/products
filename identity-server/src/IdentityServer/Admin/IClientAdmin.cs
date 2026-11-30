@@ -38,6 +38,15 @@ public interface IClientAdmin
     Task<GetResult<ClientConfiguration>> GetByClientIdAsync(string clientId, Ct ct);
 
     /// <summary>
+    /// Gets the client that holds <paramref name="value"/> for a unique extended attribute of the client schema.
+    /// </summary>
+    /// <param name="code">The code of an attribute the client schema marks unique.</param>
+    /// <param name="value">The attribute value, of the attribute's type.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The client, or not found when no client holds the value or the attribute isn't unique.</returns>
+    Task<GetResult<ClientConfiguration>> GetByAttributeAsync(DataExtensions.AttributeCode code, object value, Ct ct);
+
+    /// <summary>
     /// Updates an existing client. Secret metadata cannot be updated.
     /// To add or change secret values, use <see cref="CreateSecretAsync"/> and <see cref="DeleteSecretAsync"/>.
     /// </summary>
@@ -55,10 +64,15 @@ public interface IClientAdmin
     Task<SaveResult<ClientId>> DeleteAsync(ClientId id, Ct ct);
 
     /// <summary>
-    /// Queries clients with optional filtering, sorting, and pagination.
+    /// Queries clients with optional filtering, sorting, and pagination. The filter is either a
+    /// <see cref="ClientFilter"/> or a search expression over the fields in <see cref="ClientQueryFields"/> and
+    /// the queryable extended attributes of the client schema. The sort is one <see cref="ClientSortField"/>
+    /// (including <see cref="ClientSortField.Created"/>/<see cref="ClientSortField.LastUpdated"/>) or one
+    /// queryable, single-valued extended attribute.
     /// </summary>
     /// <param name="request">The query request with filter, sort, and pagination options.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="InvalidQueryException">The filter expression or sort can't be applied.</exception>
     Task<QueryResult<ClientListItem>> QueryAsync(QueryRequest<ClientFilter, ClientSortField> request, Ct ct);
 
     // === Secret Management ===

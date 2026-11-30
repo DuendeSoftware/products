@@ -126,7 +126,7 @@ internal sealed class ServerSideSessionStore(
             return new QueryResult<ServerSideSession>
             {
                 ResultsToken = null!,
-                HasPrevResults = false,
+                HasPreviousResults = false,
                 HasNextResults = false,
                 TotalCount = 0,
                 TotalPages = 0,
@@ -146,7 +146,7 @@ internal sealed class ServerSideSessionStore(
         return new QueryResult<ServerSideSession>
         {
             ResultsToken = resultsToken,
-            HasPrevResults = storageResult.HasPreviousData,
+            HasPreviousResults = storageResult.HasPreviousData,
             HasNextResults = storageResult.HasMoreData,
             TotalCount = storageResult.TotalCount,
             TotalPages = storageResult.TotalPages,

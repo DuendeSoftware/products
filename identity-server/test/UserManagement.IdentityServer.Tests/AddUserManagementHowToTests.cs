@@ -85,10 +85,10 @@ public sealed class AddUserManagementHowToTests
 
         var attributes = new AttributeValueCollection(await profileAdmin.GetSchemaAsync(Ct));
         attributes.Set(AttributeCode.Create("email"), "frank@example.com");
-        _ = (await profileAdmin.TryAddAsync(subjectId, attributes.Validate(), Ct)).ShouldNotBeNull();
+        (await profileAdmin.CreateAsync(subjectId, attributes, Ct)).IsSuccess.ShouldBeTrue();
 
-        var found = await profileAdmin.TryGetAsync(subjectId, Ct);
-        _ = found.ShouldNotBeNull();
+        var found = await profileAdmin.GetAsync(subjectId, Ct);
+        found.Found.ShouldBeTrue();
     }
 
 #pragma warning disable IDE0022 // Use expression body for method: a block body is required so a begin-snippet/end-snippet pair can wrap only the statements, not the signature.

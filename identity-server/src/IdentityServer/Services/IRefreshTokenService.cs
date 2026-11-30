@@ -15,7 +15,18 @@ namespace Duende.IdentityServer.Services;
 /// this interface from scratch, it is recommended to derive from the default implementation
 /// and override its virtual methods — in particular <c>AcceptConsumedTokenAsync</c> — to
 /// customize how consumed one-time-use tokens are handled (e.g. to add a grace period for
-/// network failures or to treat replay as an attack and revoke access).
+/// network failures).
+/// <para>
+/// <c>ValidateRefreshTokenAsync</c> runs before the token request validator checks the
+/// proof-of-possession binding (DPoP or mTLS) of the refresh token. Do not revoke tokens or
+/// perform other side effects from <c>AcceptConsumedTokenAsync</c>: the request may not come
+/// from the holder of the bound key. To revoke access when a consumed refresh token is
+/// replayed, do so after the binding has been validated, for example in an
+/// <see cref="ICustomTokenRequestValidator"/>. This validator runs only if
+/// <c>AcceptConsumedTokenAsync</c> returns <c>true</c> and built-in validation succeeds.
+/// When deferring replay handling to the custom validator, it must detect the consumed
+/// token, revoke access, and reject the replay to prevent further token issuance.
+/// </para>
 /// </summary>
 public interface IRefreshTokenService
 {

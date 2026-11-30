@@ -110,7 +110,7 @@ public sealed class SpacesCachingClientStoreTests(WebServerFixture webServerFixt
 
         var spaceAdmin = server.GetRequiredService<ISpaceAdmin>();
         var createSpaceResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             _ct);
         createSpaceResult.IsSuccess.ShouldBeTrue($"Create space failed: {createSpaceResult}");
         var spaceAId = createSpaceResult.Id!;

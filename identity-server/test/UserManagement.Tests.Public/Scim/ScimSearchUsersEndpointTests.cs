@@ -115,6 +115,110 @@ public sealed class ScimSearchUsersEndpointTests(ITestOutputHelper output, WebSe
     }
 
     [Fact]
+    public async Task Search_sorted_by_non_queryable_attribute_returns_400_invalidValue()
+    {
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterScimUserSchemaAsync();
+
+        var payload = new { schemas = new[] { ScimHttpClient.SearchRequestSchemaUrn }, sortBy = "nickName" };
+        var response = await Fixture.Client.PostAsync(SearchRoute, ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+    }
+
+    [Theory]
+    [InlineData("desc")]
+    [InlineData("asc")]
+    [InlineData("foo")]
+    [InlineData("descendingg")]
+    [InlineData("")]
+    public async Task Search_with_unsupported_sort_order_returns_400_invalid_value(string sortOrder)
+    {
+        await Fixture.InitializeAsync();
+
+        var payload = new { schemas = new[] { ScimHttpClient.SearchRequestSchemaUrn }, sortOrder };
+        var response = await Fixture.Client.PostAsync(SearchRoute, ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+    }
+
+    [Theory]
+    [InlineData("ASCENDING", new[] { "alpha", "zebra" })]
+    [InlineData("Descending", new[] { "zebra", "alpha" })]
+    public async Task Search_with_sort_order_in_any_letter_case(string sortOrder, string[] expected)
+    {
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterAttributeDefinitionAsync("department", ScalarDataType.String, "Department");
+
+        var (r1, _) = await Fixture.Client.CreateUserAsync("charlie", new Dictionary<string, object> { ["department"] = "zebra" });
+        var (r2, _) = await Fixture.Client.CreateUserAsync("alice", new Dictionary<string, object> { ["department"] = "alpha" });
+        r1.StatusCode.ShouldBe(HttpStatusCode.Created);
+        r2.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        var payload = new { schemas = new[] { ScimHttpClient.SearchRequestSchemaUrn }, sortBy = "department", sortOrder };
+        var response = await Fixture.Client.PostAsync(SearchRoute, ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("Resources").EnumerateArray()
+            .Select(r => r.GetProperty("department").GetString())
+            .ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task Search_filter_by_externalId_with_mixed_case_backing_definition_returns_match()
+    {
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterAttributeDefinitionAsync("ExternalId", ScalarDataType.String, "SCIM externalId");
+
+        var (r1, _) = await Fixture.Client.CreateUserAsync("alice", "ext-a");
+        var (r2, _) = await Fixture.Client.CreateUserAsync("bob", "ext-b");
+        r1.StatusCode.ShouldBe(HttpStatusCode.Created);
+        r2.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        var payload = new { schemas = new[] { ScimHttpClient.SearchRequestSchemaUrn }, filter = "externalId eq \"ext-a\"" };
+        var response = await Fixture.Client.PostAsync(SearchRoute, ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("totalResults").GetInt32().ShouldBe(1);
+        var resources = body.RootElement.GetProperty("Resources").EnumerateArray().ToList();
+        resources[0].GetProperty("externalId").GetString().ShouldBe("ext-a");
+    }
+
+    [Theory]
+    [InlineData("userName")]
+    [InlineData(ScimHttpClient.UserSchemaUrn + ":userName")]
+    public async Task Search_filtered_and_sorted_by_userName_returns_matching_users_in_order(string attribute)
+    {
+        await Fixture.InitializeAsync();
+        foreach (var userName in new[] { "alice", "bob", "anna" })
+        {
+            var (created, _) = await Fixture.Client.CreateUserAsync(userName);
+            created.StatusCode.ShouldBe(HttpStatusCode.Created);
+        }
+
+        var payload = new
+        {
+            schemas = new[] { ScimHttpClient.SearchRequestSchemaUrn },
+            filter = $"{attribute} sw \"a\"",
+            sortBy = attribute,
+            sortOrder = "descending"
+        };
+        var response = await Fixture.Client.PostAsync(SearchRoute, ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("Resources").EnumerateArray()
+            .Select(r => r.GetProperty("userName").GetString())
+            .ShouldBe(["anna", "alice"]);
+    }
+
+    [Fact]
     public async Task Search_with_attributes_projection()
     {
         await Fixture.InitializeAsync();
@@ -156,6 +260,49 @@ public sealed class ScimSearchUsersEndpointTests(ITestOutputHelper output, WebSe
         var bobResource = resources.FirstOrDefault(res => res.GetProperty("id").GetString() == createdId);
         bobResource.ValueKind.ShouldNotBe(JsonValueKind.Undefined);
         bobResource.TryGetProperty("externalId", out _).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("attributes", true)]
+    [InlineData("excludedAttributes", false)]
+    public async Task Search_projection_accepts_names_with_the_user_schema_urn(string parameter, bool userNameReturned)
+    {
+        await Fixture.InitializeAsync();
+        var (created, _) = await Fixture.Client.CreateUserAsync("urn-projection");
+        created.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        var payload = new Dictionary<string, object>
+        {
+            ["schemas"] = new[] { ScimHttpClient.SearchRequestSchemaUrn },
+            [parameter] = new[] { $"{ScimHttpClient.UserSchemaUrn}:userName" }
+        };
+        var response = await Fixture.Client.PostAsync(SearchRoute, ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        var resource = body.RootElement.GetProperty("Resources").EnumerateArray().Single();
+        resource.TryGetProperty("userName", out _).ShouldBe(userNameReturned);
+    }
+
+    [Theory]
+    [InlineData("attributes", false)]
+    [InlineData("attributes", true)]
+    [InlineData("excludedAttributes", false)]
+    [InlineData("excludedAttributes", true)]
+    public async Task Search_projection_with_a_null_entry_returns_400_invalid_value(string parameter, bool withAttributeName)
+    {
+        await Fixture.InitializeAsync();
+
+        var payload = new Dictionary<string, object>
+        {
+            ["schemas"] = new[] { ScimHttpClient.SearchRequestSchemaUrn },
+            [parameter] = withAttributeName ? new[] { null, "userName" } : new string?[] { null }
+        };
+        var response = await Fixture.Client.PostAsync(SearchRoute, ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
     }
 
     [Fact]

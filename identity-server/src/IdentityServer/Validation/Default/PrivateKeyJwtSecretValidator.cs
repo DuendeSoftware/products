@@ -23,6 +23,7 @@ public class PrivateKeyJwtSecretValidator : ISecretValidator
     private readonly IReplayCache _replayCache;
     private readonly IServerUrls _urls;
     private readonly IdentityServerOptions _options;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
 
     private const string Purpose = nameof(PrivateKeyJwtSecretValidator);
@@ -36,26 +37,45 @@ public class PrivateKeyJwtSecretValidator : ISecretValidator
         IServerUrls urls,
         IdentityServerOptions options,
         ILogger<PrivateKeyJwtSecretValidator> logger)
+        : this(issuerNameService, replayCache, urls, options, TimeProvider.System, logger)
+    {
+    }
+
+    /// <summary>
+    /// Instantiates an instance of private_key_jwt secret validator
+    /// </summary>
+    public PrivateKeyJwtSecretValidator(
+        IIssuerNameService issuerNameService,
+        IReplayCache replayCache,
+        IServerUrls urls,
+        IdentityServerOptions options,
+        TimeProvider timeProvider,
+        ILogger<PrivateKeyJwtSecretValidator> logger)
     {
         _issuerNameService = issuerNameService;
         _replayCache = replayCache;
         _urls = urls;
         _options = options;
+        _timeProvider = timeProvider;
         _logger = logger;
     }
+
+    /// <inheritdoc/>
+    public Task<SecretValidationResult> ValidateAsync(IEnumerable<Secret> secrets, ParsedSecret parsedSecret, Ct ct) =>
+        ValidateAsync(secrets, parsedSecret, new SecretValidationContext(), ct);
 
     /// <summary>
     /// Validates a secret
     /// </summary>
     /// <param name="secrets">The stored secrets.</param>
     /// <param name="parsedSecret">The received secret.</param>
+    /// <param name="context">Additional context about the secret being validated.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>
     /// A validation result
     /// </returns>
     /// <exception cref="System.ArgumentException">ParsedSecret.Credential is not a JWT token</exception>
-    /// <inheritdoc/>
-    public async Task<SecretValidationResult> ValidateAsync(IEnumerable<Secret> secrets, ParsedSecret parsedSecret, Ct ct)
+    public async Task<SecretValidationResult> ValidateAsync(IEnumerable<Secret> secrets, ParsedSecret parsedSecret, SecretValidationContext context, Ct ct)
     {
         var fail = new SecretValidationResult { Success = false };
         var success = new SecretValidationResult { Success = true };
@@ -197,6 +217,13 @@ public class PrivateKeyJwtSecretValidator : ISecretValidator
         if (jti.IsMissing())
         {
             _logger.JtiIsMissing();
+            return fail;
+        }
+
+        var limit = context.Client?.MaxPrivateKeyJwtLifetime ?? _options.MaxPrivateKeyJwtLifetime;
+        if (limit is { } seconds && exp - _timeProvider.GetUtcNow().UtcDateTime > TimeSpan.FromSeconds(seconds))
+        {
+            _logger.ClientAssertionExpExceedsMaxLifetime(parsedSecret.Id, exp, seconds);
             return fail;
         }
 

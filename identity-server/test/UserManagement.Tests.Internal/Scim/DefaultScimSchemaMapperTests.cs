@@ -35,6 +35,86 @@ public sealed class DefaultScimSchemaMapperTests
     }
 
     [Fact]
+    public void Map_case_exact_string_attribute_reports_case_exact_true()
+    {
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("externalRef"),
+            AttributeType = new ScalarAttributeType(ScalarDataType.String, Casing: AttributeCasing.Sensitive),
+            Description = AttributeDescription.Create("External reference")
+        };
+
+        var result = _mapper.Map(definition);
+
+        result.CaseExact.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Map_list_of_case_exact_string_attribute_reports_case_exact_true()
+    {
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("externalRefs"),
+            AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String, Casing: AttributeCasing.Sensitive)),
+            Description = AttributeDescription.Create("External references")
+        };
+
+        var result = _mapper.Map(definition);
+
+        result.MultiValued.ShouldBeTrue();
+        result.CaseExact.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Map_list_of_non_case_exact_string_attribute_reports_case_exact_false()
+    {
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("tags"),
+            AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String)),
+            Description = AttributeDescription.Create("Tags")
+        };
+
+        var result = _mapper.Map(definition);
+
+        result.MultiValued.ShouldBeTrue();
+        result.CaseExact.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Map_case_exact_sub_attribute_of_list_of_complex_type_reports_case_exact_true()
+    {
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("entries"),
+            AttributeType = new ListAttributeType(new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+            {
+                [AttributeCode.Create("code")] = ComplexAttributeProperty.Of(new ScalarAttributeType(ScalarDataType.String, Casing: AttributeCasing.Sensitive))
+            }))
+        };
+
+        var result = _mapper.Map(definition);
+
+        result.SubAttributes.ShouldNotBeNull().Single(a => a.Name == "code").CaseExact.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Map_case_exact_sub_attribute_on_complex_type_reports_case_exact_true()
+    {
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("entry"),
+            AttributeType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+            {
+                [AttributeCode.Create("code")] = ComplexAttributeProperty.Of(new ScalarAttributeType(ScalarDataType.String, Casing: AttributeCasing.Sensitive))
+            })
+        };
+
+        var result = _mapper.Map(definition);
+        result.SubAttributes.ShouldNotBeNull().Single(a => a.Name == "code").CaseExact.ShouldBeTrue();
+    }
+
+    [Fact]
     public void MapBooleanAttributeReturnsBooleanType()
     {
         var definition = new AttributeDefinition

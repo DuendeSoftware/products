@@ -1,0 +1,66 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#update-specific-group-membership",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Update specific Group membership",
+    "requestBlock": 28,
+    "responseBlock": 30,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta removes one member by filter path and adds another in a single PATCH.",
+  "request": {
+    "method": "PATCH",
+    "path": "/scim/v2/Groups/3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    },
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+      ],
+      "Operations": [
+        {
+          "op": "remove",
+          "path": "members[value eq \"c4a7e019-83bd-4f52-9a16-2e5d0b7f8c93\"]"
+        },
+        {
+          "op": "add",
+          "path": "members",
+          "value": [
+            {
+              "value": "5b2e9f47-1c83-4d6a-b0e7-94a1d8c3f6e2",
+              "display": "Member Zeta"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group"
+      ],
+      "id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+      "displayName": "Engineering Renamed",
+      "members": [
+        {
+          "value": "5b2e9f47-1c83-4d6a-b0e7-94a1d8c3f6e2",
+          "display": "Member Zeta"
+        }
+      ],
+      "meta": {
+        "resourceType": "Group"
+      }
+    }
+  },
+  "expect": {
+    "status": [200, 204],
+    "fields": {
+      "$.id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350"
+    },
+    "notes": "Two operations in one request; they must apply in order. The source also accepts 204 with no body. members is not checked in the response: Okta says it does not require the list of users to be returned; the test checks the stored membership."
+  }
+}

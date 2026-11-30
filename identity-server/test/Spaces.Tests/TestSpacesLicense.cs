@@ -222,7 +222,7 @@ public sealed class EntitledLicenseTests : IAsyncLifetime
     public async Task create_space_succeeds_when_entitled()
     {
         var act = async () => await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Entitled Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://entitled.example.com" }]

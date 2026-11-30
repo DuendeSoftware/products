@@ -92,8 +92,14 @@ public static class UserManagementBuilderExtensions
         // empty configure delegate for the scheme.
         services.RegisterModule<ScimModule>();
 
-        services.TryAddSingleton<IValidateOptions<ScimOAuthOptions>, ScimOAuthOptionsValidator>();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IValidateOptions<ScimOAuthOptions>, ScimOAuthOptionsValidator>());
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IValidateOptions<ScimOAuthOptions>, ScimPolicyWarningValidator>());
         _ = services.AddOptions<ScimOAuthOptions>().ValidateOnStart();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IValidateOptions<ScimOptions>, ScimOptionsValidator>());
+        _ = services.AddOptions<ScimOptions>().ValidateOnStart();
 
         // In-process SCIM token validation: when ScimOAuthOptions.Authority is unset, bind the
         // DuendeScimBearer scheme to the current request's issuer and signing keys, replacing

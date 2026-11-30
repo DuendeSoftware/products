@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using Duende.UserManagement.Authentication.Internal;
 using Duende.UserManagement.Internal.Licensing;
 using Duende.UserManagement.Internal.Modules;
 using Duende.UserManagement.Internal.Storage;
@@ -19,8 +20,10 @@ internal sealed class UserCoreModule : IDuendeModule
 
         // 1. Register DSO types
         services.RegisterDsoType<UserDso.V1>();
+        services.RegisterDsoType<UserDso.V2>();
 
         // 2. Register repositories
         _ = services.AddScoped<UserRepository>();
+        _ = services.AddScoped<ActiveUserGuard>();
     }
 }

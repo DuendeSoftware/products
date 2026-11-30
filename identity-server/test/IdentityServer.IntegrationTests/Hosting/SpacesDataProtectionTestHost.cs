@@ -338,7 +338,7 @@ internal sealed class SpacesDataProtectionTestHost : IAsyncDisposable
     private static async Task<SpaceId> CreateSpaceAsync(ISpaceAdmin spaceAdmin, string name, string path, Ct ct)
     {
         var result = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = name, MatchPatterns = [new SpaceMatchPattern { Path = path }] },
+            new CreateSpace { Name = name, MatchPatterns = [new SpaceMatchPattern { Path = path }] },
             ct);
         result.IsSuccess.ShouldBeTrue($"Create {name} failed: {result}");
         return result.Id!.Value;

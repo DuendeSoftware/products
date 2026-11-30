@@ -542,12 +542,12 @@ public sealed class UserProfileReaderIntegrationTests : IAsyncLifetime
         attributes.Set(secretAttr, "topsecret");
         _ = (await _selfService.TryCreateAsync(UserSubjectId.New(), attributes.Validate(), _ct)).ShouldNotBeNull();
 
-        // Act - filtering on the non-indexed attribute should throw NotSupportedException
+        // Act - filtering on the non-indexed attribute should throw InvalidQueryException
         var ex = await Record.ExceptionAsync(() => Query("secret_note eq \"topsecret\""));
 
         // Assert
         _ = ex.ShouldNotBeNull();
-        _ = ex.ShouldBeOfType<NotSupportedException>();
+        _ = ex.ShouldBeOfType<Duende.IdentityServer.Models.InvalidQueryException>();
         ex.Message.ShouldContain("secret_note");
     }
     [Fact]

@@ -141,17 +141,17 @@ internal sealed class PersistedGrantRepository(IPartitionedStorageFactory partit
     private static SearchFieldCollection BuildSearchFields(PersistedGrantDso.V1 dso)
     {
         var builder = new SearchFieldsBuilder()
-            .Add(Fields.ClientId.Path, dso.ClientId)
-            .Add(Fields.Type.Path, dso.Type);
+            .Add(Fields.ClientId, dso.ClientId)
+            .Add(Fields.Type, dso.Type);
 
         if (dso.SubjectId is not null)
         {
-            _ = builder.Add(Fields.SubjectId.Path, dso.SubjectId);
+            _ = builder.Add(Fields.SubjectId, dso.SubjectId);
         }
 
         if (dso.SessionId is not null)
         {
-            _ = builder.Add(Fields.SessionId.Path, dso.SessionId);
+            _ = builder.Add(Fields.SessionId, dso.SessionId);
         }
 
         return builder.Build();

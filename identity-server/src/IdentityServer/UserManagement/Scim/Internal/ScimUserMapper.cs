@@ -22,10 +22,12 @@ internal static class ScimUserMapper
         UserProfile profile,
         int version,
         string baseUrl,
-        string routePrefix)
+        string routePrefix,
+        bool? isActiveOverride = null)
     {
         var id = profile.SubjectId.Value;
         var (externalId, userName, additionalAttributes) = ExtractProfileAttributes(profile);
+        additionalAttributes[ScimConstants.ActiveAttributeName] = isActiveOverride ?? profile.IsActive;
 
         return new ScimUserResource
         {
@@ -51,7 +53,10 @@ internal static class ScimUserMapper
         var id = item.SubjectId.Value;
         string? externalId = null;
         string? userName = null;
-        var additionalAttributes = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var additionalAttributes = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            [ScimConstants.ActiveAttributeName] = item.IsActive
+        };
 
         foreach (var (name, value) in item.Attributes)
         {
@@ -62,6 +67,11 @@ internal static class ScimUserMapper
             else if (name.Equals(ScimConstants.UserNameAttributeName, StringComparison.OrdinalIgnoreCase))
             {
                 userName = value.ToString();
+            }
+            else if (name.Equals(ScimConstants.ActiveAttributeName, StringComparison.OrdinalIgnoreCase))
+            {
+                // A stored profile attribute named "active" (e.g. a host's custom schema) must
+                // never override the native active state set above.
             }
             else
             {

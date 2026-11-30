@@ -127,6 +127,7 @@ public class StorageClientStoreContractTests : ClientStoreContractTests
         RequireDPoP = client.RequireDPoP,
         DPoPValidationMode = (int)client.DPoPValidationMode,
         DPoPClockSkewTicks = client.DPoPClockSkew.Ticks,
+        MaxPrivateKeyJwtLifetime = client.MaxPrivateKeyJwtLifetime,
         RequireConsent = client.RequireConsent,
         AllowRememberConsent = client.AllowRememberConsent,
         ConsentLifetime = client.ConsentLifetime,

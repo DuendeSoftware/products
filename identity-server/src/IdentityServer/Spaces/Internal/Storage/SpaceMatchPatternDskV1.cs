@@ -18,11 +18,11 @@ internal sealed record SpaceMatchPatternDskV1 : IDataStorageKey
     public static DataStorageKeyVersion DskVersion { get; } =
         new(new DataStorageKeyType(200_001u, "SpaceMatchPattern"), 1);
 
+    [CaseInsensitive]
     public string? Origin { get; }
+    [CaseInsensitive]
     public string? Path { get; }
 
-#pragma warning disable CA1308 // Normalize strings to uppercase — lowercase is appropriate for case-insensitive URL matching
     public static SpaceMatchPatternDskV1 Create(string? origin, string? path) =>
-        new(origin?.ToLowerInvariant(), path?.ToLowerInvariant());
-#pragma warning restore CA1308
+        new(origin, path);
 }

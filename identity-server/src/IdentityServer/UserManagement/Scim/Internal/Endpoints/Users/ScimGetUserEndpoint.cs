@@ -44,7 +44,7 @@ internal sealed class ScimGetUserEndpoint(
             return ScimResults.Error(404, detail: "User not found.");
         }
 
-        var (profile, _) = profileResult.Value;
+        var (profile, _, _) = profileResult.Value;
 
         // Use UserDso version for ETag — UserDso always exists for every user
         var userDsoResult = await userRepository.TryReadAsync(subjectId, ct);
@@ -59,11 +59,15 @@ internal sealed class ScimGetUserEndpoint(
         }
 
         var baseUrl = serverUrls.BaseUrl;
-        var resource = ScimUserMapper.MapToResource(profile, etagVersion, baseUrl, scimOptions.Value.Route);
+        // "active" must reflect the user record (UserDso), not the profile's copy of it: the
+        // profile copy can lag behind a concurrent active-state change. No user record is an
+        // inactive state, consistent with "no user record = inactive" elsewhere.
+        var isActive = userDsoResult?.User.IsActive ?? false;
+        var resource = ScimUserMapper.MapToResource(profile, etagVersion, baseUrl, scimOptions.Value.Route, isActive);
 
         // Apply attribute projection
-        var attributeSet = ScimEndpointHelpers.ParseAttributeSet(attributes);
-        var excludedAttributeSet = ScimEndpointHelpers.ParseAttributeSet(excludedAttributes);
+        var attributeSet = ScimEndpointHelpers.ParseAttributeSet(attributes, ScimConstants.UserSchemaUrn);
+        var excludedAttributeSet = ScimEndpointHelpers.ParseAttributeSet(excludedAttributes, ScimConstants.UserSchemaUrn);
         resource = ScimAttributeProjection.Apply(resource, attributeSet, excludedAttributeSet);
 
         // Set ETag header

@@ -1,0 +1,77 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#create-user",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Create User",
+    "licence": "MIT"
+  },
+  "scenario": "Entra creates a user that has a work email and an enterprise-user schema extension.",
+  "request": {
+    "method": "POST",
+    "path": "/Users",
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User",
+        "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+      ],
+      "externalId": "0a21f0f2-8d2a-4f8e-bf98-7363c4aed4ef",
+      "userName": "Test_User_00aa00aa-bb11-cc22-dd33-44ee44ee44ee",
+      "active": true,
+      "emails": [
+        {
+          "primary": true,
+          "type": "work",
+          "value": "Test_User_11bb11bb-cc22-dd33-ee44-55ff55ff55ff@testuser.com"
+        }
+      ],
+      "meta": {
+        "resourceType": "User"
+      },
+      "name": {
+        "formatted": "givenName familyName",
+        "familyName": "familyName",
+        "givenName": "givenName"
+      },
+      "roles": []
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "id": "48af03ac28ad4fb88478",
+      "externalId": "0a21f0f2-8d2a-4f8e-bf98-7363c4aed4ef",
+      "meta": {
+        "resourceType": "User",
+        "created": "2018-03-27T19:59:26.000Z",
+        "lastModified": "2018-03-27T19:59:26.000Z"
+      },
+      "userName": "Test_User_00aa00aa-bb11-cc22-dd33-44ee44ee44ee",
+      "name": {
+        "formatted": "givenName familyName",
+        "familyName": "familyName",
+        "givenName": "givenName"
+      },
+      "active": true,
+      "emails": [
+        {
+          "value": "Test_User_11bb11bb-cc22-dd33-ee44-55ff55ff55ff@testuser.com",
+          "type": "work",
+          "primary": true
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 201,
+    "fields": {
+      "$.id": "<present>",
+      "$.externalId": "<present>",
+      "$.userName": "Test_User_00aa00aa-bb11-cc22-dd33-44ee44ee44ee",
+      "$.active": true
+    },
+    "notes": "Entra relies on the 201 and the id in the response; a second create with the same userName must return 409 (source, SCIM Validator list)."
+  }
+}

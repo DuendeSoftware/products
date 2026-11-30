@@ -34,4 +34,14 @@ public sealed record IdentityProviderListItem
     /// The protocol type (e.g. <c>"oidc"</c>).
     /// </summary>
     public required string Type { get; init; }
+
+    /// <summary>
+    /// When the provider was first saved.
+    /// </summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>
+    /// The time of the last successful save of the provider, whether or not any value changed.
+    /// </summary>
+    public required DateTimeOffset LastUpdated { get; init; }
 }

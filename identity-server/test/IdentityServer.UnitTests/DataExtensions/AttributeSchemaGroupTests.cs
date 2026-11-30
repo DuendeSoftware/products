@@ -165,6 +165,33 @@ public sealed class AttributeSchemaGroupTests
     }
 
     [Fact]
+    public void remove_group_preserves_sensitive_casing_on_ungrouped_attribute()
+    {
+        var schema = AttributeSchema.Load([], []);
+        var groupCode = AttributeGroupCode.Create("personal_info");
+        var group = new AttributeGroup(groupCode, null, null, 0);
+        _ = schema.AddGroup(group);
+
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("username"),
+            AttributeType = new ScalarAttributeType(ScalarDataType.String, AttributeCasing.Sensitive),
+            Description = Desc,
+            IsUnique = false,
+            GroupCode = groupCode,
+            Order = 0
+        };
+        _ = schema.AddAttributeDefinition(definition);
+
+        schema.RemoveGroup(groupCode).ShouldBeTrue();
+
+        var updated = schema.AttributeDefinitions[definition];
+        updated.GroupCode.ShouldBeNull();
+        var scalar = updated.AttributeType.ShouldBeOfType<ScalarAttributeType>();
+        scalar.Casing.ShouldBe(AttributeCasing.Sensitive);
+    }
+
+    [Fact]
     public void group_dso_round_trip_preserves_display_name_and_description()
     {
         var schema = AttributeSchema.Load([], []);

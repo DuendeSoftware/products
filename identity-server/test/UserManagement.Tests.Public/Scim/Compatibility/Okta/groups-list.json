@@ -1,0 +1,31 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#retrieve-groups",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Retrieve Groups",
+    "requestBlock": 20,
+    "responseBlock": null,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta imports groups page by page with startIndex and count.",
+  "request": {
+    "method": "GET",
+    "path": "/scim/v2/Groups?startIndex=1&count=100",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    }
+  },
+  "response": null,
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.schemas[0]": "urn:ietf:params:scim:api:messages:2.0:ListResponse",
+      "$.totalResults": "<integer>",
+      "$.startIndex": "<integer>",
+      "$.itemsPerPage": "<integer>",
+      "$.Resources": "<array>"
+    },
+    "notes": "The source gives no response body, only that it is a list of groups."
+  }
+}

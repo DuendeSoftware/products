@@ -1,9 +1,10 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.Models;
 using Duende.Spaces.Internal;
 using Duende.Spaces.Internal.Storage;
-using Duende.IdentityServer.DataExtensions;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.Sorting;
@@ -11,8 +12,6 @@ using Duende.Storage.Schema;
 using Duende.Storage.Sqlite;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
-
-using Duende.IdentityServer.Models;
 using PoolId = Duende.Storage.PoolId;
 
 namespace Duende.Spaces;
@@ -71,9 +70,12 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         IsQueryable = false
     };
 
-    private static readonly AttributeDefinition CreatedAtDef = new()
+    // Not named "created_at": every AdminQueryModel without a custom builtInResolver (including spaces')
+    // reserves that name for the system CreatedAt field, so a schema can't define it as an ordinary
+    // attribute (see ReservedBuiltInFieldNames).
+    private static readonly AttributeDefinition EnrolledAtDef = new()
     {
-        Code = AttributeCode.Create("created_at"),
+        Code = AttributeCode.Create("enrolled_at"),
         AttributeType = new ScalarAttributeType(ScalarDataType.DateTime),
         IsUnique = false,
         IsQueryable = false
@@ -95,12 +97,62 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         IsQueryable = true
     };
 
+    private static readonly AttributeCode TagsCode = AttributeCode.Create("tags");
+
+    private static readonly AttributeDefinition TagsDef = new()
+    {
+        Code = TagsCode,
+        AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String)),
+        IsUnique = false,
+        IsQueryable = true
+    };
+
+    private static readonly AttributeCode AddressCode = AttributeCode.Create("address");
+    private static readonly AttributeCode AddressCityCode = AttributeCode.Create("city");
+    private static readonly AttributeCode AddressZipCode = AttributeCode.Create("zip");
+
+    private static readonly ComplexAttributeType AddressSchema = new(new Dictionary<AttributeCode, ComplexAttributeProperty>
+    {
+        [AddressCityCode] = ComplexAttributeProperty.Of(ScalarDataType.String),
+        [AddressZipCode] = ComplexAttributeProperty.Of(ScalarDataType.String),
+    });
+
+    private static readonly AttributeDefinition AddressDef = new()
+    {
+        Code = AddressCode,
+        AttributeType = AddressSchema,
+        IsUnique = false,
+        IsQueryable = true
+    };
+
+    private static readonly AttributeCode ContactsCode = AttributeCode.Create("contacts");
+    private static readonly AttributeCode ContactTypeCode = AttributeCode.Create("type");
+    private static readonly AttributeCode ContactValueCode = AttributeCode.Create("value");
+
+    private static readonly ComplexAttributeType ContactSchema = new(new Dictionary<AttributeCode, ComplexAttributeProperty>
+    {
+        [ContactTypeCode] = ComplexAttributeProperty.Of(ScalarDataType.String),
+        [ContactValueCode] = ComplexAttributeProperty.Of(ScalarDataType.String),
+    });
+
+    private static readonly AttributeDefinition ContactsDef = new()
+    {
+        Code = ContactsCode,
+        AttributeType = new ListAttributeType(ContactSchema),
+        IsUnique = false,
+        IsQueryable = true
+    };
+
     private static readonly SchemaConfiguration SpaceSchema = new()
     {
         SchemaId = SchemaId.Space,
         DisplayName = "Space",
         Description = "Extended attributes for spaces.",
-        AttributeDefinitions = [CompanyIdDef, ThemeDef, PriorityDef, ActiveDef, RateDef, StartDateDef, CreatedAtDef, SecondaryIdDef, TertiaryIdDef]
+        AttributeDefinitions =
+        [
+            CompanyIdDef, ThemeDef, PriorityDef, ActiveDef, RateDef, StartDateDef, EnrolledAtDef, SecondaryIdDef, TertiaryIdDef,
+            TagsDef, AddressDef, ContactsDef
+        ]
     };
 
     public async ValueTask InitializeAsync()
@@ -125,7 +177,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task can_create_space()
     {
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Test Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://example.com" }]
@@ -146,7 +198,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task can_get_space_by_id()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space A",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://space-a.example.com" }]
@@ -157,7 +209,6 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         retrieved.Found.ShouldBeTrue();
         retrieved.Item.ShouldNotBeNull();
-        retrieved.Item.Id.ShouldBe(created.Id!.Value);
         retrieved.Item.Name.ShouldBe("Space A");
     }
 
@@ -165,7 +216,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task can_query_all_spaces()
     {
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space 1",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://space1.example.com" }]
@@ -173,7 +224,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             _ct);
 
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space 2",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://space2.example.com" }]
@@ -195,7 +246,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         for (var i = 1; i <= 27; i++)
         {
             await _admin.CreateAsync(
-                new CreateSpaceConfiguration
+                new CreateSpace
                 {
                     Name = $"Space {i:D2}",
                     MatchPatterns = [new SpaceMatchPattern { Origin = $"https://space{i}.example.com" }]
@@ -214,7 +265,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
             spaces.AddRange(page.Results);
             pageCount++;
-            page.HasPrevResults.ShouldBe(pageCount > 1);
+            page.HasPreviousResults.ShouldBe(pageCount > 1);
 
             range = page.HasNextResults && page.ResultsToken is { } nextToken
                 ? DataRange.FromContinuationToken(nextToken)
@@ -233,7 +284,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         for (var i = 1; i <= 27; i++)
         {
             await _admin.CreateAsync(
-                new CreateSpaceConfiguration
+                new CreateSpace
                 {
                     Name = $"Space {i:D2}",
                     MatchPatterns = [new SpaceMatchPattern { Origin = $"https://space{i}.example.com" }]
@@ -252,7 +303,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             },
             _ct);
 
-        secondPage.HasPrevResults.ShouldBeTrue();
+        secondPage.HasPreviousResults.ShouldBeTrue();
         secondPage.PreviousToken.ShouldNotBeNull();
 
         var previousPage = await _admin.QueryAsync(
@@ -269,7 +320,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task tampered_continuation_token_surfaces_as_model_invalid_continuation_token_exception()
     {
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Tampered Token Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://tampered-token.example.com" }]
@@ -298,7 +349,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         foreach (var name in new[] { "Space C", "Space A", "Space B" })
         {
             await _admin.CreateAsync(
-                new CreateSpaceConfiguration
+                new CreateSpace
                 {
                     Name = name,
                     MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{name.Replace(" ", "-").ToLowerInvariant()}.example.com" }]
@@ -344,7 +395,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         foreach (var name in names)
         {
             var created = await _admin.CreateAsync(
-                new CreateSpaceConfiguration
+                new CreateSpace
                 {
                     Name = name,
                     MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{name.Replace(" ", "-").ToLowerInvariant()}.example.com" }]
@@ -354,8 +405,9 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             var retrieved = await _admin.GetAsync(created.Id!, _ct);
             if (name == "Disabled B")
             {
-                retrieved.Item!.Enabled = false;
-                var updated = await _admin.UpdateAsync(created.Id!, retrieved.Item, retrieved.Version!, _ct);
+                var update = retrieved.Item!.ToUpdate();
+                update.Enabled = false;
+                var updated = await _admin.UpdateAsync(created.Id!, update, retrieved.Version!, _ct);
                 updated.IsSuccess.ShouldBeTrue();
             }
         }
@@ -373,7 +425,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task space_admin_rejects_empty_and_whitespace_names()
     {
         var createResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://empty-space-name.example.com" }]
@@ -384,16 +436,17 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         createResult.Errors!.ShouldContain(error => error.Code == "validation_failed");
 
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Valid Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://valid-space-name.example.com" }]
             },
             _ct);
         var retrieved = await _admin.GetAsync(created.Id!, _ct);
-        retrieved.Item!.Name = "   ";
+        var update = retrieved.Item!.ToUpdate();
+        update.Name = "   ";
 
-        var updateResult = await _admin.UpdateAsync(created.Id!, retrieved.Item, retrieved.Version!, _ct);
+        var updateResult = await _admin.UpdateAsync(created.Id!, update, retrieved.Version!, _ct);
 
         updateResult.IsSuccess.ShouldBeFalse();
         updateResult.Errors!.ShouldContain(error => error.Code == "validation_failed");
@@ -408,7 +461,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         // Arrange
         var name = new string('a', length);
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Original Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://name-length-update.example.com" }]
@@ -416,18 +469,19 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             _ct);
 
         var retrieved = await _admin.GetAsync(created.Id!, _ct);
-        retrieved.Item!.Name = name;
+        var update = retrieved.Item!.ToUpdate();
+        update.Name = name;
 
         // Act
         var createResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://name-length-create.example.com" }]
             },
             _ct);
 
-        var updateResult = await _admin.UpdateAsync(created.Id!, retrieved.Item, retrieved.Version!, _ct);
+        var updateResult = await _admin.UpdateAsync(created.Id!, update, retrieved.Version!, _ct);
         var afterUpdate = await _admin.GetAsync(created.Id!, _ct);
 
         // Assert
@@ -448,7 +502,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         {
             var isMatch = i % 2 != 0;
             await _admin.CreateAsync(
-                new CreateSpaceConfiguration
+                new CreateSpace
                 {
                     Name = isMatch ? $"Target Space {i}" : $"Other Space {i}",
                     MatchPatterns = [new SpaceMatchPattern { Origin = $"https://filtered-space{i}.example.com" }]
@@ -485,14 +539,14 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task space_name_and_enabled_search_fields_follow_lifecycle_updates()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Original Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://space-search-update.example.com" }]
             },
             _ct);
         var getResult = await _admin.GetAsync(created.Id!, _ct);
-        var configuration = getResult.Item!;
+        var configuration = getResult.Item!.ToUpdate();
         configuration.Name = "Renamed Space";
         configuration.Enabled = false;
         await _admin.UpdateAsync(created.Id!, configuration, getResult.Version!, _ct);
@@ -530,7 +584,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task query_includes_deleted_spaces()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Will Be Deleted",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://query-exclude.example.com" }]
@@ -559,11 +613,51 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         onlyDeleted.Results.ShouldAllBe(s => s.IsDeleted);
     }
 
+    // Regression test for issue #4887: SpaceAdmin.UpdateAsync used to validate against the `id`
+    // parameter (not-found, PoolId-immutable, pattern-uniqueness checks), while
+    // SpaceRepository.UpdateAsync read/wrote using a caller-forgeable `Id` embedded in the mutable
+    // write-model payload. Those two could disagree, causing checks evaluated against one space to
+    // guard a write that actually targeted another. The fix removes `Id` from the write model
+    // (UpdateSpace) entirely and threads `id` through to the repository explicitly, so a caller can
+    // only ever update the space named by `id`. This test proves `UpdateAsync` targets exactly the
+    // `id` parameter: updating one of two spaces leaves the other untouched.
+    [Fact]
+    public async Task update_targets_the_id_parameter_leaving_the_other_space_unchanged()
+    {
+        var spaceA = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Space A",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://update-targets-id-a.example.com" }]
+            },
+            _ct);
+        var spaceB = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Space B",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://update-targets-id-b.example.com" }]
+            },
+            _ct);
+
+        var getA = await _admin.GetAsync(spaceA.Id!, _ct);
+        var update = getA.Item!.ToUpdate();
+        update.Name = "Space A Renamed";
+
+        var result = await _admin.UpdateAsync(spaceA.Id!, update, getA.Version!, _ct);
+        result.IsSuccess.ShouldBeTrue();
+
+        var afterA = await _admin.GetAsync(spaceA.Id!, _ct);
+        var afterB = await _admin.GetAsync(spaceB.Id!, _ct);
+
+        afterA.Item!.Name.ShouldBe("Space A Renamed");
+        afterB.Item!.Name.ShouldBe("Space B", "updating space A must never affect space B");
+    }
+
     [Fact]
     public async Task can_update_space()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Original Name",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://update.example.com" }]
@@ -573,7 +667,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var getResult = await _admin.GetAsync(created.Id!, _ct);
         getResult.Found.ShouldBeTrue();
 
-        var config = getResult.Item!;
+        var config = getResult.Item!.ToUpdate();
         config.Name = "Updated Name";
         await _admin.UpdateAsync(created.Id!, config, getResult.Version!, _ct);
 
@@ -587,7 +681,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task can_delete_space()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "To Delete",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://delete.example.com" }]
@@ -606,7 +700,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     {
         const string origin = "https://delete-twice.example.com";
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "To Delete Twice",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -643,7 +737,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task can_update_deleted_space_metadata()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deleted Space Original",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://update-deleted.example.com" }]
@@ -659,10 +753,10 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var newProps = new AttributeValueCollection();
         newProps.Set(ThemeDef.Code, "dark");
 
-        var config = getResult.Item;
+        var config = getResult.Item!.ToUpdate();
         config.Name = "Deleted Space Renamed";
         config.Enabled = false;
-        config.ExtendedProperties = newProps.ToList();
+        config.ExtendedProperties = newProps;
 
         var updateResult = await _admin.UpdateAsync(created.Id!, config, getResult.Version!, _ct);
         updateResult.IsSuccess.ShouldBeTrue();
@@ -680,7 +774,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task update_cannot_resurrect_deleted_space()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Resurrection Attempt",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://resurrect.example.com" }]
@@ -692,7 +786,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var getResult = await _admin.GetAsync(created.Id!, _ct);
         getResult.Item!.IsDeleted.ShouldBeTrue();
 
-        var config = getResult.Item;
+        var config = getResult.Item!.ToUpdate();
         config.Name = "Renamed While Deleted";
 
         var updateResult = await _admin.UpdateAsync(created.Id!, config, getResult.Version!, _ct);
@@ -709,7 +803,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var pattern = new SpaceMatchPattern { Origin = "https://duplicate.example.com" };
 
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "First",
                 MatchPatterns = [pattern]
@@ -717,7 +811,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             _ct);
 
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Second",
                 MatchPatterns = [pattern]
@@ -735,7 +829,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         const string origin = "https://shared-origin.example.com";
 
         var withPath = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "With Path",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin, Path = "/with-path" }]
@@ -744,7 +838,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         withPath.IsSuccess.ShouldBeTrue();
 
         var withoutPath = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Without Path",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -767,7 +861,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         const string origin = "https://shared-origin-2.example.com";
 
         var withoutPath = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Without Path",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -776,7 +870,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         withoutPath.IsSuccess.ShouldBeTrue();
 
         var withPath = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "With Path",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin, Path = "/with-path" }]
@@ -798,7 +892,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         const string origin = "https://shared-origin-deleted.example.com";
 
         var withPath = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "With Path, Later Deleted",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin, Path = "/with-path" }]
@@ -809,7 +903,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         (await _admin.DeleteAsync(withPath.Id!, _ct)).IsSuccess.ShouldBeTrue();
 
         var withoutPath = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Without Path",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -826,7 +920,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task create_requires_at_least_one_pattern()
     {
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "No Patterns",
                 MatchPatterns = []
@@ -842,7 +936,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task can_create_space_with_explicit_pool_id()
     {
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Manual Pool Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://manual-pool.example.com" }],
@@ -861,7 +955,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task create_with_explicit_pool_id_rejects_zero()
     {
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Zero Pool",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://zero-pool.example.com" }],
@@ -877,7 +971,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task create_with_duplicate_pool_id_returns_error()
     {
         var first = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "First Pool 99",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://pool99-first.example.com" }],
@@ -888,7 +982,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         first.IsSuccess.ShouldBeTrue();
 
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Second Pool 99",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://pool99-second.example.com" }],
@@ -908,7 +1002,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task can_purge_deleted_space()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "To Purge",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://purge.example.com" }]
@@ -929,7 +1023,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task purge_rejects_non_deleted_space()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Not Deleted",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://not-deleted.example.com" }]
@@ -946,7 +1040,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task purge_is_idempotent_returns_not_found_on_second_call()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Double Purge",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://double-purge.example.com" }]
@@ -978,7 +1072,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var pattern = new SpaceMatchPattern { Origin = "https://reuse-pattern.example.com" };
 
         var first = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "First Owner",
                 MatchPatterns = [pattern]
@@ -990,7 +1084,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // Pattern should now be available for a new space
         var second = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Second Owner",
                 MatchPatterns = [pattern]
@@ -1006,7 +1100,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         const string origin = "https://reserved-until-purge.example.com";
 
         var originOnly = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Origin Only",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -1015,7 +1109,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         originOnly.IsSuccess.ShouldBeTrue();
         (await _admin.DeleteAsync(originOnly.Id!, _ct)).IsSuccess.ShouldBeTrue();
 
-        var withPath = new CreateSpaceConfiguration
+        var withPath = new CreateSpace
         {
             Name = "With Path",
             MatchPatterns = [new SpaceMatchPattern { Origin = origin, Path = "/some-path" }]
@@ -1036,7 +1130,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task purge_releases_pool_id_for_reuse()
     {
         var first = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Pool 50 Original",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://pool50-original.example.com" }],
@@ -1049,7 +1143,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // Pool ID 50 should now be available for a new space
         var second = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Pool 50 Reused",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://pool50-reused.example.com" }],
@@ -1066,7 +1160,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var pattern = new SpaceMatchPattern { Origin = "https://soft-delete-reuse.example.com" };
 
         var first = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Original",
                 MatchPatterns = [pattern]
@@ -1077,7 +1171,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // Pattern should remain reserved after soft delete (only released on purge)
         var second = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Replacement",
                 MatchPatterns = [pattern]
@@ -1091,7 +1185,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task deleted_space_pool_id_remains_reserved()
     {
         var first = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Pool 60 Original",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://pool60-original.example.com" }],
@@ -1103,7 +1197,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // Pool ID should remain reserved after soft delete (only released on purge)
         var second = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Pool 60 Reused",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://pool60-reused.example.com" }],
@@ -1114,40 +1208,15 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         second.IsSuccess.ShouldBeFalse();
     }
 
-    [Fact]
-    public async Task update_cannot_change_pool_id()
-    {
-        var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
-            {
-                Name = "Immutable Pool Space",
-                MatchPatterns = [new SpaceMatchPattern { Origin = "https://immutable-pool.example.com" }]
-            },
-            _ct);
-
-        var getResult = await _admin.GetAsync(created.Id!, _ct);
-        var config = getResult.Item!;
-
-        var tampered = new SpaceConfiguration
-        {
-            Id = config.Id,
-            Name = config.Name,
-            Enabled = config.Enabled,
-            PoolId = config.PoolId.Value + 1,
-            MatchPatterns = config.MatchPatterns
-        };
-
-        var result = await _admin.UpdateAsync(created.Id!, tampered, getResult.Version!, _ct);
-
-        result.IsSuccess.ShouldBeFalse();
-        result.Errors!.ShouldContain(e => e.Code == "validation_failed");
-    }
+    // PoolId is immutable after creation. Previously this was enforced by a runtime check in
+    // SpaceAdmin.UpdateAsync; now it is enforced structurally, because UpdateSpace has no PoolId
+    // property at all, so there is nothing to tamper with.
 
     [Fact]
     public async Task create_with_no_extended_properties_succeeds()
     {
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "No EAV Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://no-eav.example.com" }]
@@ -1155,6 +1224,35 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             _ct);
 
         result.IsSuccess.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Create_with_enabled_false_creates_a_disabled_space()
+    {
+        var createResult = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Disabled At Creation",
+                Enabled = false,
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://disabled-at-creation.example.com" }]
+            },
+            _ct);
+
+        createResult.IsSuccess.ShouldBeTrue();
+
+        var getResult = await _admin.GetAsync(createResult.Id!, _ct);
+        getResult.Found.ShouldBeTrue();
+        getResult.Item!.Enabled.ShouldBeFalse();
+
+        var queryResult = await _admin.QueryAsync(
+            QueryRequest.Create<SpaceFilter, SpaceSortField>(new SpaceFilter { Enabled = false }),
+            _ct);
+        queryResult.Results.ShouldContain(s => s.Id == createResult.Id!.Value);
+
+        var enabledQueryResult = await _admin.QueryAsync(
+            QueryRequest.Create<SpaceFilter, SpaceSortField>(new SpaceFilter { Enabled = true }),
+            _ct);
+        enabledQueryResult.Results.ShouldNotContain(s => s.Id == createResult.Id!.Value);
     }
 
     [Fact]
@@ -1175,7 +1273,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(AttributeCode.Create("company_id"), "acme");
 
         var result = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "EAV No Schema",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://eav-no-schema.example.com" }],
@@ -1194,7 +1292,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(AttributeCode.Create("unknown_attr"), "value");
 
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Bad Attr Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://bad-attr.example.com" }],
@@ -1213,7 +1311,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(CompanyIdDef.Code, "acme-corp");
 
         var createResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://acme.example.com" }],
@@ -1243,10 +1341,10 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(ActiveDef.Code, true);
         props.Set(RateDef.Code, 3.14m);
         props.Set(StartDateDef.Code, new DateOnly(2026, 1, 15));
-        props.Set(CreatedAtDef.Code, new DateTimeOffset(2026, 8, 7, 12, 0, 0, TimeSpan.Zero));
+        props.Set(EnrolledAtDef.Code, new DateTimeOffset(2026, 8, 7, 12, 0, 0, TimeSpan.Zero));
 
         var createResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "All Types Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://all-types.example.com" }],
@@ -1271,7 +1369,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         loaded.ExtendedProperties.OfType<AttributeValue<DateOnly>>()
             .First(a => a.Code == StartDateDef.Code).TypedValue.ShouldBe(new DateOnly(2026, 1, 15));
         loaded.ExtendedProperties.OfType<AttributeValue<DateTimeOffset>>()
-            .First(a => a.Code == CreatedAtDef.Code).TypedValue.ShouldBe(new DateTimeOffset(2026, 8, 7, 12, 0, 0, TimeSpan.Zero));
+            .First(a => a.Code == EnrolledAtDef.Code).TypedValue.ShouldBe(new DateTimeOffset(2026, 8, 7, 12, 0, 0, TimeSpan.Zero));
     }
 
     [Fact]
@@ -1281,7 +1379,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(CompanyIdDef.Code, "unique-company");
 
         var first = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "First Unique",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://unique-first.example.com" }],
@@ -1292,7 +1390,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         first.IsSuccess.ShouldBeTrue();
 
         var duplicate = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Second Unique",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://unique-second.example.com" }],
@@ -1301,6 +1399,10 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             _ct);
 
         duplicate.IsSuccess.ShouldBeFalse();
+        duplicate.Errors.ShouldNotBeNull();
+        var error = duplicate.Errors.ShouldHaveSingleItem();
+        error.Code.ShouldBe("duplicate_value");
+        error.PropertyNames.ShouldNotBeNull().ShouldContain($"ExtendedProperties.{CompanyIdDef.Code.Value}");
     }
 
     [Fact]
@@ -1313,7 +1415,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         propsB.Set(CompanyIdDef.Code, "company-b");
 
         var spaceA = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space A",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://unique-update-a.example.com" }],
@@ -1322,7 +1424,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             _ct);
 
         var spaceB = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Space B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://unique-update-b.example.com" }],
@@ -1338,15 +1440,8 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var updatedProps = new AttributeValueCollection();
         updatedProps.Set(CompanyIdDef.Code, "company-a");
 
-        var updated = new SpaceConfiguration
-        {
-            Id = getB.Item!.Id,
-            Name = getB.Item.Name,
-            Enabled = getB.Item.Enabled,
-            PoolId = getB.Item.PoolId,
-            MatchPatterns = getB.Item.MatchPatterns,
-            ExtendedProperties = updatedProps.ToList()
-        };
+        var updated = getB.Item!.ToUpdate();
+        updated.ExtendedProperties = updatedProps;
 
         var result = await _admin.UpdateAsync(spaceB.Id!, updated, getB.Version!, _ct);
         result.IsSuccess.ShouldBeFalse();
@@ -1359,7 +1454,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(CompanyIdDef.Code, "original-company");
 
         var createResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Update EAV Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://update-eav.example.com" }],
@@ -1370,20 +1465,12 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         createResult.IsSuccess.ShouldBeTrue();
 
         var getResult = await _admin.GetAsync(createResult.Id!, _ct);
-        var config = getResult.Item!;
 
         var updatedProps = new AttributeValueCollection();
         updatedProps.Set(CompanyIdDef.Code, "updated-company");
 
-        var updated = new SpaceConfiguration
-        {
-            Id = config.Id,
-            Name = config.Name,
-            Enabled = config.Enabled,
-            PoolId = config.PoolId,
-            MatchPatterns = config.MatchPatterns,
-            ExtendedProperties = updatedProps.ToList()
-        };
+        var updated = getResult.Item!.ToUpdate();
+        updated.ExtendedProperties = updatedProps;
 
         var updateResult = await _admin.UpdateAsync(createResult.Id!, updated, getResult.Version!, _ct);
         updateResult.IsSuccess.ShouldBeTrue();
@@ -1399,7 +1486,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task update_can_add_properties_to_space_that_had_none()
     {
         var createResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "No Props Initially",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://add-props.example.com" }]
@@ -1414,15 +1501,8 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var newProps = new AttributeValueCollection();
         newProps.Set(ThemeDef.Code, "dark");
 
-        var updated = new SpaceConfiguration
-        {
-            Id = getResult.Item.Id,
-            Name = getResult.Item.Name,
-            Enabled = getResult.Item.Enabled,
-            PoolId = getResult.Item.PoolId,
-            MatchPatterns = getResult.Item.MatchPatterns,
-            ExtendedProperties = newProps.ToList()
-        };
+        var updated = getResult.Item.ToUpdate();
+        updated.ExtendedProperties = newProps;
 
         var updateResult = await _admin.UpdateAsync(createResult.Id!, updated, getResult.Version!, _ct);
         updateResult.IsSuccess.ShouldBeTrue();
@@ -1440,7 +1520,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(ThemeDef.Code, "light");
 
         var createResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Remove Props Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://remove-props.example.com" }],
@@ -1454,15 +1534,8 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         getResult.Item!.ExtendedProperties.Count.ShouldBe(1);
 
         // Update with no extended properties
-        var updated = new SpaceConfiguration
-        {
-            Id = getResult.Item.Id,
-            Name = getResult.Item.Name,
-            Enabled = getResult.Item.Enabled,
-            PoolId = getResult.Item.PoolId,
-            MatchPatterns = getResult.Item.MatchPatterns,
-            ExtendedProperties = []
-        };
+        var updated = getResult.Item.ToUpdate();
+        updated.ExtendedProperties = new AttributeValueCollection();
 
         var updateResult = await _admin.UpdateAsync(createResult.Id!, updated, getResult.Version!, _ct);
         updateResult.IsSuccess.ShouldBeTrue();
@@ -1475,7 +1548,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task update_with_unknown_attribute_returns_validation_error()
     {
         var createResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Update Bad Attr Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://update-bad-attr.example.com" }]
@@ -1487,15 +1560,8 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var badProps = new AttributeValueCollection();
         badProps.Set(AttributeCode.Create("nonexistent"), "value");
 
-        var updated = new SpaceConfiguration
-        {
-            Id = getResult.Item!.Id,
-            Name = getResult.Item.Name,
-            Enabled = getResult.Item.Enabled,
-            PoolId = getResult.Item.PoolId,
-            MatchPatterns = getResult.Item.MatchPatterns,
-            ExtendedProperties = badProps.ToList()
-        };
+        var updated = getResult.Item!.ToUpdate();
+        updated.ExtendedProperties = badProps;
 
         var result = await _admin.UpdateAsync(createResult.Id!, updated, getResult.Version!, _ct);
         result.IsSuccess.ShouldBeFalse();
@@ -1509,7 +1575,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(CompanyIdDef.Code, "reusable-company");
 
         var first = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Delete EAV Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://delete-eav.example.com" }],
@@ -1522,7 +1588,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // After deletion, the same unique attribute value should be usable again
         var second = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Reuse EAV Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://reuse-eav.example.com" }],
@@ -1540,7 +1606,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(CompanyIdDef.Code, "reusable-after-update");
 
         var first = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deleted With Unique Value",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://update-after-delete-a.example.com" }],
@@ -1553,7 +1619,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // Another space claims the value that A's deletion released.
         var second = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Reused Unique Value Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://update-after-delete-b.example.com" }],
@@ -1566,7 +1632,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         // re-register A's EAV unique key, which would otherwise conflict with B's claim.
         var getA = await _admin.GetAsync(first.Id!, _ct);
         getA.Found.ShouldBeTrue();
-        var configA = getA.Item!;
+        var configA = getA.Item!.ToUpdate();
         configA.Name = "Deleted A Renamed";
 
         var updateA = await _admin.UpdateAsync(first.Id!, configA, getA.Version!, _ct);
@@ -1578,7 +1644,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // B must still hold the unique value; a third space claiming the same value must be rejected.
         var third = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Should Conflict With B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://update-after-delete-c.example.com" }],
@@ -1593,7 +1659,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     {
         const string originalOrigin = "https://frozen-pattern.example.com";
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Frozen Pattern Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = originalOrigin }]
@@ -1606,7 +1672,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var getResult = await _admin.GetAsync(created.Id!, _ct);
         getResult.Found.ShouldBeTrue();
 
-        var config = getResult.Item!;
+        var config = getResult.Item!.ToUpdate();
         config.MatchPatterns = [new SpaceMatchPattern { Origin = "https://new-pattern-attempt.example.com" }];
 
         var updateResult = await _admin.UpdateAsync(created.Id!, config, getResult.Version!, _ct);
@@ -1620,7 +1686,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // No other space may claim the frozen pattern while it is still reserved by the deleted space.
         var claimAttempt = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Attempt To Claim Frozen Pattern",
                 MatchPatterns = [new SpaceMatchPattern { Origin = originalOrigin }]
@@ -1633,7 +1699,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task update_on_deleted_space_allows_metadata_changes_visible_via_admin_read_and_stays_deleted()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deleted Admin Read Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://deleted-admin-read.example.com" }]
@@ -1650,10 +1716,10 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var newProps = new AttributeValueCollection();
         newProps.Set(ThemeDef.Code, "midnight");
 
-        var config = getResult.Item;
+        var config = getResult.Item!.ToUpdate();
         config.Name = "Deleted Admin Read Space Updated";
         config.Enabled = true;
-        config.ExtendedProperties = newProps.ToList();
+        config.ExtendedProperties = newProps;
 
         var updateResult = await _admin.UpdateAsync(created.Id!, config, getResult.Version!, _ct);
         updateResult.IsSuccess.ShouldBeTrue();
@@ -1673,7 +1739,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         const string originB = "https://frozen-b.example.com";
 
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Two Pattern Space",
                 MatchPatterns =
@@ -1693,7 +1759,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         // Attempt to substitute [A, B] with [A, A]. A naive order-independent "left values are all
         // present in right" comparison would incorrectly treat this as unchanged (both A's are in
         // {A, B}), which would let B's reservation lapse before the space is purged.
-        var config = getResult.Item!;
+        var config = getResult.Item!.ToUpdate();
         config.MatchPatterns =
         [
             new SpaceMatchPattern { Origin = originA },
@@ -1705,7 +1771,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // B must remain reserved by the deleted space: another space may not claim it.
         var claimB = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Attempt To Claim B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = originB }]
@@ -1726,7 +1792,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         const string origin = "https://duplicate-pattern.example.com";
 
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Duplicate Pattern Space",
                 MatchPatterns =
@@ -1761,7 +1827,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task create_rejects_path_that_is_not_a_single_lowercase_ascii_segment(string path)
     {
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Invalid Path",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://invalid-path.example.com", Path = path }]
@@ -1801,7 +1867,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task create_rejects_origin_that_is_not_lowercase_ascii(string origin)
     {
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Invalid Origin",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -1818,7 +1884,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var host = $"{label}.{label}.{label}.{label}"; // 255 characters
 
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Long Host",
                 MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{host}" }]
@@ -1841,7 +1907,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task create_accepts_lowercase_ascii_patterns(string? origin, string? path)
     {
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Valid Pattern",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin, Path = path }]
@@ -1855,14 +1921,14 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task update_rejects_pattern_that_is_not_lowercase_ascii()
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Update Format",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/update-format" }]
             },
             _ct);
         var existing = await _admin.GetAsync(created.Id!, _ct);
-        var config = existing.Item!;
+        var config = existing.Item!.ToUpdate();
         config.MatchPatterns = [new SpaceMatchPattern { Path = "/update-forma\u017F" }];
 
         var result = await _admin.UpdateAsync(created.Id!, config, existing.Version!, _ct);
@@ -1886,7 +1952,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         const string originB = "https://reorder-b.example.com";
 
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Reorder Pattern Space",
                 MatchPatterns =
@@ -1903,7 +1969,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var getResult = await _admin.GetAsync(created.Id!, _ct);
         getResult.Found.ShouldBeTrue();
 
-        var config = getResult.Item!;
+        var config = getResult.Item!.ToUpdate();
         config.MatchPatterns =
         [
             new SpaceMatchPattern { Origin = originB },
@@ -1938,7 +2004,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         const string attemptedOrigin = "https://race-new-pattern-attempt.example.com";
 
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Race Frozen Pattern Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = originalOrigin }]
@@ -1960,19 +2026,21 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         await _admin.DeleteAsync(created.Id!, _ct);
 
         // The caller's expectedVersion reflects state observed *after* the concurrent delete
-        // (e.g. from a separate version probe), while the SpaceConfiguration payload being applied
+        // (e.g. from a separate version probe), while the UpdateSpace payload being applied
         // is still the stale, pre-delete snapshot that attempts to change the match pattern.
         var postDeleteRead = await repository.GetByIdRawAsync(created.Id!, _ct);
         postDeleteRead.Item!.IsDeleted.ShouldBeTrue();
 
-        staleConfig.MatchPatterns = [new SpaceMatchPattern { Origin = attemptedOrigin }];
+        var staleUpdate = staleConfig.ToUpdate();
+        staleUpdate.MatchPatterns = [new SpaceMatchPattern { Origin = attemptedOrigin }];
 
         var schemaStore = _services.GetRequiredService<ISchemaStore>();
         var schema = await schemaStore.GetAsync(SchemaId.Space, _ct);
 
         var result = await repository.UpdateAsync(
-            staleConfig,
-            new AttributeValueCollection(schema, staleConfig.ExtendedProperties),
+            created.Id!,
+            staleUpdate,
+            new AttributeValueCollection(schema, staleUpdate.ExtendedProperties),
             postDeleteRead.Version!.Value,
             _ct);
 
@@ -1983,7 +2051,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         // The original pattern must remain reserved, and the attempted new pattern must remain free
         // to prove that the rejected update did not partially apply.
         var claimOriginal = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Attempt To Claim Original",
                 MatchPatterns = [new SpaceMatchPattern { Origin = originalOrigin }]
@@ -1992,7 +2060,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         claimOriginal.IsSuccess.ShouldBeFalse();
 
         var claimAttempted = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Attempt To Claim Attempted",
                 MatchPatterns = [new SpaceMatchPattern { Origin = attemptedOrigin }]
@@ -2008,7 +2076,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(CompanyIdDef.Code, "race-reusable-company");
 
         var first = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Race Deleted With Unique Value",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://race-update-after-delete-a.example.com" }],
@@ -2031,7 +2099,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // Another space claims the value that A's deletion released.
         var second = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Race Reused Unique Value Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://race-update-after-delete-b.example.com" }],
@@ -2048,14 +2116,16 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         // expectedVersion that only matches the row *after* the concurrent delete. If EAV
         // suppression were derived from a stale caller-supplied IsDeleted flag rather than the
         // freshly re-read row, this would attempt to rebuild A's unique key and collide with B.
-        staleConfig.Name = "Race Deleted A Renamed";
+        var staleUpdate = staleConfig.ToUpdate();
+        staleUpdate.Name = "Race Deleted A Renamed";
 
         var schemaStore = _services.GetRequiredService<ISchemaStore>();
         var schema = await schemaStore.GetAsync(SchemaId.Space, _ct);
 
         var updateResult = await repository.UpdateAsync(
-            staleConfig,
-            new AttributeValueCollection(schema, staleConfig.ExtendedProperties),
+            first.Id!,
+            staleUpdate,
+            new AttributeValueCollection(schema, staleUpdate.ExtendedProperties),
             postDeleteRead.Version!.Value,
             _ct);
 
@@ -2067,7 +2137,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // B must still hold the unique value; a third space claiming the same value must be rejected.
         var third = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Race Should Conflict With B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://race-update-after-delete-c.example.com" }],
@@ -2090,7 +2160,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         const string originB = "https://repo-frozen-b.example.com";
 
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Repo Two Pattern Space",
                 MatchPatterns =
@@ -2113,7 +2183,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         // Substitute [A, B] with [A, A] using the correct, up-to-date expectedVersion. A naive
         // "left values are all present in right" comparison would treat this as unchanged (both
         // A's are present in {A, B}), silently releasing B's reservation.
-        var config = current.Item;
+        var config = current.Item.ToUpdate();
         config.MatchPatterns =
         [
             new SpaceMatchPattern { Origin = originA },
@@ -2124,6 +2194,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var schema = await schemaStore.GetAsync(SchemaId.Space, _ct);
 
         var updateResult = await repository.UpdateAsync(
+            created.Id!,
             config,
             new AttributeValueCollection(schema, config.ExtendedProperties),
             current.Version!.Value,
@@ -2135,7 +2206,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         // B must remain reserved by the deleted space: no other space may claim it.
         var claimB = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Repo Attempt To Claim B",
                 MatchPatterns = [new SpaceMatchPattern { Origin = originB }]
@@ -2159,7 +2230,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task deleted_space_eav_search_field_is_removed_and_stays_removed_after_normal_update()
     {
         const string themeValue = "search-field-lifecycle-theme";
-        var themeField = new StringField("attr:theme").Equals(themeValue);
+        var themeField = new StringField("theme").Equals(themeValue);
 
         var storageAccessor = _services.GetRequiredService<ManagementStorageAccessor>();
         var partitionedStorage = storageAccessor.GetManagementStorage();
@@ -2179,7 +2250,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(ThemeDef.Code, themeValue);
 
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Search Field Lifecycle Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://search-field-lifecycle.example.com" }],
@@ -2199,7 +2270,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         // A normal deleted-space metadata update (via ISpaceAdmin) must not resurrect the search field.
         var getResult = await _admin.GetAsync(created.Id!, _ct);
         getResult.Found.ShouldBeTrue();
-        var config = getResult.Item!;
+        var config = getResult.Item!.ToUpdate();
         config.Name = "Search Field Lifecycle Space Renamed";
 
         var updateResult = await _admin.UpdateAsync(created.Id!, config, getResult.Version!, _ct);
@@ -2226,7 +2297,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task deleted_space_eav_search_field_stays_removed_after_stale_concurrent_delete_update()
     {
         const string themeValue = "search-field-lifecycle-theme-raced";
-        var themeField = new StringField("attr:theme").Equals(themeValue);
+        var themeField = new StringField("theme").Equals(themeValue);
 
         var storageAccessor = _services.GetRequiredService<ManagementStorageAccessor>();
         var partitionedStorage = storageAccessor.GetManagementStorage();
@@ -2246,7 +2317,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         props.Set(ThemeDef.Code, themeValue);
 
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Search Field Lifecycle Space Raced Source",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://search-field-lifecycle-raced.example.com" }],
@@ -2279,14 +2350,16 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var postDeleteRead = await repository.GetByIdRawAsync(created.Id!, _ct);
         postDeleteRead.Item!.IsDeleted.ShouldBeTrue();
 
-        staleConfig.Name = "Search Field Lifecycle Space Raced";
+        var staleUpdate = staleConfig.ToUpdate();
+        staleUpdate.Name = "Search Field Lifecycle Space Raced";
 
         var schemaStore = _services.GetRequiredService<ISchemaStore>();
         var schema = await schemaStore.GetAsync(SchemaId.Space, _ct);
 
         var repoUpdateResult = await repository.UpdateAsync(
-            staleConfig,
-            new AttributeValueCollection(schema, staleConfig.ExtendedProperties),
+            created.Id!,
+            staleUpdate,
+            new AttributeValueCollection(schema, staleUpdate.ExtendedProperties),
             postDeleteRead.Version!.Value,
             _ct);
 
@@ -2310,7 +2383,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var spacePattern = new SpaceMatchPattern { Origin = spaceOrigin };
 
         var createSpaceResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = spaceName,
                 MatchPatterns = [spacePattern]
@@ -2361,7 +2434,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         var spacePattern = new SpaceMatchPattern { Origin = spaceOrigin };
 
         var createSpaceResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Cache Bust Space",
                 MatchPatterns = [spacePattern]
@@ -2408,7 +2481,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task undelete_after_purge_returns_not_found()
     {
         var createSpaceResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Purge Then Undelete",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://purge-undelete.example.com" }]
@@ -2437,7 +2510,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         spaceProperties.Set(CompanyIdDef.Code, contestedCompanyId);
 
         var createDeletedSpaceResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deleted Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://a.example.com" }],
@@ -2450,7 +2523,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         await _admin.DeleteAsync(deletedSpaceId, _ct);
 
         var createClaimantSpaceResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Claimant Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://b.example.com" }],
@@ -2493,7 +2566,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         deletedSpaceProperties.Set(TertiaryIdDef.Code, uncontestedTertiaryId);
 
         var createDeletedSpaceResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deleted Space With Three Unique Values",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://multi-a.example.com" }],
@@ -2509,7 +2582,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         companyIdClaimantProperties.Set(CompanyIdDef.Code, contestedCompanyId);
 
         var createCompanyIdClaimantResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Company Id Claimant",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://multi-b.example.com" }],
@@ -2523,7 +2596,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         secondaryIdClaimantProperties.Set(SecondaryIdDef.Code, contestedSecondaryId);
 
         var createSecondaryIdClaimantResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Secondary Id Claimant",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://multi-c.example.com" }],
@@ -2569,7 +2642,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         deletedSpaceProperties.Set(CompanyIdDef.Code, reclaimedCompanyId);
 
         var createDeletedSpaceResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Reclaim Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://reclaim.example.com" }],
@@ -2588,7 +2661,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         wouldCollideProperties.Set(CompanyIdDef.Code, reclaimedCompanyId);
 
         var createWouldCollideResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Would Collide Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://collide.example.com" }],
@@ -2604,7 +2677,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     public async Task undelete_round_trip_bumps_version_only_on_real_state_change()
     {
         var createSpaceResult = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Round Trip Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://round-trip.example.com" }]
@@ -2675,9 +2748,10 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         var driftedSpaceProperties = new AttributeValueCollection();
         driftedSpaceProperties.Set(CompanyIdDef.Code, "drift-corp");
+        driftedSpaceProperties.Set(SecondaryIdDef.Code, "drift-secondary");
 
         var createDriftedSpaceResult = await adminUnderOriginalSchema.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Schema Drift Space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://schema-drift.example.com" }],
@@ -2694,7 +2768,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             SchemaId = SchemaId.Space,
             DisplayName = "Space",
             Description = "Extended attributes for spaces.",
-            AttributeDefinitions = [SecondaryIdDef]
+            AttributeDefinitions = [SecondaryIdDef with { Code = AttributeCode.Create("SECONDARY_ID") }]
         };
 
         var reducedSchemaCollection = new ServiceCollection()
@@ -2717,10 +2791,396 @@ public sealed class SpaceAdminTests : IAsyncLifetime
                 error.Code == "schema_drift" &&
                 error.Message.Contains(CompanyIdDef.Code.Value, StringComparison.Ordinal),
             "drift error must name the specific attribute the current schema cannot represent");
+        undeleteResult.Errors!.ShouldNotContain(
+            error => error.Message.Contains(SecondaryIdDef.Code.Value, StringComparison.OrdinalIgnoreCase),
+            "an attribute whose name only changed case is still represented");
 
         var driftedSpaceAfterFailedUndelete = await adminUnderReducedSchema.GetAsync(driftedSpaceId, _ct);
         driftedSpaceAfterFailedUndelete.Found.ShouldBeTrue();
         driftedSpaceAfterFailedUndelete.Item!.IsDeleted.ShouldBeTrue(
             "failed undelete must be atomic: the space remains soft-deleted");
+    }
+
+    [Fact]
+    public async Task expression_filters_by_name_starts_with()
+    {
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Alpha Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://alpha.example.com" }] },
+            _ct);
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Beta Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://beta.example.com" }] },
+            _ct);
+
+        var result = await _admin.QueryAsync(
+            new QueryRequest<SpaceFilter, SpaceSortField> { Filter = SearchExpression.Create("name sw \"Alpha\"") },
+            _ct);
+
+        result.Results.Select(s => s.Name).ShouldBe(["Alpha Space"]);
+    }
+
+    [Fact]
+    public async Task expression_filters_by_queryable_attribute()
+    {
+        var darkProps = new AttributeValueCollection();
+        darkProps.Set(ThemeDef.Code, "dark");
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Dark Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://dark.example.com" }], ExtendedProperties = darkProps },
+            _ct);
+
+        var lightProps = new AttributeValueCollection();
+        lightProps.Set(ThemeDef.Code, "light");
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Light Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://light.example.com" }], ExtendedProperties = lightProps },
+            _ct);
+
+        var result = await _admin.QueryAsync(
+            new QueryRequest<SpaceFilter, SpaceSortField> { Filter = SearchExpression.Create("theme eq \"dark\"") },
+            _ct);
+
+        result.Results.Select(s => s.Name).ShouldBe(["Dark Space"]);
+    }
+
+    [Fact]
+    public async Task attribute_sort_descending_orders_by_queryable_attribute()
+    {
+        var propsA = new AttributeValueCollection();
+        propsA.Set(PriorityDef.Code, 1);
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Origin = "https://a.example.com" }], ExtendedProperties = propsA },
+            _ct);
+
+        var propsB = new AttributeValueCollection();
+        propsB.Set(PriorityDef.Code, 3);
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Origin = "https://b.example.com" }], ExtendedProperties = propsB },
+            _ct);
+
+        var propsC = new AttributeValueCollection();
+        propsC.Set(PriorityDef.Code, 2);
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Space C", MatchPatterns = [new SpaceMatchPattern { Origin = "https://c.example.com" }], ExtendedProperties = propsC },
+            _ct);
+
+        var result = await _admin.QueryAsync(
+            new QueryRequest<SpaceFilter, SpaceSortField>
+            {
+                Sort = SortBy.Attribute(PriorityDef.Code, Duende.IdentityServer.Models.SortDirection.Descending)
+            },
+            _ct);
+
+        result.Results.Select(s => s.Name).ShouldBe(["Space B", "Space C", "Space A"]);
+    }
+
+    [Fact]
+    public async Task unknown_field_in_expression_fails_with_invalid_query_exception()
+    {
+        var ex = await Should.ThrowAsync<InvalidQueryException>(() =>
+            _admin.QueryAsync(
+                new QueryRequest<SpaceFilter, SpaceSortField> { Filter = SearchExpression.Create("colour eq \"red\"") },
+                _ct));
+
+        ex.Field.ShouldBe("colour");
+    }
+
+    [Fact]
+    public async Task typed_filter_still_works_alongside_expressions()
+    {
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Alpha Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://alpha2.example.com" }] },
+            _ct);
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Beta Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://beta2.example.com" }] },
+            _ct);
+
+        var result = await _admin.QueryAsync(
+            new QueryRequest<SpaceFilter, SpaceSortField> { Filter = new SpaceFilter { Name = "lph" } },
+            _ct);
+
+        result.Results.Select(s => s.Name).ShouldBe(["Alpha Space"]);
+    }
+
+    [Fact]
+    public async Task can_get_space_by_unique_attribute()
+    {
+        var props = new AttributeValueCollection();
+        props.Set(CompanyIdDef.Code, "unique-lookup-co");
+        var created = await _admin.CreateAsync(
+            new CreateSpace { Name = "Lookup Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://lookup.example.com" }], ExtendedProperties = props },
+            _ct);
+        created.IsSuccess.ShouldBeTrue();
+
+        var found = await _admin.GetByAttributeAsync(CompanyIdDef.Code, "unique-lookup-co", _ct);
+
+        found.Found.ShouldBeTrue();
+        found.Item!.Name.ShouldBe("Lookup Space");
+    }
+
+    [Fact]
+    public async Task get_by_attribute_returns_not_found_for_unknown_value()
+    {
+        var found = await _admin.GetByAttributeAsync(CompanyIdDef.Code, "no-such-value", _ct);
+
+        found.Found.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task get_by_attribute_lookup_result_carries_the_stored_version()
+    {
+        var props = new AttributeValueCollection();
+        props.Set(CompanyIdDef.Code, "versioned-lookup-co");
+        var created = await _admin.CreateAsync(
+            new CreateSpace { Name = "Versioned Lookup Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://versioned-lookup.example.com" }], ExtendedProperties = props },
+            _ct);
+        created.IsSuccess.ShouldBeTrue();
+
+        var getById = await _admin.GetAsync(created.Id!, _ct);
+        getById.Found.ShouldBeTrue();
+
+        var found = await _admin.GetByAttributeAsync(CompanyIdDef.Code, "versioned-lookup-co", _ct);
+
+        found.Found.ShouldBeTrue();
+        found.Version.ShouldBe(getById.Version);
+    }
+
+    [Fact]
+    public async Task get_by_attribute_skips_a_logically_deleted_space()
+    {
+        var props = new AttributeValueCollection();
+        props.Set(CompanyIdDef.Code, "deleted-lookup-co");
+        var created = await _admin.CreateAsync(
+            new CreateSpace { Name = "Deleted Lookup Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://deleted-lookup.example.com" }], ExtendedProperties = props },
+            _ct);
+        created.IsSuccess.ShouldBeTrue();
+
+        var deleteResult = await _admin.DeleteAsync(created.Id!, _ct);
+        deleteResult.IsSuccess.ShouldBeTrue();
+
+        var found = await _admin.GetByAttributeAsync(CompanyIdDef.Code, "deleted-lookup-co", _ct);
+
+        found.Found.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task create_with_a_list_attribute_round_trips_correctly()
+    {
+        var props = new AttributeValueCollection();
+        props.Set(TagsCode, new List<object> { "internal", "legacy" });
+
+        var createResult = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Tagged Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://tagged.example.com" }],
+                ExtendedProperties = props
+            },
+            _ct);
+
+        createResult.IsSuccess.ShouldBeTrue();
+
+        var getResult = await _admin.GetAsync(createResult.Id!, _ct);
+        getResult.Found.ShouldBeTrue();
+
+        var tags = getResult.Item!.ExtendedProperties.OfType<AttributeValue<IReadOnlyList<object>>>()
+            .First(a => a.Code == TagsCode).TypedValue;
+        tags.ShouldBe(["internal", "legacy"]);
+    }
+
+    [Fact]
+    public async Task create_with_a_complex_attribute_round_trips_correctly()
+    {
+        var props = new AttributeValueCollection();
+        props.Set(AddressCode, new Dictionary<string, object> { ["city"] = "Amsterdam", ["zip"] = "1011" });
+
+        var createResult = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Addressed Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://addressed.example.com" }],
+                ExtendedProperties = props
+            },
+            _ct);
+
+        createResult.IsSuccess.ShouldBeTrue();
+
+        var getResult = await _admin.GetAsync(createResult.Id!, _ct);
+        getResult.Found.ShouldBeTrue();
+
+        var address = getResult.Item!.ExtendedProperties.OfType<AttributeValue<IReadOnlyDictionary<string, object>>>()
+            .First(a => a.Code == AddressCode).TypedValue;
+        address["city"].ShouldBe("Amsterdam");
+        address["zip"].ShouldBe("1011");
+    }
+
+    [Fact]
+    public async Task create_with_a_list_of_complex_attribute_round_trips_correctly()
+    {
+        var props = new AttributeValueCollection();
+        props.Set(ContactsCode, new List<object>
+        {
+            new Dictionary<string, object> { ["type"] = "work", ["value"] = "alpha-work" },
+            new Dictionary<string, object> { ["type"] = "home", ["value"] = "alpha-home" },
+        });
+
+        var createResult = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Contacts Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://contacts.example.com" }],
+                ExtendedProperties = props
+            },
+            _ct);
+
+        createResult.IsSuccess.ShouldBeTrue();
+
+        var getResult = await _admin.GetAsync(createResult.Id!, _ct);
+        getResult.Found.ShouldBeTrue();
+
+        var contacts = getResult.Item!.ExtendedProperties.OfType<AttributeValue<IReadOnlyList<object>>>()
+            .First(a => a.Code == ContactsCode).TypedValue;
+        contacts.Count.ShouldBe(2);
+        var first = (IReadOnlyDictionary<string, object>)contacts[0];
+        first["type"].ShouldBe("work");
+        first["value"].ShouldBe("alpha-work");
+    }
+
+    [Fact]
+    public async Task update_with_a_complex_attribute_round_trips_correctly()
+    {
+        var createResult = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Update Address Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://update-address.example.com" }]
+            },
+            _ct);
+        createResult.IsSuccess.ShouldBeTrue();
+
+        var getResult = await _admin.GetAsync(createResult.Id!, _ct);
+        var updateModel = getResult.Item!.ToUpdate();
+        updateModel.ExtendedProperties.Set(AddressCode, new Dictionary<string, object> { ["city"] = "Utrecht", ["zip"] = "3511" });
+
+        var updateResult = await _admin.UpdateAsync(createResult.Id!, updateModel, getResult.Version!, _ct);
+        updateResult.IsSuccess.ShouldBeTrue();
+
+        var reloaded = await _admin.GetAsync(createResult.Id!, _ct);
+        var address = reloaded.Item!.ExtendedProperties.OfType<AttributeValue<IReadOnlyDictionary<string, object>>>()
+            .First(a => a.Code == AddressCode).TypedValue;
+        address["city"].ShouldBe("Utrecht");
+    }
+
+    [Fact]
+    public async Task filter_spaces_by_dotted_path_on_a_complex_attribute()
+    {
+        var propsA = new AttributeValueCollection();
+        propsA.Set(AddressCode, new Dictionary<string, object> { ["city"] = "Amsterdam", ["zip"] = "1011" });
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Amsterdam Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://amsterdam.example.com" }], ExtendedProperties = propsA },
+            _ct);
+
+        var propsB = new AttributeValueCollection();
+        propsB.Set(AddressCode, new Dictionary<string, object> { ["city"] = "Utrecht", ["zip"] = "3511" });
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Utrecht Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://utrecht.example.com" }], ExtendedProperties = propsB },
+            _ct);
+
+        var result = await _admin.QueryAsync(
+            new QueryRequest<SpaceFilter, SpaceSortField> { Filter = SearchExpression.Create("address.city eq \"Amsterdam\"") },
+            _ct);
+
+        result.Results.Select(s => s.Name).ShouldBe(["Amsterdam Space"]);
+    }
+
+    [Fact]
+    public async Task bracket_filter_matches_space_where_one_item_satisfies_all_conditions()
+    {
+        var propsA = new AttributeValueCollection();
+        propsA.Set(ContactsCode, new List<object>
+        {
+            new Dictionary<string, object> { ["type"] = "work", ["value"] = "alpha-work" },
+            new Dictionary<string, object> { ["type"] = "home", ["value"] = "alpha-home" },
+        });
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Alpha Contacts Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://alpha-contacts.example.com" }], ExtendedProperties = propsA },
+            _ct);
+
+        var propsB = new AttributeValueCollection();
+        propsB.Set(ContactsCode, new List<object>
+        {
+            new Dictionary<string, object> { ["type"] = "home", ["value"] = "beta-home" },
+        });
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Beta Contacts Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://beta-contacts.example.com" }], ExtendedProperties = propsB },
+            _ct);
+
+        var result = await _admin.QueryAsync(
+            new QueryRequest<SpaceFilter, SpaceSortField> { Filter = SearchExpression.Create("contacts[type eq \"work\" and value eq \"alpha-work\"]") },
+            _ct);
+
+        result.Results.Select(s => s.Name).ShouldBe(["Alpha Contacts Space"]);
+    }
+
+    [Fact]
+    public async Task bracket_filter_does_not_match_when_different_items_satisfy_each_condition()
+    {
+        var props = new AttributeValueCollection();
+        props.Set(ContactsCode, new List<object>
+        {
+            new Dictionary<string, object> { ["type"] = "work", ["value"] = "alpha-work" },
+            new Dictionary<string, object> { ["type"] = "home", ["value"] = "alpha-home" },
+        });
+        await _admin.CreateAsync(
+            new CreateSpace { Name = "Mixed Contacts Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://mixed-contacts.example.com" }], ExtendedProperties = props },
+            _ct);
+
+        // "work" and "alpha-home" each appear, but on different items: the bracket filter requires
+        // both conditions to hold for the same item, unlike the dotted path.
+        var result = await _admin.QueryAsync(
+            new QueryRequest<SpaceFilter, SpaceSortField> { Filter = SearchExpression.Create("contacts[type eq \"work\" and value eq \"alpha-home\"]") },
+            _ct);
+
+        result.Results.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task sort_on_a_list_attribute_fails_with_invalid_query_attribute_not_sortable()
+    {
+        var ex = await Should.ThrowAsync<InvalidQueryException>(() =>
+            _admin.QueryAsync(
+                new QueryRequest<SpaceFilter, SpaceSortField> { Sort = SortBy.Attribute(TagsCode) },
+                _ct));
+
+        ex.Field.ShouldBe("tags");
+        ex.Reason.ShouldBe(InvalidQueryReason.AttributeNotSortable);
+    }
+
+    [Fact]
+    public async Task cached_runtime_read_of_a_space_returns_complex_values_correctly()
+    {
+        var props = new AttributeValueCollection();
+        props.Set(AddressCode, new Dictionary<string, object> { ["city"] = "Amsterdam", ["zip"] = "1011" });
+
+        var createResult = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Runtime Address Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://runtime-address.example.com" }],
+                ExtendedProperties = props
+            },
+            _ct);
+        createResult.IsSuccess.ShouldBeTrue();
+
+        var store = _services.GetRequiredService<ISpaceStore>();
+
+        // First read populates the cache; second read exercises the cached path.
+        var first = await store.TryGetSpace(createResult.Id!, _ct);
+        var second = await store.TryGetSpace(createResult.Id!, _ct);
+
+        first.ShouldNotBeNull();
+        second.ShouldNotBeNull();
+
+        var address = second.ExtendedProperties.OfType<AttributeValue<IReadOnlyDictionary<string, object>>>()
+            .First(a => a.Code == AddressCode).TypedValue;
+        address["city"].ShouldBe("Amsterdam");
+        address["zip"].ShouldBe("1011");
     }
 }

@@ -195,6 +195,32 @@ public class ClientAssertionClient
         response.ErrorType.ShouldBe(ResponseErrorType.Protocol);
     }
 
+    [Fact]
+    public async Task Assertion_with_exp_beyond_max_lifetime_returns_invalid_client()
+    {
+        const string clientId = "certificate_base64_valid_max_lifetime";
+        var token = CreateToken(clientId, lifetime: TimeSpan.FromMinutes(10));
+
+        var response = await _client.RequestClientCredentialsTokenAsync(new ClientCredentialsTokenRequest
+        {
+            Address = TokenEndpoint,
+            ClientCredentialStyle = ClientCredentialStyle.PostBody,
+
+            ClientId = clientId,
+            ClientAssertion =
+            {
+                Type = OidcConstants.ClientAssertionTypes.JwtBearer,
+                Value = token
+            },
+
+            Scope = "api1"
+        });
+
+        response.IsError.ShouldBe(true);
+        response.Error.ShouldBe(OidcConstants.TokenErrors.InvalidClient);
+        response.ErrorType.ShouldBe(ResponseErrorType.Protocol);
+    }
+
     private async Task<TokenResponse> GetToken(FormUrlEncodedContent body)
     {
         var response = await _client.PostAsync(TokenEndpoint, body);
@@ -230,10 +256,11 @@ public class ClientAssertionClient
         return dictionary;
     }
 
-    private string CreateToken(string clientId, DateTime? nowOverride = null)
+    private string CreateToken(string clientId, DateTime? nowOverride = null, TimeSpan? lifetime = null)
     {
         var certificate = TestCert.Load();
         var now = nowOverride ?? DateTime.UtcNow;
+        var tokenLifetime = lifetime ?? TimeSpan.FromMinutes(1);
 
         var token = new JwtSecurityToken(
             clientId,
@@ -245,7 +272,7 @@ public class ClientAssertionClient
                 new Claim(JwtClaimTypes.IssuedAt, new DateTimeOffset(now).ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64)
             },
             now,
-            now.AddMinutes(1),
+            now.Add(tokenLifetime),
             new SigningCredentials(
                 new X509SecurityKey(certificate),
                 SecurityAlgorithms.RsaSha256

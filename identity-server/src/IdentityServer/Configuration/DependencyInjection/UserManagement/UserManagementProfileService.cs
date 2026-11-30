@@ -24,7 +24,8 @@ public class UserManagementProfileService(
     ILogger<UserManagementProfileService> logger,
     IUserAuthenticatorsAdmin authenticatorsAdmin,
     IUserProfileAdmin profileAdmin,
-    IMembershipAdmin membershipAdmin) : IProfileService
+    IMembershipAdmin membershipAdmin,
+    IUserAdmin userAdmin) : IProfileService
 {
     /// <inheritdoc/>
     public virtual async Task GetProfileDataAsync(ProfileDataRequestContext context, Ct ct)
@@ -150,35 +151,29 @@ public class UserManagementProfileService(
             return;
         }
 
-        var authenticators = await TryFindUserAuthenticatorsAsync(subjectId, ct);
-        if (authenticators == null)
+        var isActive = await userAdmin.TryGetIsActiveAsync(subjectId, ct);
+        if (isActive is null)
         {
-            logger.UserHasNoAuthenticator(LogLevel.Information, subjectId);
+            logger.UserMissingOrInactive(LogLevel.Information, subjectId);
             context.IsActive = false;
         }
         else
         {
-            context.IsActive = await IsUserActiveAsync(subjectId, authenticators, ct);
+            context.IsActive = isActive.Value;
         }
     }
 
     /// <summary>
-    /// Determines whether the user is active based on their authenticators.
-    /// </summary>
-    /// <param name="subjectId">The user's subject ID.</param>
-    /// <param name="authenticators">The user's authenticators.</param>
-    /// <param name="ct">The cancellation token.</param>
-    /// <returns>Default implementation always returns true.</returns>
-    protected virtual Task<bool> IsUserActiveAsync(UserSubjectId subjectId, UserAuthenticators authenticators, Ct ct) => Task.FromResult(true);
-
-    /// <summary>
     /// Loads the user profile by subject ID.
     /// </summary>
-    protected virtual Task<UserProfile?> TryFindUserProfileAsync(UserSubjectId subjectId, Ct ct) =>
-        profileAdmin.TryGetAsync(subjectId, ct);
+    protected virtual async Task<UserProfile?> TryFindUserProfileAsync(UserSubjectId subjectId, Ct ct)
+    {
+        var result = await profileAdmin.GetAsync(subjectId, ct);
+        return result.Found ? result.Item : null;
+    }
 
     /// <summary>
-    /// Loads the user authenticators for a given subject id. This is used to determine if the user is active.
+    /// Loads the user authenticators for a given subject id.
     /// </summary>
     protected virtual Task<UserAuthenticators?> TryFindUserAuthenticatorsAsync(UserSubjectId subjectId, Ct ct) =>
         authenticatorsAdmin.TryGetAsync(subjectId, ct);

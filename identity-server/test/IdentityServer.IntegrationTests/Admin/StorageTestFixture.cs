@@ -65,6 +65,7 @@ public sealed class StorageTestFixture : IAsyncLifetime
     internal Duende.IdentityServer.Stores.Storage.IdentityResources.IdentityResourceRepository IdentityResourceRepository => _scope!.ServiceProvider.GetRequiredService<Duende.IdentityServer.Stores.Storage.IdentityResources.IdentityResourceRepository>();
     internal Duende.IdentityServer.Stores.Storage.ApiResources.ApiResourceRepository ApiResourceRepository => _scope!.ServiceProvider.GetRequiredService<Duende.IdentityServer.Stores.Storage.ApiResources.ApiResourceRepository>();
     internal Duende.IdentityServer.Stores.Storage.Clients.ClientRepository ClientRepository => _scope!.ServiceProvider.GetRequiredService<Duende.IdentityServer.Stores.Storage.Clients.ClientRepository>();
+    internal Duende.IdentityServer.Stores.Storage.IdentityProviders.IdentityProviderRepository IdentityProviderRepository => _scope!.ServiceProvider.GetRequiredService<Duende.IdentityServer.Stores.Storage.IdentityProviders.IdentityProviderRepository>();
     internal Duende.IdentityServer.Stores.Storage.SamlServiceProviders.SamlServiceProviderRepository SamlServiceProviderRepository => _scope!.ServiceProvider.GetRequiredService<Duende.IdentityServer.Stores.Storage.SamlServiceProviders.SamlServiceProviderRepository>();
     public ISamlLogoutSessionStore SamlLogoutSessionStore => _scope!.ServiceProvider.GetRequiredService<ISamlLogoutSessionStore>();
     public IConnectedApplicationStore ConnectedApplicationStore => _scope!.ServiceProvider.GetRequiredService<IConnectedApplicationStore>();
@@ -151,7 +152,7 @@ public sealed class StorageTestFixture : IAsyncLifetime
     /// </summary>
     public FakeTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
 
-    internal static async Task<ServiceProvider> CreateProviderAsync(Action<IIdentityServerBuilder> configure, Ct ct)
+    internal static async Task<ServiceProvider> CreateProviderAsync(Action<IIdentityServerBuilder> configure, Ct ct, TimeProvider? timeProvider = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -165,6 +166,14 @@ public sealed class StorageTestFixture : IAsyncLifetime
             .AddOperationalStorage()
             .AddInMemoryDataExtensionSchemas([]);
         configure(builder);
+
+        if (timeProvider is not null)
+        {
+            // Replace after AddStorage/configure so this registration (not Storage's
+            // TryAddSingleton(TimeProvider.System)) wins, letting tests control the clock Storage reads
+            // created_at/last_updated_at from.
+            services.Replace(ServiceDescriptor.Singleton(timeProvider));
+        }
 
         var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<IStorageInstanceSchema>().MigrateAsync(ct);

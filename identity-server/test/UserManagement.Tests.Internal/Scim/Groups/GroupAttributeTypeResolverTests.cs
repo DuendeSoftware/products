@@ -1,6 +1,7 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using Duende.IdentityServer.Models;
 using Duende.Storage.Internal.Querying.Fields;
 using Duende.UserManagement;
 using Duende.UserManagement.Membership.Internal.Storage;
@@ -38,7 +39,7 @@ public sealed class GroupAttributeTypeResolverTests
     [InlineData("")]
     public void UnknownAttributeThrowsNotSupportedException(string AttributeCode)
     {
-        var ex = Should.Throw<NotSupportedException>(() => _resolver.ResolveField(AttributeCode));
+        var ex = Should.Throw<InvalidQueryException>(() => _resolver.ResolveField(AttributeCode));
         ShouldlyExtensions.ShouldContain(ex.Message, AttributeCode);
     }
 }

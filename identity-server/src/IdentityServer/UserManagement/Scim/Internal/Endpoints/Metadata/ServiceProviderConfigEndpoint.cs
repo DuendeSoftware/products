@@ -53,6 +53,15 @@ internal sealed class ServiceProviderConfigEndpoint
                 MaxPayloadSize = _capabilities.MaxBulkPayloadSize
             },
             Filter = new ScimFilterSupported { Supported = true, MaxResults = _capabilities.MaxResults },
+            Pagination = new ScimPaginationSupported
+            {
+                Cursor = true,
+                Index = true,
+                DefaultPaginationMethod = "index",
+                DefaultPageSize = _capabilities.DefaultPageSize,
+                MaxPageSize = _capabilities.MaxPageSize,
+                CursorTimeout = _capabilities.CursorTimeoutSeconds
+            },
             ChangePassword = new ScimSupported { Supported = _capabilities.ChangePasswordSupported },
             Sort = new ScimSupported { Supported = true },
             ETag = new ScimSupported { Supported = true },

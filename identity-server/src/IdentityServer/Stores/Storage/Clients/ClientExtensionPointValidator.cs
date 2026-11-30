@@ -40,6 +40,7 @@ internal class ClientExtensionPointValidator(IClientConfigurationValidator valid
             RequireDPoP = configuration.RequireDPoP,
             DPoPValidationMode = configuration.DPoPValidationMode,
             DPoPClockSkew = configuration.DPoPClockSkew,
+            MaxPrivateKeyJwtLifetime = configuration.MaxPrivateKeyJwtLifetime,
 
             // Consent
             RequireConsent = configuration.RequireConsent,

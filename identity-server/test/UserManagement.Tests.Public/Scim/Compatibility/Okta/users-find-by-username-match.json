@@ -1,0 +1,35 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#determine-if-the-user-already-exists",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Determine if the User already exists",
+    "requestBlock": 1,
+    "responseBlock": 2,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta checks whether a user exists by userName and gets the matching user.",
+  "request": {
+    "method": "GET",
+    "path": "/scim/v2/Users?filter=userName%20eq%20%22aino.virtanen%40example.test%22&startIndex=1&count=100",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    }
+  },
+  "response": null,
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.schemas[0]": "urn:ietf:params:scim:api:messages:2.0:ListResponse",
+      "$.totalResults": 1,
+      "$.startIndex": "<integer>",
+      "$.itemsPerPage": "<integer>",
+      "$.Resources[0].userName": "aino.virtanen@example.test",
+      "$.Resources[0].id": "<present>",
+      "$.Resources[0].emails[0].value": "aino.virtanen@example.test",
+      "$.Resources[0].name.familyName": "Virtanen",
+      "$.Resources[0].name.givenName": "Aino"
+    },
+    "notes": "A list with the matching user tells Okta the user exists. startIndex and itemsPerPage must be integers, not strings. Okta's reference shows no example response for a match, so response is null; the userName, emails[0].value, name.familyName and name.givenName checks are the ones Okta's own CRUD test runs on this request (Okta-SCIM-20-CRUD-Test.json, step \"Verify if user is created in SCIM App\")."
+  }
+}

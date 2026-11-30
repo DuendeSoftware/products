@@ -30,4 +30,10 @@ public sealed record SamlServiceProviderListItem
 
     /// <summary>Number of configured scopes.</summary>
     public int AllowedScopeCount { get; init; }
+
+    /// <summary>When the SAML service provider was first saved.</summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>The time of the last successful save of the SAML service provider, whether or not any value changed.</summary>
+    public required DateTimeOffset LastUpdated { get; init; }
 }

@@ -5,7 +5,6 @@
 
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
-using Duende.IdentityServer.Admin.SamlServiceProviders;
 using Duende.IdentityServer.Models;
 using Microsoft.Extensions.Logging;
 
@@ -47,15 +46,14 @@ internal sealed class SamlServiceProviderStore(
         while (true)
         {
             var range = StorageDataRange.FromPage(pageNumber, PageSize);
-            var request = StorageQueryRequest.Create<SamlServiceProviderFilter, SamlServiceProviderSortField>(range);
-            var result = await repository.QueryAsync(request, ct);
+            var result = await repository.QueryAsync(null, null, range, ct);
 
-            var scopeNamesByServiceProvider = await repository.GetAllowedScopeNamesByServiceProviderIdsAsync(result.Items.Select(dso => dso.Id), ct);
+            var scopeNamesByServiceProvider = await repository.GetAllowedScopeNamesByServiceProviderIdsAsync(result.Items.Select(item => item.Dso.Id), ct);
 
-            foreach (var dso in result.Items)
+            foreach (var item in result.Items)
             {
                 count++;
-                yield return MapToModel(dso, scopeNamesByServiceProvider.GetValueOrDefault(dso.Id) ?? []);
+                yield return MapToModel(item.Dso, scopeNamesByServiceProvider.GetValueOrDefault(item.Dso.Id) ?? []);
             }
 
             if (!result.HasMoreData)

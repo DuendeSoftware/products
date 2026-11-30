@@ -3,9 +3,6 @@
 
 #nullable enable
 
-using Duende.IdentityServer.Admin.ApiResources;
-using Duende.IdentityServer.Admin.ApiScopes;
-using Duende.IdentityServer.Admin.IdentityResources;
 using Duende.IdentityServer.Extensions;
 using Duende.IdentityServer.Models;
 using Duende.IdentityServer.Stores.Storage.ApiResources;
@@ -151,12 +148,11 @@ internal sealed class StorageResourceStore(
         while (true)
         {
             var range = StorageDataRange.FromPage(pageNumber, PageSize);
-            var request = StorageQueryRequest.Create<IdentityResourceFilter, IdentityResourceSortField>(range);
-            var result = await identityResourceRepository.QueryAsync(request, ct);
+            var result = await identityResourceRepository.QueryAsync(null, null, range, ct);
 
-            foreach (var dso in result.Items)
+            foreach (var item in result.Items)
             {
-                results.Add(MapToIdentityResource(dso));
+                results.Add(MapToIdentityResource(item.Dso));
             }
 
             if (!result.HasMoreData)
@@ -178,10 +174,9 @@ internal sealed class StorageResourceStore(
         while (true)
         {
             var range = StorageDataRange.FromPage(pageNumber, PageSize);
-            var request = StorageQueryRequest.Create<ApiResourceFilter, ApiResourceSortField>(range);
-            var result = await apiResourceRepository.QueryAsync(request, ct);
+            var result = await apiResourceRepository.QueryAsync(null, null, range, ct);
 
-            results.AddRange(await MapToApiResourcesAsync(result.Items, ct));
+            results.AddRange(await MapToApiResourcesAsync(result.Items.Select(item => item.Dso), ct));
 
             if (!result.HasMoreData)
             {
@@ -202,12 +197,11 @@ internal sealed class StorageResourceStore(
         while (true)
         {
             var range = StorageDataRange.FromPage(pageNumber, PageSize);
-            var request = StorageQueryRequest.Create<ApiScopeFilter, ApiScopeSortField>(range);
-            var result = await apiScopeRepository.QueryAsync(request, ct);
+            var result = await apiScopeRepository.QueryAsync(null, null, range, ct);
 
-            foreach (var dso in result.Items)
+            foreach (var item in result.Items)
             {
-                results.Add(MapToApiScope(dso));
+                results.Add(MapToApiScope(item.Dso));
             }
 
             if (!result.HasMoreData)

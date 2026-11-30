@@ -3,8 +3,6 @@
 
 #nullable enable
 
-using Duende.IdentityServer.Models;
-
 namespace Duende.UserManagement.Membership;
 
 /// <summary>
@@ -21,13 +19,6 @@ public sealed record GroupFilter
     /// Filter by group description (contains match).
     /// </summary>
     public string? Description { get; init; }
-
-    /// <summary>
-    /// An optional SCIM-like search expression (e.g., <c>displayName eq "Engineers"</c>).
-    /// When provided, translated into query filters using SCIM filter syntax (RFC 7644 §3.4.2.2).
-    /// Combined with the other filter properties using AND logic when both are specified.
-    /// </summary>
-    public SearchExpression? SearchExpression { get; init; }
 }
 
 /// <summary>
@@ -39,5 +30,11 @@ public enum GroupSortField
     Name,
 
     /// <summary>Sort by group description.</summary>
-    Description
+    Description,
+
+    /// <summary>Sort by when the group was first saved.</summary>
+    Created,
+
+    /// <summary>Sort by the time of the last successful save of the group, whether or not any value changed.</summary>
+    LastUpdated
 }

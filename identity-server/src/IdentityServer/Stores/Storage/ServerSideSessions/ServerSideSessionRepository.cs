@@ -256,17 +256,17 @@ internal sealed class ServerSideSessionRepository(IPartitionedStorageFactory par
     private static SearchFieldCollection BuildSearchFields(IdentityServerModels.ServerSideSession session)
     {
         var builder = new SearchFieldsBuilder()
-            .Add(Fields.SubjectId.Path, session.SubjectId)
-            .Add(Fields.SessionId.Path, session.SessionId);
+            .Add(Fields.SubjectId, session.SubjectId)
+            .Add(Fields.SessionId, session.SessionId);
 
         if (session.DisplayName is not null)
         {
-            _ = builder.Add(Fields.DisplayName.Path, session.DisplayName);
+            _ = builder.Add(Fields.DisplayName, session.DisplayName);
         }
 
         if (session.Expires.HasValue)
         {
-            _ = builder.Add(Fields.Expires.Path,
+            _ = builder.Add(Fields.Expires,
                 new DateTimeOffset(DateTime.SpecifyKind(session.Expires.Value, DateTimeKind.Utc)));
         }
 

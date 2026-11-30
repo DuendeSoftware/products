@@ -7,6 +7,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using Duende.Storage.Internal.Operations;
+using Duende.UserManagement.Authentication.Internal;
 using Duende.UserManagement.Authentication.Internal.Storage;
 using Duende.UserManagement.Authentication.Passkeys.Internal.Storage;
 using Duende.UserManagement.Internal;
@@ -21,6 +22,7 @@ internal sealed class PasskeyCeremonies(
     IPasskeyAuthenticationChallengeStore authChallengeStore,
     IPasskeyRegistrationChallengeStore regChallengeStore,
     UserAuthenticatorsRepository userAuthenticatorsRepository,
+    ActiveUserGuard activeUserGuard,
     WebAuthnAuthenticationCeremony webAuthnAuthenticationCeremony,
     WebAuthnRegistrationCeremony webAuthnRegistrationCeremony,
     IOptions<UserAuthenticationOptions> options,
@@ -328,6 +330,15 @@ internal sealed class PasskeyCeremonies(
             return new PasskeyAuthenticationCompleteResult.Failure(
                 AuthenticationCompleteError.StorageError,
                 "Failed to update user with updated passkey sign count and backup state.");
+        }
+
+        // Refuse inactive users after verification. Report the same error as a bad signature for an
+        // existing credential, which is what a wrong assertion for an existing account returns.
+        if (!await activeUserGuard.IsAllowedAsync(user.SubjectId, logger, ct))
+        {
+            return new PasskeyAuthenticationCompleteResult.Failure(
+                AuthenticationCompleteError.SignatureVerificationFailed,
+                "Signature verification failed.");
         }
 
         return result;

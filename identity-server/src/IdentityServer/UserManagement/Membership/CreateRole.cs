@@ -6,17 +6,17 @@
 namespace Duende.UserManagement.Membership;
 
 /// <summary>
-/// Data transfer object for Group admin operations.
+/// Represents a role used to create a new role.
 /// </summary>
-public sealed record Group
+public sealed class CreateRole
 {
     /// <summary>
-    /// The name of the group.
+    /// The name of the role.
     /// </summary>
-    public required GroupName Name { get; init; }
+    public required string Name { get; set; }
 
     /// <summary>
-    /// An optional description of the group.
+    /// An optional description of the role.
     /// </summary>
-    public GroupDescription? Description { get; init; }
+    public string? Description { get; set; }
 }

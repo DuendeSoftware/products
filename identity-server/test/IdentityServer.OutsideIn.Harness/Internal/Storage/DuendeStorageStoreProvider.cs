@@ -205,7 +205,10 @@ internal sealed class DuendeStorageStoreProvider : DatabaseStoreProvider
                         "Duende.Storage's admin API takes plaintext API resource secrets, and this secret was hashed outside the harness. " +
                         "Create API resource secrets with the harness's test data builders.");
                 Check(
-                    await admin.CreateSecretAsync(id, plaintext, hashAlgorithm: null, secret.Description, secret.Expiration, type: null, cancellationToken),
+                    await admin.CreateSecretAsync(
+                        id,
+                        new CreateApiResourceSecret { PlaintextValue = plaintext, Description = secret.Description, Expiration = secret.Expiration },
+                        cancellationToken),
                     $"API resource secret for {resource.Name}");
             }
         });
@@ -308,6 +311,7 @@ internal sealed class DuendeStorageStoreProvider : DatabaseStoreProvider
             RequireDPoP = client.RequireDPoP,
             DPoPValidationMode = client.DPoPValidationMode,
             DPoPClockSkew = client.DPoPClockSkew,
+            MaxPrivateKeyJwtLifetime = client.MaxPrivateKeyJwtLifetime,
             RequireConsent = client.RequireConsent,
             AllowRememberConsent = client.AllowRememberConsent,
             ConsentLifetime = client.ConsentLifetime,

@@ -37,6 +37,16 @@ public interface IApiResourceAdmin
     Task<GetResult<ApiResourceConfiguration>> GetByNameAsync(string name, Ct ct);
 
     /// <summary>
+    /// Gets the API resource that holds <paramref name="value"/> for a unique extended attribute of the API
+    /// resource schema.
+    /// </summary>
+    /// <param name="code">The code of an attribute the API resource schema marks unique.</param>
+    /// <param name="value">The attribute value, of the attribute's type.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The API resource, or not found when no API resource holds the value or the attribute isn't unique.</returns>
+    Task<GetResult<ApiResourceConfiguration>> GetByAttributeAsync(DataExtensions.AttributeCode code, object value, Ct ct);
+
+    /// <summary>
     /// Updates an existing API resource. Secret metadata cannot be updated.
     /// To add or change secret values, use <see cref="CreateSecretAsync"/> and <see cref="DeleteSecretAsync"/>.
     /// </summary>
@@ -54,38 +64,32 @@ public interface IApiResourceAdmin
     Task<SaveResult<ApiResourceId>> DeleteAsync(ApiResourceId id, Ct ct);
 
     /// <summary>
-    /// Queries API resources with optional filtering, sorting, and pagination.
+    /// Queries API resources with optional filtering, sorting, and pagination. The filter is either an
+    /// <see cref="ApiResourceFilter"/> or a search expression over the fields in
+    /// <see cref="ApiResourceQueryFields"/> and the queryable extended attributes of the API resource
+    /// schema. The sort is one <see cref="ApiResourceSortField"/> (including
+    /// <see cref="ApiResourceSortField.Created"/>/<see cref="ApiResourceSortField.LastUpdated"/>) or one
+    /// queryable, single-valued extended attribute. The scope-relationship filter
+    /// (<see cref="ApiResourceFilter.Scope"/>) is only available through the typed filter.
     /// </summary>
     /// <param name="request">The query request with filter, sort, and pagination options.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="Models.InvalidQueryException">The filter expression or sort can't be applied.</exception>
     Task<QueryResult<ApiResourceListItem>> QueryAsync(QueryRequest<ApiResourceFilter, ApiResourceSortField> request, Ct ct);
 
     /// <summary>
-    /// Creates a new secret for an API resource.
-    /// For the built-in key/certificate types (<c>X509Thumbprint</c>, <c>X509Name</c>, <c>X509CertificateBase64</c>, and
-    /// <c>JWK</c>, i.e. <see cref="IdentityServerConstants.SecretTypes.X509CertificateThumbprint"/>,
+    /// Creates a new secret for an API resource. <c>SharedSecret</c> and custom secret types are hashed before
+    /// storage; the built-in types <see cref="IdentityServerConstants.SecretTypes.X509CertificateThumbprint"/>,
     /// <see cref="IdentityServerConstants.SecretTypes.X509CertificateName"/>,
     /// <see cref="IdentityServerConstants.SecretTypes.X509CertificateBase64"/>, and
-    /// <see cref="IdentityServerConstants.SecretTypes.JsonWebKey"/>), the value is stored verbatim (not hashed);
-    /// callers are responsible for supplying appropriate material for these types. All other types, including
-    /// <c>SharedSecret</c> and the default (<see langword="null"/>) type, are hashed before storage.
+    /// <see cref="IdentityServerConstants.SecretTypes.JsonWebKey"/> are stored verbatim.
+    /// Secret metadata cannot be updated. To change a secret, delete it and create a new one.
     /// </summary>
     /// <param name="apiResourceId">The storage ID of the API resource.</param>
-    /// <param name="plaintextValue">The plaintext secret value.</param>
-    /// <param name="hashAlgorithm">Hash algorithm to use when the value is hashed (defaults to <see cref="SecretHashAlgorithm.Sha256"/>).</param>
-    /// <param name="description">Optional description.</param>
-    /// <param name="expiration">Optional expiration date.</param>
-    /// <param name="type">Secret type (defaults to <c>"SharedSecret"</c>). See summary for which types are stored verbatim vs. hashed.</param>
+    /// <param name="secret">The secret to create. See <see cref="CreateApiResourceSecret"/> for the storage policy.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The new secret's storage <see cref="ApiResourceSecretId"/> on success, or errors on failure.</returns>
-    Task<SaveResult<ApiResourceSecretId>> CreateSecretAsync(
-        ApiResourceId apiResourceId,
-        string plaintextValue,
-        SecretHashAlgorithm? hashAlgorithm,
-        string? description,
-        DateTime? expiration,
-        string? type,
-        Ct ct);
+    Task<SaveResult<ApiResourceSecretId>> CreateSecretAsync(ApiResourceId apiResourceId, CreateApiResourceSecret secret, Ct ct);
 
     /// <summary>
     /// Deletes a secret from an API resource.

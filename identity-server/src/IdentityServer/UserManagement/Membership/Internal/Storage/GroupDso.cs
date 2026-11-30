@@ -12,17 +12,22 @@ internal static class GroupDso
     internal static readonly EntityType EntityType = new(1503, "GroupDso");
 
     /// <summary>
-    /// Converts a stored GroupDso of any registered version to the current version (V1).
-    /// A future V2 adds an arm here that upconverts older versions.
+    /// Converts a stored GroupDso of any registered version to the current version (V2).
     /// </summary>
-    internal static V1 ToCurrent(IDataStorageObject dso) => dso switch
+    internal static V2 ToCurrent(IDataStorageObject dso) => dso switch
     {
-        V1 v1 => v1,
+        V2 v2 => v2,
+        V1 v1 => new V2(v1.Id, v1.GroupId, v1.Name, v1.Description, ExternalId: null),
         _ => throw new InvalidOperationException($"Unexpected {nameof(GroupDso)} type {dso.GetType()}.")
     };
 
     internal sealed record V1(Guid Id, string GroupId, string Name, string? Description) : IDataStorageObject
     {
         public static DataStorageObjectVersion DsoVersion { get; } = new(EntityType, 1);
+    }
+
+    internal sealed record V2(Guid Id, string GroupId, string Name, string? Description, string? ExternalId) : IDataStorageObject
+    {
+        public static DataStorageObjectVersion DsoVersion { get; } = new(EntityType, 2);
     }
 }

@@ -31,13 +31,13 @@ public sealed class IndexModel(IUserProfileAdmin profileAdmin) : PageModel
     {
         Schema = (await profileAdmin.GetSchemaAsync(HttpContext.RequestAborted)).AttributeDefinitions;
 
-        FilterBy? filterBy = null;
+        FilterBy<UserProfileFilter>? filterBy = null;
         if (!string.IsNullOrWhiteSpace(Filter))
         {
             try
             {
                 var expr = SearchExpression.Create(Filter);
-                filterBy = FilterBy.FromSearchExpression(expr);
+                filterBy = expr;
             }
             catch (Exception)
             {
@@ -45,7 +45,7 @@ public sealed class IndexModel(IUserProfileAdmin profileAdmin) : PageModel
             }
         }
 
-        SortBy? sortBy = null;
+        SortBy<UserProfileSortField>? sortBy = null;
         if (!string.IsNullOrWhiteSpace(SortField) &&
             AttributeCode.TryCreate(SortField, out var sortAttr))
         {
@@ -55,13 +55,12 @@ public sealed class IndexModel(IUserProfileAdmin profileAdmin) : PageModel
         var page = Math.Max(1, CurrentPage);
         var range = DataRange.FromPage(page, PageSize);
 
-        var request = filterBy is not null && sortBy is not null
-            ? QueryRequest.Create(filterBy, sortBy, range)
-            : filterBy is not null
-                ? QueryRequest.Create(filterBy, range)
-                : sortBy is not null
-                    ? QueryRequest.Create(sortBy, range)
-                    : QueryRequest.Create(range);
+        var request = new QueryRequest<UserProfileFilter, UserProfileSortField>
+        {
+            Filter = filterBy,
+            Sort = sortBy,
+            Range = range
+        };
 
         try
         {

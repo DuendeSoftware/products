@@ -10,6 +10,11 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
 
+  <!-- A project generated from a template doesn't get the repo's Global.cs (for example the Ct alias), so templates must compile without it -->
+  <ItemGroup>
+    <Compile Remove="$(MSBuildThisFileDirectory)../../../shared/Global.cs" />
+  </ItemGroup>
+
   <!-- Pin vulnerable transitive dependency (templates opt out of CPM so GlobalPackageReference doesn't apply) -->
   <ItemGroup>
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" PrivateAssets="all" />

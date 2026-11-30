@@ -1,0 +1,61 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#create-the-user",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Create the User",
+    "requestBlock": 4,
+    "responseBlock": 8,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta creates a user that already exists and expects a 409 error body.",
+  "request": {
+    "method": "POST",
+    "path": "/scim/v2/Users",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    },
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "userName": "aino.virtanen@example.test",
+      "name": {
+        "givenName": "Aino",
+        "familyName": "Virtanen"
+      },
+      "emails": [
+        {
+          "primary": true,
+          "value": "aino.virtanen@example.test",
+          "type": "work"
+        }
+      ],
+      "displayName": "Aino Virtanen",
+      "locale": "fi-FI",
+      "externalId": "00uZZ9k2mqHn7Ds4Xe51",
+      "groups": [],
+      "password": "t3st-Pw!",
+      "active": true
+    }
+  },
+  "response": {
+    "status": 409,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:Error"
+      ],
+      "detail": "Duplicate record found",
+      "status": 409
+    }
+  },
+  "expect": {
+    "status": 409,
+    "fields": {
+      "$.schemas[0]": "urn:ietf:params:scim:api:messages:2.0:Error",
+      "$.status": "409",
+      "$.detail": "<present>"
+    },
+    "notes": "The source gives only the 409 response; the request is the create request again. RFC 7644 section 3.12 says status is a string, so we expect \"409\" although the Okta example shows the integer."
+  }
+}

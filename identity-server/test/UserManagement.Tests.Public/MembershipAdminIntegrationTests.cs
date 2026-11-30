@@ -30,16 +30,16 @@ public sealed class MembershipAdminIntegrationTests : IAsyncLifetime, IAsyncDisp
 
     private async Task<RoleId> CreateRoleAsync()
     {
-        var name = RoleName.Create($"role-{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}");
-        var result = await _roleAdmin.CreateAsync(new Role { Name = name }, _ct);
+        var name = $"role-{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}";
+        var result = await _roleAdmin.CreateAsync(new CreateRole { Name = name }, _ct);
         result.IsSuccess.ShouldBeTrue();
         return result.Id!.Value;
     }
 
     private async Task<GroupId> CreateGroupAsync()
     {
-        var name = GroupName.Create($"group-{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}");
-        var result = await _groupAdmin.CreateAsync(new Group { Name = name }, _ct);
+        var name = $"group-{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}";
+        var result = await _groupAdmin.CreateAsync(new CreateGroup { Name = name }, _ct);
         result.IsSuccess.ShouldBeTrue();
         return result.Id!.Value;
     }
@@ -260,7 +260,7 @@ public sealed class MembershipAdminIntegrationTests : IAsyncLifetime, IAsyncDisp
         result.Results.ShouldContain(m => m.SubjectId == subjectId);
     }
     [Fact]
-    public async Task get_members_in_role_reports_has_prev_results_correctly_across_pages()
+    public async Task get_members_in_role_reports_has_previous_results_correctly_across_pages()
     {
         var roleId = await CreateRoleAsync();
         for (var i = 0; i < 3; i++)
@@ -269,11 +269,11 @@ public sealed class MembershipAdminIntegrationTests : IAsyncLifetime, IAsyncDisp
         }
 
         var page1 = await _membership.GetMembersInRoleAsync(roleId, DataRange.FromPage(1, 2), _ct);
-        page1.HasPrevResults.ShouldBeFalse();
+        page1.HasPreviousResults.ShouldBeFalse();
         page1.HasNextResults.ShouldBeTrue();
 
         var page2 = await _membership.GetMembersInRoleAsync(roleId, DataRange.FromPage(2, 2), _ct);
-        page2.HasPrevResults.ShouldBeTrue();
+        page2.HasPreviousResults.ShouldBeTrue();
     }
 
     [Fact]

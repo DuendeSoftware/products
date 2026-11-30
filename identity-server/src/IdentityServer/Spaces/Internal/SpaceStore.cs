@@ -104,8 +104,8 @@ internal sealed class SpaceStore(
             return null;
         }
 
-        var config = await spaceRepository.MapToConfigurationAsync(dso, ct);
-        return config.ToSpace();
+        var config = await spaceRepository.MapToConfigurationAsync(dso, default, ct);
+        return config.ToSpace(dso.SpaceId);
     }
 
     public async Task<Space?> TryGetSpaceByPoolId(PoolId poolId, Ct ct)
@@ -122,7 +122,10 @@ internal sealed class SpaceStore(
             return null;
         }
 
-        var config = await spaceRepository.MapToConfigurationAsync(dso, ct);
-        return config.ToSpace();
+        // The DSO cached here doesn't carry the storage timestamps. The resulting SpaceConfiguration
+        // is converted to the runtime Space model below, which doesn't expose Created/LastUpdated, so
+        // the placeholder EntityTimestamps default is never observed by an admin caller.
+        var config = await spaceRepository.MapToConfigurationAsync(dso, default, ct);
+        return config.ToSpace(dso.SpaceId);
     }
 }

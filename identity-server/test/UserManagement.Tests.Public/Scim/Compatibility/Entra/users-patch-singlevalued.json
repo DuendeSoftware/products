@@ -1,0 +1,60 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#update-user-single-valued-properties",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Update User [Single-valued properties]",
+    "licence": "MIT"
+  },
+  "scenario": "Entra changes the userName of an existing user with a path-based Replace.",
+  "request": {
+    "method": "PATCH",
+    "path": "/Users/5171a35d82074e068ce2",
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+      ],
+      "Operations": [
+        {
+          "op": "Replace",
+          "path": "userName",
+          "value": "5b50642d-79fc-4410-9e90-4c077cdd1a59@testuser.com"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "id": "5171a35d82074e068ce2",
+      "externalId": "aa1eca08-7179-4eeb-a0be-a519f7e5cd1a",
+      "meta": {
+        "resourceType": "User",
+        "created": "2018-03-27T19:59:26.000Z",
+        "lastModified": "2018-03-27T19:59:26.000Z"
+      },
+      "userName": "5b50642d-79fc-4410-9e90-4c077cdd1a59@testuser.com",
+      "name": {
+        "formatted": "givenName familyName",
+        "familyName": "familyName",
+        "givenName": "givenName"
+      },
+      "active": true,
+      "emails": [
+        {
+          "value": "Test_User_11bb11bb-cc22-dd33-ee44-55ff55ff55ff@testuser.com",
+          "type": "work",
+          "primary": true
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.userName": "5b50642d-79fc-4410-9e90-4c077cdd1a59@testuser.com"
+    }
+  }
+}

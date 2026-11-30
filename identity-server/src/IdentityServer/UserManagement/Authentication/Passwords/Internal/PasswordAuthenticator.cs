@@ -19,6 +19,7 @@ namespace Duende.UserManagement.Authentication.Passwords.Internal;
 internal sealed class PasswordAuthenticator(
     UserAuthenticatorsRepository authenticatorsRepo,
     UserProfileRepository profileRepo,
+    ActiveUserGuard activeUserGuard,
     IAuthenticationAttemptPolicy attemptPolicy,
     ILogger<PasswordAuthenticator> logger,
     IOptions<UserAuthenticationOptions> options,
@@ -73,7 +74,6 @@ internal sealed class PasswordAuthenticator(
 
             if (result.Authenticated)
             {
-                logger.PasswordAuthenticationSucceeded(LogLevel.Information, code, value);
                 authenticatorsRecord.Value.UserAuthenticators.ResetFailedAttempts(key);
 
                 if (result.NeedsRehash)
@@ -119,6 +119,15 @@ internal sealed class PasswordAuthenticator(
         {
             return PasswordAuthenticationResult.Failure.Instance;
         }
+
+        // Refuse inactive users after verification, and before the expiration check so that an
+        // inactive user is never returned as Expired (which carries the subject ID).
+        if (!await activeUserGuard.IsAllowedAsync(authenticatorsRecord.Value.UserAuthenticators.SubjectId, logger, ct))
+        {
+            return PasswordAuthenticationResult.Failure.Instance;
+        }
+
+        logger.PasswordAuthenticationSucceeded(LogLevel.Information, code, value);
 
         return CheckExpiration(authenticatorsRecord.Value.UserAuthenticators, options.Value.Passwords.MaxAgeDays, timeProvider.GetUtcNow());
     }

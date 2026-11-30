@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Duende.UserManagement.Scim.Internal.Endpoints.Bulk;
@@ -64,9 +65,16 @@ internal static class ScimBulkPayloadLimit
         }
     }
 
-    private static Task WritePayloadTooLargeAsync(HttpContext context, int maxPayloadSize) =>
-        ScimResults.Error(
+    private static Task WritePayloadTooLargeAsync(HttpContext context, int maxPayloadSize)
+    {
+        var detail = $"The size of the bulk operation exceeds the maxPayloadSize ({maxPayloadSize}).";
+        ScimDiagnosticsFilter.LogFailure(
+            context,
+            context.RequestServices.GetRequiredService<ILogger<ScimDiagnosticsFilter>>(),
             StatusCodes.Status413PayloadTooLarge,
-            $"The size of the bulk operation exceeds the maxPayloadSize ({maxPayloadSize}).")
-        .ExecuteAsync(context);
+            null,
+            detail);
+
+        return ScimResults.Error(StatusCodes.Status413PayloadTooLarge, detail).ExecuteAsync(context);
+    }
 }

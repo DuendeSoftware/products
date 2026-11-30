@@ -21,6 +21,31 @@ public sealed class ApiScopeExtendedPropertiesTests : IAsyncLifetime
     private readonly Ct _ct = TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task complex_attribute_sub_values_are_loaded_with_their_schema_types()
+    {
+        var admin = _fixture.ApiScopeAdmin;
+        var scope = new CreateApiScope { Name = $"scope_{Guid.NewGuid():N}" };
+        var on = new DateOnly(2026, 1, 1);
+        var at = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        scope.ExtendedProperties.Set(TestApiScopeAttributes.Item.Code, (IReadOnlyDictionary<string, object>)new Dictionary<string, object>
+        {
+            ["count"] = 3,
+            ["on"] = on,
+            ["at"] = at
+        });
+        var createResult = await admin.CreateAsync(scope, _ct);
+        createResult.IsSuccess.ShouldBeTrue($"Create failed: {createResult}");
+
+        var getResult = await admin.GetAsync(createResult.Id!, _ct);
+
+        getResult.Item!.ExtendedProperties.TryGet(TestApiScopeAttributes.Item.Code, out var attr).ShouldBeTrue();
+        var item = attr.ShouldBeOfType<AttributeValue<IReadOnlyDictionary<string, object>>>().TypedValue;
+        item["count"].ShouldBe(3);
+        item["on"].ShouldBe(on);
+        item["at"].ShouldBe(at);
+    }
+
+    [Fact]
     public async Task create_with_unknown_attribute_returns_validation_error()
     {
         var admin = _fixture.ApiScopeAdmin;

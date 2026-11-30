@@ -4,7 +4,6 @@
 #nullable enable
 
 using Duende.IdentityServer.DataExtensions;
-using Duende.IdentityServer.DataExtensions.Internal.Storage;
 using Duende.IdentityServer.Internal;
 using Duende.IdentityServer.Models;
 using Duende.Spaces.Internal.Licensing;
@@ -22,43 +21,43 @@ internal sealed class SpaceAdmin(
     SpacesLicenseValidator licenseValidator) : ISpaceAdmin
 {
     /// <inheritdoc/>
-    public async Task<SaveResult<SpaceId>> CreateAsync(CreateSpaceConfiguration configuration, Ct ct)
+    public async Task<SaveResult<SpaceId>> CreateAsync(CreateSpace space, Ct ct)
     {
         EnsureLicensed();
 
-        var nameError = ValidateName(configuration.Name);
+        var nameError = ValidateName(space.Name);
         if (nameError is not null)
         {
             return SaveResult.Failure<SpaceId>(nameError);
         }
 
-        if (configuration.PoolId is { } poolId && poolId.Value <= 0)
+        if (space.PoolId is { } poolId && poolId.Value <= 0)
         {
             return SaveResult.Failure<SpaceId>(StorageError.ValidationFailed(
                 "Pool ID must be a positive integer. Pool 0 is reserved for the default space.", "PoolId"));
         }
 
-        var validationError = ValidatePatterns(configuration.MatchPatterns);
+        var validationError = ValidatePatterns(space.MatchPatterns);
         if (validationError is not null)
         {
             return SaveResult.Failure<SpaceId>(validationError);
         }
 
-        var extendedProperties = configuration.ExtendedProperties ?? new AttributeValueCollection();
+        var extendedProperties = space.ExtendedProperties ?? new AttributeValueCollection();
         var schemaError = await ValidateExtendedPropertiesAsync(extendedProperties, ct);
         if (schemaError is not null)
         {
             return SaveResult.Failure<SpaceId>(schemaError);
         }
 
-        var uniquenessError = await CheckPatternUniquenessAsync(configuration.MatchPatterns, excludeSpaceId: null, ct);
+        var uniquenessError = await CheckPatternUniquenessAsync(space.MatchPatterns, excludeSpaceId: null, ct);
         if (uniquenessError is not null)
         {
             return SaveResult.Failure<SpaceId>(uniquenessError);
         }
 
-        var createResult = await repository.CreateAsync(configuration.Name, configuration.MatchPatterns,
-            configuration.PoolId, extendedProperties, ct);
+        var createResult = await repository.CreateAsync(space.Name, space.Enabled, space.MatchPatterns,
+            space.PoolId, extendedProperties, ct);
         if (createResult.IsSuccess)
         {
             await ValidateSpaceCountAsync(ct);
@@ -75,7 +74,7 @@ internal sealed class SpaceAdmin(
     }
 
     /// <inheritdoc/>
-    public async Task<SaveResult<SpaceId>> UpdateAsync(SpaceId id, SpaceConfiguration space,
+    public async Task<SaveResult<SpaceId>> UpdateAsync(SpaceId id, UpdateSpace space,
         DataVersion expectedVersion, Ct ct)
     {
         EnsureLicensed();
@@ -92,17 +91,10 @@ internal sealed class SpaceAdmin(
             return SaveResult.Failure<SpaceId>(validationError);
         }
 
-        // PoolId is immutable via UpdateAsync
         var existing = await repository.GetByIdRawAsync(id, ct);
         if (!existing.Found)
         {
             return SaveResult.Failure<SpaceId>(StorageError.NotFound("space", id.Value.ToString()));
-        }
-
-        if (space.PoolId.Value != existing.Item.PoolId.Value)
-        {
-            return SaveResult.Failure<SpaceId>(StorageError.ValidationFailed(
-                "PoolId cannot be changed after creation.", "PoolId"));
         }
 
         // A deleted space's match patterns remain reserved until purge (see IsPatternRegisteredAsync).
@@ -123,7 +115,7 @@ internal sealed class SpaceAdmin(
                 "MatchPatterns"));
         }
 
-        var extendedProperties = EavMapper.ToMutableCollection(space.ExtendedProperties ?? []);
+        var extendedProperties = space.ExtendedProperties ?? new AttributeValueCollection();
         var schemaError = await ValidateExtendedPropertiesAsync(extendedProperties, ct);
         if (schemaError is not null)
         {
@@ -140,7 +132,7 @@ internal sealed class SpaceAdmin(
             }
         }
 
-        return (await repository.UpdateAsync(space, extendedProperties, expectedVersion.Value, ct)).ToModel();
+        return (await repository.UpdateAsync(id, space, extendedProperties, expectedVersion.Value, ct)).ToModel();
     }
 
     /// <inheritdoc/>
@@ -174,6 +166,12 @@ internal sealed class SpaceAdmin(
             {
                 return SaveResult.Failure<SpaceId>(uniquenessError);
             }
+
+            var schemaError = await ValidateExtendedPropertiesAsync(existing.Item.ExtendedProperties ?? new AttributeValueCollection(), ct);
+            if (schemaError is not null)
+            {
+                return SaveResult.Failure<SpaceId>(schemaError);
+            }
         }
 
         var result = await repository.UndeleteAsync(id, ct);
@@ -196,7 +194,24 @@ internal sealed class SpaceAdmin(
     public async Task<QueryResult<SpaceListItem>> QueryAsync(QueryRequest<SpaceFilter, SpaceSortField> request, Ct ct)
     {
         EnsureLicensed();
-        return (await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.ToStorage(), ct))).ToModel(request.Range);
+        return (await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.Filter, request.Sort, request.Range.ToStorage(), ct))).ToModel(request.Range);
+    }
+
+    /// <inheritdoc/>
+    public async Task<GetResult<SpaceConfiguration>> GetByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        EnsureLicensed();
+        ArgumentNullException.ThrowIfNull(code);
+        ArgumentNullException.ThrowIfNull(value);
+
+        var result = await repository.TryReadByAttributeAsync(code, value, ct);
+        if (result is null)
+        {
+            return GetResult.NotFound<SpaceConfiguration>();
+        }
+
+        var (dso, version, timestamps) = result.Value;
+        return GetResult.Found(await repository.MapToConfigurationAsync(dso, timestamps, ct), (DataVersion)version);
     }
 
     private void EnsureLicensed()
@@ -247,24 +262,15 @@ internal sealed class SpaceAdmin(
             return StorageError.ValidationFailed(string.Join("; ", errors), "ExtendedProperties");
         }
 
-        // Space extended properties only support scalar attribute types.
-        // Reject any values that are not one of the supported scalar types.
-        foreach (var attribute in extendedProperties)
+        if (Duende.IdentityServer.Stores.Storage.ExtendedAttributeStorage.ValidateIndexable(SchemaId.Space, schema, extendedProperties) is { } indexError)
         {
-            if (attribute is not (AttributeValue<string> or AttributeValue<int> or AttributeValue<bool>
-                or AttributeValue<decimal> or AttributeValue<DateOnly> or AttributeValue<DateTimeOffset>))
-            {
-                return StorageError.ValidationFailed(
-                    $"Attribute '{attribute.Code}' has an unsupported type. " +
-                    "Space extended properties only support scalar types (string, integer, boolean, decimal, date, datetime).",
-                    "ExtendedProperties");
-            }
+            return indexError;
         }
 
         return null;
     }
 
-    private static StorageError? ValidatePatterns(IReadOnlyList<SpaceMatchPattern> patterns)
+    private static StorageError? ValidatePatterns(List<SpaceMatchPattern> patterns)
     {
         if (patterns.Count == 0)
         {

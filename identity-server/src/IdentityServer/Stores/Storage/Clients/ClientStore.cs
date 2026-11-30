@@ -4,7 +4,6 @@
 #nullable enable
 
 using System.Runtime.CompilerServices;
-using Duende.IdentityServer.Admin.Clients;
 using Duende.IdentityServer.Models;
 using Microsoft.Extensions.Logging;
 
@@ -47,15 +46,14 @@ internal sealed class ClientStore(
         while (true)
         {
             var range = StorageDataRange.FromPage(pageNumber, PageSize);
-            var request = StorageQueryRequest.Create<ClientFilter, ClientSortField>(range);
-            var result = await repository.QueryAsync(request, ct);
+            var result = await repository.QueryAsync(null, null, range, ct);
 
-            var scopeNamesByClient = await repository.GetAllowedScopeNamesByClientIdsAsync(result.Items.Select(dso => dso.Id), ct);
+            var scopeNamesByClient = await repository.GetAllowedScopeNamesByClientIdsAsync(result.Items.Select(item => item.Dso.Id), ct);
 
-            foreach (var dso in result.Items)
+            foreach (var item in result.Items)
             {
                 clientCount++;
-                yield return MapToClient(dso, scopeNamesByClient.GetValueOrDefault(dso.Id) ?? []);
+                yield return MapToClient(item.Dso, scopeNamesByClient.GetValueOrDefault(item.Dso.Id) ?? []);
             }
 
             if (!result.HasMoreData)
@@ -90,6 +88,7 @@ internal sealed class ClientStore(
         RequireDPoP = dso.RequireDPoP,
         DPoPValidationMode = (DPoPTokenExpirationValidationMode)dso.DPoPValidationMode,
         DPoPClockSkew = TimeSpan.FromTicks(dso.DPoPClockSkewTicks),
+        MaxPrivateKeyJwtLifetime = dso.MaxPrivateKeyJwtLifetime,
 
         // Consent
         RequireConsent = dso.RequireConsent,

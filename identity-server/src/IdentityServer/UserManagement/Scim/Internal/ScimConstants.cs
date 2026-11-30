@@ -62,6 +62,9 @@ internal static class ScimConstants
         internal const string SortBy = "sortBy";
         internal const string SortOrder = "sortOrder";
         internal const string Count = "count";
+        internal const string Cursor = "cursor";
+        internal const string NextCursor = "nextCursor";
+        internal const string PreviousCursor = "previousCursor";
         internal const string Password = "password";
         internal const string AttributesParam = "attributes";
         internal const string ExcludedAttributes = "excludedAttributes";
@@ -110,6 +113,13 @@ internal static class ScimConstants
     /// Lowercase because AttributeName only accepts lowercase names.
     /// </summary>
     internal const string ExternalIdAttributeName = "externalid";
+
+    /// <summary>
+    /// The SCIM "active" attribute name. A profile attribute stored under this name (e.g. defined
+    /// by a host's custom schema) is never used as the resource's active state; the native
+    /// active flag always wins.
+    /// </summary>
+    internal const string ActiveAttributeName = "active";
 
     /// <summary>SCIM attribute data types (RFC 7643 §2.3).</summary>
     internal static class DataTypes
@@ -179,5 +189,8 @@ internal static class ScimConstants
         internal const string InvalidPath = "invalidPath";
         internal const string NoTarget = "noTarget";
         internal const string InvalidValue = "invalidValue";
+        internal const string InvalidCount = "invalidCount";
+        internal const string InvalidCursor = "invalidCursor";
+        internal const string ExpiredCursor = "expiredCursor";
     }
 }

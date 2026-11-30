@@ -36,6 +36,13 @@ public sealed class ScimOptions
     public int MaxResults { get; set; } = 200;
 
     /// <summary>
+    /// How long a SCIM cursor remains valid.
+    /// Defaults to one hour. Fractional seconds are rounded up to whole seconds.
+    /// Must be positive and at most <see cref="int.MaxValue"/> seconds; validated at startup.
+    /// </summary>
+    public TimeSpan CursorTimeout { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>
     /// Maximum number of group members included in a single group response.
     /// When a group has more members than this limit, the members array is truncated
     /// and a warning is logged. Callers can use <c>excludedAttributes=members</c> to

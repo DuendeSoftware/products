@@ -17,5 +17,11 @@ public enum ClientSortField
     ClientName,
 
     /// <summary>Sort by enabled status.</summary>
-    Enabled
+    Enabled,
+
+    /// <summary>Sort by when the client was first saved.</summary>
+    Created,
+
+    /// <summary>Sort by the time of the last successful save of the client, whether or not any value changed.</summary>
+    LastUpdated
 }

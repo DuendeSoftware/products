@@ -17,5 +17,11 @@ public enum SamlServiceProviderSortField
     DisplayName,
 
     /// <summary>Sort by enabled status.</summary>
-    Enabled
+    Enabled,
+
+    /// <summary>Sort by when the SAML service provider was first saved.</summary>
+    Created,
+
+    /// <summary>Sort by the time of the last successful save of the SAML service provider, whether or not any value changed.</summary>
+    LastUpdated
 }

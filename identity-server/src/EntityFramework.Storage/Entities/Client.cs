@@ -65,6 +65,7 @@ public class Client
     public int DeviceCodeLifetime { get; set; } = 300;
 
     public int? CibaLifetime { get; set; }
+    public int? MaxPrivateKeyJwtLifetime { get; set; }
     public int? PollingInterval { get; set; }
 
     public bool? CoordinateLifetimeWithUserSession { get; set; }

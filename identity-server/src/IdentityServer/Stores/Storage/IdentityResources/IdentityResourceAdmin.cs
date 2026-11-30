@@ -56,6 +56,7 @@ internal sealed class IdentityResourceAdmin(
             ScopeNameBatchOutcomeKind.Success => SaveResult.Success<IdentityResourceId>(id.Value, (DataVersion)(1)),
             ScopeNameBatchOutcomeKind.AlreadyExists =>
                 SaveResult.Failure<IdentityResourceId>(StorageError.AlreadyExists("identity_resource", resource.Name)),
+            ScopeNameBatchOutcomeKind.AttributeConflict => SaveResult.Failure<IdentityResourceId>(result.Error!),
             ScopeNameBatchOutcomeKind.NameTakenByOtherKind =>
                 SaveResult.Failure<IdentityResourceId>(StorageError.AlreadyExists("api_scope", resource.Name)),
             _ => throw new InvalidOperationException($"Unexpected ScopeNameBatchOutcomeKind: {result.Kind}")
@@ -70,9 +71,9 @@ internal sealed class IdentityResourceAdmin(
             return GetResult.NotFound<IdentityResourceConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var schema = await schemaStore.GetAsync(SchemaId.IdentityResource, ct);
-        return GetResult.Found(MapToConfiguration(dso, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<GetResult<IdentityResourceConfiguration>> GetByNameAsync(string name, Ct ct)
@@ -83,9 +84,25 @@ internal sealed class IdentityResourceAdmin(
             return GetResult.NotFound<IdentityResourceConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var schema = await schemaStore.GetAsync(SchemaId.IdentityResource, ct);
-        return GetResult.Found(MapToConfiguration(dso, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, schema, timestamps), (DataVersion)(version));
+    }
+
+    public async Task<GetResult<IdentityResourceConfiguration>> GetByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        ArgumentNullException.ThrowIfNull(value);
+
+        var result = await repository.TryReadByAttributeAsync(code, value, ct);
+        if (result is null)
+        {
+            return GetResult.NotFound<IdentityResourceConfiguration>();
+        }
+
+        var (dso, version, timestamps) = result.Value;
+        var schema = await schemaStore.GetAsync(SchemaId.IdentityResource, ct);
+        return GetResult.Found(MapToConfiguration(dso, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<SaveResult<IdentityResourceId>> UpdateAsync(IdentityResourceId id, UpdateIdentityResource resource, DataVersion expectedVersion, Ct ct)
@@ -127,6 +144,7 @@ internal sealed class IdentityResourceAdmin(
             ScopeNameBatchOutcomeKind.DoesNotExist => SaveResult.Failure<IdentityResourceId>(StorageError.NotFound("identity_resource", idValue.ToString())),
             ScopeNameBatchOutcomeKind.AlreadyExists =>
                 SaveResult.Failure<IdentityResourceId>(StorageError.AlreadyExists("identity_resource", resource.Name)),
+            ScopeNameBatchOutcomeKind.AttributeConflict => SaveResult.Failure<IdentityResourceId>(result.Error!),
             ScopeNameBatchOutcomeKind.NameTakenByOtherKind =>
                 SaveResult.Failure<IdentityResourceId>(StorageError.AlreadyExists("api_scope", resource.Name)),
             _ => throw new InvalidOperationException($"Unexpected ScopeNameBatchOutcomeKind: {result.Kind}")
@@ -189,8 +207,8 @@ internal sealed class IdentityResourceAdmin(
 
     public async Task<QueryResult<IdentityResourceListItem>> QueryAsync(QueryRequest<IdentityResourceFilter, IdentityResourceSortField> request, Ct ct)
     {
-        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.ToStorage(), ct));
-        return result.ConvertTo(MapToListItem).ToModel(request.Range);
+        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.Filter, request.Sort, request.Range.ToStorage(), ct));
+        return result.ConvertTo(item => MapToListItem(item.Dso, item.Timestamps)).ToModel(request.Range);
     }
 
     private async Task<StorageError?> ValidateExtendedPropertiesAsync(AttributeValueCollection extendedProperties, Ct ct)
@@ -205,6 +223,11 @@ internal sealed class IdentityResourceAdmin(
         if (!extendedProperties.TryValidateAgainst(schema, out var errors))
         {
             return StorageError.ValidationFailed(string.Join("; ", errors));
+        }
+
+        if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.IdentityResource, schema, extendedProperties) is { } indexError)
+        {
+            return indexError;
         }
 
         return null;
@@ -256,7 +279,7 @@ internal sealed class IdentityResourceAdmin(
             ExtendedAttributeValues = EavMapper.ToDsoList(extendedProperties)
         };
 
-    private static IdentityResourceConfiguration MapToConfiguration(IdentityResourceDso.V1 dso, IReadOnlyAttributeSchema? schema) =>
+    private static IdentityResourceConfiguration MapToConfiguration(IdentityResourceDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             Name = dso.Name,
@@ -267,16 +290,20 @@ internal sealed class IdentityResourceAdmin(
             Required = dso.Required,
             Emphasize = dso.Emphasize,
             UserClaims = new List<string>(dso.UserClaims),
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList()
+            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList(),
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 
-    private static IdentityResourceListItem MapToListItem(IdentityResourceDso.V1 dso) =>
+    private static IdentityResourceListItem MapToListItem(IdentityResourceDso.V1 dso, EntityTimestamps timestamps) =>
         new()
         {
             Id = dso.Id,
             Name = dso.Name,
             DisplayName = dso.DisplayName,
             Enabled = dso.Enabled,
-            Description = dso.Description
+            Description = dso.Description,
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 }

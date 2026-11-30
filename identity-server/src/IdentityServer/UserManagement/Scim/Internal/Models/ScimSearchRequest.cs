@@ -4,11 +4,15 @@
 #nullable enable
 
 using System.Text.Json.Serialization;
+using System.Text.Json;
 
 namespace Duende.UserManagement.Scim.Internal.Models;
 
 internal sealed record ScimSearchRequest
 {
+    private string? _cursor;
+    private int? _startIndex;
+
     [JsonPropertyName(ScimConstants.Attributes.Schemas)]
     public string[]? Schemas { get; init; }
 
@@ -22,10 +26,35 @@ internal sealed record ScimSearchRequest
     public string? SortOrder { get; init; }
 
     [JsonPropertyName(ScimConstants.Attributes.StartIndex)]
-    public int? StartIndex { get; init; }
+    public int? StartIndex
+    {
+        get => _startIndex;
+        init
+        {
+            _startIndex = value;
+            HasStartIndex = true;
+        }
+    }
 
     [JsonPropertyName(ScimConstants.Attributes.Count)]
-    public int? Count { get; init; }
+    public JsonElement? Count { get; init; }
+
+    [JsonPropertyName(ScimConstants.Attributes.Cursor)]
+    public string? Cursor
+    {
+        get => _cursor;
+        init
+        {
+            _cursor = value;
+            HasCursor = true;
+        }
+    }
+
+    [JsonIgnore]
+    internal bool HasStartIndex { get; private init; }
+
+    [JsonIgnore]
+    internal bool HasCursor { get; private init; }
 
     [JsonPropertyName(ScimConstants.Attributes.AttributesParam)]
     public string[]? Attributes { get; init; }

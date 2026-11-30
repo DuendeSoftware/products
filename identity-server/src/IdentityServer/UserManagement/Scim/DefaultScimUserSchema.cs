@@ -39,6 +39,10 @@ public static class DefaultScimUserSchema
     public static AttributeDefinition UserName { get; } =
         Scalar("userName", "Unique identifier for the User, typically used by the user to directly authenticate.", CoreGroup, 0, isQueryable: true, isRequired: true, isUnique: true);
 
+    /// <summary>An identifier for the User as defined by the provisioning client.</summary>
+    public static AttributeDefinition ExternalId { get; } =
+        Scalar("externalId", "An identifier for the User as defined by the provisioning client.", CoreGroup, 8, isQueryable: true);
+
     /// <summary>The components of the user's real name.</summary>
     public static AttributeDefinition Name { get; } =
         Complex("name", "The components of the user's real name.", NameType(), NameGroup, 0);
@@ -74,10 +78,6 @@ public static class DefaultScimUserSchema
     /// <summary>The User's time zone in the IANA time zone database format.</summary>
     public static AttributeDefinition Timezone { get; } =
         Scalar("timezone", "The User's time zone in the IANA time zone database format.", CoreGroup, 6);
-
-    /// <summary>Indicates the User's administrative status.</summary>
-    public static AttributeDefinition Active { get; } =
-        Scalar("active", "Indicates the User's administrative status.", CoreGroup, 7, ScalarDataType.Boolean, isQueryable: true);
 
     /// <summary>Email addresses for the User.</summary>
     public static AttributeDefinition Emails { get; } =
@@ -117,6 +117,7 @@ public static class DefaultScimUserSchema
     public static IReadOnlyList<AttributeDefinition> AttributeDefinitions { get; } = Array.AsReadOnly<AttributeDefinition>(
     [
         UserName,
+        ExternalId,
         Name,
         DisplayName,
         NickName,
@@ -126,7 +127,6 @@ public static class DefaultScimUserSchema
         PreferredLanguage,
         Locale,
         Timezone,
-        Active,
         Emails,
         PhoneNumbers,
         Ims,

@@ -418,7 +418,7 @@ public sealed class ServerSideSessionStoreTests : IAsyncLifetime
 
         result.Results.Count.ShouldBe(0);
         result.HasNextResults.ShouldBeFalse();
-        result.HasPrevResults.ShouldBeFalse();
+        result.HasPreviousResults.ShouldBeFalse();
     }
 
     [Fact]
@@ -454,7 +454,7 @@ public sealed class ServerSideSessionStoreTests : IAsyncLifetime
 
         page1.Results.Count.ShouldBe(2);
         page1.HasNextResults.ShouldBeTrue();
-        page1.HasPrevResults.ShouldBeFalse();
+        page1.HasPreviousResults.ShouldBeFalse();
 
         // Fetch page 2
         var page2 = await store.QuerySessionsAsync(_ct, new SessionQuery
@@ -465,7 +465,7 @@ public sealed class ServerSideSessionStoreTests : IAsyncLifetime
         });
 
         page2.Results.Count.ShouldBe(2);
-        page2.HasPrevResults.ShouldBeTrue();
+        page2.HasPreviousResults.ShouldBeTrue();
     }
 
     [Fact]
@@ -503,7 +503,7 @@ public sealed class ServerSideSessionStoreTests : IAsyncLifetime
             RequestPriorResults = true
         });
 
-        backToPage1.HasPrevResults.ShouldBeFalse();
+        backToPage1.HasPreviousResults.ShouldBeFalse();
     }
 
     [Fact]
@@ -559,9 +559,9 @@ public sealed class ServerSideSessionStoreTests : IAsyncLifetime
 
         // Verify pagination flags
         backToPage2.HasNextResults.ShouldBeTrue();
-        backToPage2.HasPrevResults.ShouldBeTrue();
+        backToPage2.HasPreviousResults.ShouldBeTrue();
         backToPage1.HasNextResults.ShouldBeTrue();
-        backToPage1.HasPrevResults.ShouldBeFalse();
+        backToPage1.HasPreviousResults.ShouldBeFalse();
 
         // Verify the forward token from backToPage1 is usable — navigating forward should return page2
         var forwardFromPage1 = await store.QuerySessionsAsync(_ct, new SessionQuery
@@ -623,7 +623,7 @@ public sealed class ServerSideSessionStoreTests : IAsyncLifetime
 
         forwardToPage3.Results.Select(r => r.Key).ShouldBe(page3.Results.Select(r => r.Key));
         forwardToPage3.HasNextResults.ShouldBeFalse();
-        forwardToPage3.HasPrevResults.ShouldBeTrue();
+        forwardToPage3.HasPreviousResults.ShouldBeTrue();
     }
 
     [Fact]
@@ -644,7 +644,7 @@ public sealed class ServerSideSessionStoreTests : IAsyncLifetime
         }
 
         var page = await store.QuerySessionsAsync(_ct, new SessionQuery { SubjectId = subjectId, CountRequested = 2 });
-        page.HasPrevResults.ShouldBeFalse();
+        page.HasPreviousResults.ShouldBeFalse();
         var forward = page.Results.Select(r => r.Key).ToList();
         while (page.HasNextResults)
         {
@@ -658,7 +658,7 @@ public sealed class ServerSideSessionStoreTests : IAsyncLifetime
         }
 
         var backward = page.Results.Select(r => r.Key).ToList();
-        while (page.HasPrevResults)
+        while (page.HasPreviousResults)
         {
             page = await store.QuerySessionsAsync(_ct, new SessionQuery
             {
@@ -696,7 +696,7 @@ public sealed class ServerSideSessionStoreTests : IAsyncLifetime
         });
 
         beforePage1.Results.Select(r => r.Key).ShouldBe(page1.Results.Select(r => r.Key));
-        beforePage1.HasPrevResults.ShouldBeFalse();
+        beforePage1.HasPreviousResults.ShouldBeFalse();
         beforePage1.HasNextResults.ShouldBeTrue();
     }
 

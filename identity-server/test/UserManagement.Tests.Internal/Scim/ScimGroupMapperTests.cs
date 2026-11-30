@@ -21,7 +21,9 @@ public sealed class ScimGroupMapperTests
         var groupListDto = new GroupListItem
         {
             Id = groupId,
-            Name = GroupName.Create("Engineers")
+            Name = GroupName.Create("Engineers"),
+            Created = DateTimeOffset.UtcNow,
+            LastUpdated = DateTimeOffset.UtcNow
         };
 
         var resource = ScimGroupMapper.MapToResource(groupListDto, null, 1, BaseUrl, GroupsRoute);
@@ -42,7 +44,9 @@ public sealed class ScimGroupMapperTests
         var groupListDto = new GroupListItem
         {
             Id = groupId,
-            Name = GroupName.Create("Marketing")
+            Name = GroupName.Create("Marketing"),
+            Created = DateTimeOffset.UtcNow,
+            LastUpdated = DateTimeOffset.UtcNow
         };
 
         var resource = ScimGroupMapper.MapToResource(groupListDto, null, BaseUrl, GroupsRoute);
@@ -60,7 +64,9 @@ public sealed class ScimGroupMapperTests
         var groupListDto = new GroupListItem
         {
             Id = groupId,
-            Name = GroupName.Create("WithMembers")
+            Name = GroupName.Create("WithMembers"),
+            Created = DateTimeOffset.UtcNow,
+            LastUpdated = DateTimeOffset.UtcNow
         };
 
         var members = new List<ScimGroupMember>
@@ -106,7 +112,9 @@ public sealed class ScimGroupMapperTests
         var groupListDto = new GroupListItem
         {
             Id = groupId,
-            Name = GroupName.Create("Empty")
+            Name = GroupName.Create("Empty"),
+            Created = DateTimeOffset.UtcNow,
+            LastUpdated = DateTimeOffset.UtcNow
         };
 
         var resource = ScimGroupMapper.MapToResource(

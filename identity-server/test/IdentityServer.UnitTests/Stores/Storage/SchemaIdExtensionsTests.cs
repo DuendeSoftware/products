@@ -41,4 +41,31 @@ public class SchemaIdExtensionsTests
 
         exception.ParamName.ShouldBe("type");
     }
+
+    [Theory]
+    [InlineData("oidc")]
+    [InlineData("saml")]
+    [InlineData("custom")]
+    public void try_get_identity_provider_type_extracts_type_from_idp_schema(string type)
+    {
+        var schemaId = SchemaId.BuildIdentityProviderId(type);
+
+        var found = SchemaIdExtensions.TryGetIdentityProviderType(schemaId, out var extracted);
+
+        found.ShouldBeTrue();
+        extracted.ShouldBe(type);
+    }
+
+    [Fact]
+    public void try_get_identity_provider_type_returns_false_for_non_idp_schema()
+    {
+        var found = SchemaIdExtensions.TryGetIdentityProviderType(SchemaId.Client, out var extracted);
+
+        found.ShouldBeFalse();
+        extracted.ShouldBe("");
+    }
+
+    [Fact]
+    public void try_get_identity_provider_type_returns_false_for_idp_prefix_with_empty_type() =>
+        SchemaIdExtensions.TryGetIdentityProviderType(SchemaId.Create("idp:"), out _).ShouldBeFalse();
 }

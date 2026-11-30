@@ -70,10 +70,17 @@ public sealed record AttributeValue<T> : AttributeValue
         TypedValue = value switch
         {
             IReadOnlyDictionary<string, object> dict => (T)(object)new ReadOnlyDictionary<string, object>(
-                new Dictionary<string, object>(dict)),
+                new Dictionary<string, object>(dict, GetKeyComparer(dict))),
             IReadOnlyList<object> list => (T)(object)list.ToList().AsReadOnly(),
             _ => value
         };
+
+    // Schema property names are case-insensitive, so the copy compares keys case-insensitively, as the code that
+    // reads complex values does. Keys that differ only in letter case keep the default comparer, so no key is lost.
+    private static IEqualityComparer<string> GetKeyComparer(IReadOnlyDictionary<string, object> source) =>
+        source.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() == source.Count
+            ? StringComparer.OrdinalIgnoreCase
+            : EqualityComparer<string>.Default;
 
     /// <summary>
     ///     Gets the strongly-typed value.

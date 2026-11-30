@@ -7,6 +7,8 @@ using System.Text.Json;
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.DataExtensions.Internal;
 using Duende.UserManagement.Scim.Internal.Endpoints.Users;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Duende.UserManagement.Scim.Internal;
 
@@ -20,7 +22,7 @@ internal static class ScimRequestMapper
     private static readonly HashSet<string> KnownTopLevelFields =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            "schemas", "id", "externalid", "username", "meta", "password"
+            "schemas", "id", "externalid", "username", "meta", "password", "groups", "active"
         };
 
     /// <summary>
@@ -36,10 +38,17 @@ internal static class ScimRequestMapper
         internal ValidatedAttributeValueCollection? Attributes { get; private set; }
         internal string? Password { get; private set; }
 
+        /// <summary>
+        /// The requested active state, taken from the native "active" attribute. Null means the
+        /// request omitted it; the caller then applies the active-by-default convention.
+        /// </summary>
+        internal bool? IsActive { get; private set; }
+
         internal static MappingResult Success(
             ValidatedAttributeValueCollection attributes,
-            string? password) =>
-            new() { IsSuccess = true, Attributes = attributes, Password = password };
+            string? password,
+            bool? isActive) =>
+            new() { IsSuccess = true, Attributes = attributes, Password = password, IsActive = isActive };
         internal static MappingResult Failure(string detail) =>
             new() { IsSuccess = false, ErrorDetail = detail };
 
@@ -51,12 +60,16 @@ internal static class ScimRequestMapper
     /// Maps a <see cref="ScimUserRequest"/> to domain objects.
     /// Returns an error result if validation fails or attributes cannot be mapped.
     /// </summary>
-    internal static MappingResult Map(ScimUserRequest request, IReadOnlyAttributeSchema? schema)
+    internal static MappingResult Map(ScimUserRequest request, IReadOnlyAttributeSchema? schema, ILogger? logger = null)
     {
+        logger ??= NullLogger.Instance;
+
         // Build the attribute collection
         var collection = schema is not null
             ? new AttributeValueCollection(schema)
             : new AttributeValueCollection(AttributeSchemaFactory.Empty);
+
+        LogUndefinedAttributes(request, schema, logger);
 
         var userName = request.UserName;
         if (userName is not null)
@@ -79,7 +92,8 @@ internal static class ScimRequestMapper
                             ScimConstants.ErrorTypes.InvalidValue);
                     }
 
-                    collection.Set(userNameCode, userName);
+                    collection.Set(userNameDef.Code, userName);
+                    logger.ScimAttributeMapped(LogLevel.Trace, ScimConstants.Attributes.UserName, userNameDef.Code);
                 }
                 else
                 {
@@ -90,15 +104,45 @@ internal static class ScimRequestMapper
             }
         }
 
-        // Handle externalId — store as schema attribute "externalid"
         var externalId = request.ExternalId;
-        if (externalId is not null && schema is not null)
+        if (externalId is not null)
         {
-            if (AttributeCode.TryCreate(ScimConstants.ExternalIdAttributeName, out var extIdName))
+            if (schema is null
+                || !AttributeCode.TryCreate(ScimConstants.ExternalIdAttributeName, out var extIdName)
+                || !schema.AttributeDefinitions.TryGetValue(extIdName, out var extIdDefinition))
             {
-                if (schema.AttributeDefinitions.ContainsKey(extIdName))
+                return MappingResult.Failure(
+                    "externalId is not defined in the schema.",
+                    ScimConstants.ErrorTypes.InvalidValue);
+            }
+
+            collection.Set(extIdDefinition.Code, externalId);
+            logger.ScimAttributeMapped(LogLevel.Trace, ScimConstants.Attributes.ExternalId, extIdDefinition.Code);
+        }
+
+        // Native "active" state: not a profile attribute, extracted here instead of mapped below.
+        bool? isActive = null;
+        if (request.AdditionalAttributes is not null)
+        {
+            var activeEntry = request.AdditionalAttributes
+                .FirstOrDefault(kvp => string.Equals(kvp.Key, "active", StringComparison.OrdinalIgnoreCase));
+            if (activeEntry.Key is not null)
+            {
+                if (activeEntry.Value.ValueKind == JsonValueKind.Null)
                 {
-                    collection.Set(extIdName, externalId);
+                    // RFC 7643 §2.5: "null" makes the attribute unassigned; the caller applies
+                    // the active-by-default convention, same as when the request omits it.
+                    isActive = null;
+                }
+                else if (!TryParseLenientBoolean(activeEntry.Value, out var parsedActive))
+                {
+                    return MappingResult.Failure(
+                        "active must be a boolean value.",
+                        ScimConstants.ErrorTypes.InvalidValue);
+                }
+                else
+                {
+                    isActive = parsedActive;
                 }
             }
         }
@@ -111,21 +155,24 @@ internal static class ScimRequestMapper
                 // Skip known top-level fields
                 if (KnownTopLevelFields.Contains(kvp.Key))
                 {
+                    logger.ScimAttributeIgnored(LogLevel.Trace, kvp.Key, "read-only or reserved SCIM attribute");
                     continue;
                 }
 
-                if (!AttributeCode.TryCreate(kvp.Key, out var attrName))
+                // AttributeCode trims, so a padded name would otherwise be stored under the name it was padded from.
+                var nameHasWhitespace = kvp.Key.Any(char.IsWhiteSpace);
+                if (nameHasWhitespace || !AttributeCode.TryCreate(kvp.Key, out var attrName))
                 {
                     return MappingResult.Failure(
                         $"Unknown or invalid attribute name: '{kvp.Key}'.",
-                        ScimConstants.ErrorTypes.InvalidPath);
+                        ScimConstants.ErrorTypes.InvalidValue);
                 }
 
                 if (!schema.AttributeDefinitions.TryGetValue(attrName, out var definition))
                 {
                     return MappingResult.Failure(
                         $"Attribute '{kvp.Key}' is not defined in the schema.",
-                        ScimConstants.ErrorTypes.InvalidPath);
+                        ScimConstants.ErrorTypes.InvalidValue);
                 }
 
                 var mapResult = MapJsonElement(kvp.Value, definition, definition, collection);
@@ -133,6 +180,8 @@ internal static class ScimRequestMapper
                 {
                     return mapResult;
                 }
+
+                logger.ScimAttributeMapped(LogLevel.Trace, kvp.Key, attrName);
             }
         }
         else if (request.AdditionalAttributes is not null && schema is null)
@@ -145,11 +194,63 @@ internal static class ScimRequestMapper
             {
                 return MappingResult.Failure(
                     $"Attribute '{firstUnknown}' is not defined in the schema.",
-                    ScimConstants.ErrorTypes.InvalidPath);
+                    ScimConstants.ErrorTypes.InvalidValue);
             }
         }
 
-        return MappingResult.Success(collection.Validate(), request.Password);
+        return MappingResult.Success(collection.Validate(), request.Password, isActive);
+    }
+
+    private static void LogUndefinedAttributes(
+        ScimUserRequest request,
+        IReadOnlyAttributeSchema? schema,
+        ILogger logger)
+    {
+        if (!logger.IsEnabled(LogLevel.Information))
+        {
+            return;
+        }
+
+        List<string> undefinedAttributes = [];
+
+        if (request.UserName is not null &&
+            (schema is null ||
+                !AttributeCode.TryCreate(ScimConstants.UserNameAttributeName, out var userNameCode) ||
+                !schema.AttributeDefinitions.ContainsKey(userNameCode)))
+        {
+            undefinedAttributes.Add(ScimConstants.Attributes.UserName);
+        }
+
+        if (request.ExternalId is not null &&
+            (schema is null ||
+                !AttributeCode.TryCreate(ScimConstants.ExternalIdAttributeName, out var externalIdCode) ||
+                !schema.AttributeDefinitions.ContainsKey(externalIdCode)))
+        {
+            undefinedAttributes.Add(ScimConstants.Attributes.ExternalId);
+        }
+
+        if (request.AdditionalAttributes is not null)
+        {
+            foreach (var attributeName in request.AdditionalAttributes.Keys)
+            {
+                if (KnownTopLevelFields.Contains(attributeName))
+                {
+                    continue;
+                }
+
+                if (schema is null ||
+                    !AttributeCode.TryCreate(attributeName, out var attributeCode) ||
+                    !schema.AttributeDefinitions.ContainsKey(attributeCode))
+                {
+                    undefinedAttributes.Add(attributeName);
+                }
+            }
+        }
+
+        if (undefinedAttributes.Count > 0)
+        {
+            logger.ScimUndefinedAttributes(LogLevel.Information, string.Join(", ", undefinedAttributes));
+        }
     }
 
     private static MappingResult? MapJsonElement(
@@ -330,7 +431,7 @@ internal static class ScimRequestMapper
     /// Converts a <see cref="JsonElement"/> to the CLR value appropriate for the given <see cref="AttributeType"/>.
     /// Returns null on type mismatch.
     /// </summary>
-    private static object? ConvertJsonValueByType(JsonElement element, AttributeType attributeType) =>
+    internal static object? ConvertJsonValueByType(JsonElement element, AttributeType attributeType) =>
         attributeType switch
         {
             ComplexAttributeType complexType when element.ValueKind == JsonValueKind.Object =>

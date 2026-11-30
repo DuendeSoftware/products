@@ -641,4 +641,349 @@ public static class EavMapperTests
         var value = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyList<object>>();
         value!.Count.ShouldBe(2);
     }
+
+    [Fact]
+    public static void to_attribute_values_nested_dictionary_uses_case_insensitive_comparer()
+    {
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("givenName")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("name"),
+            AttributeType = complexType,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""{"givenName":"Alice"}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("name", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var dict = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        dict!["GIVENNAME"].ShouldBe("Alice");
+        dict["givenname"].ShouldBe("Alice");
+    }
+
+    [Fact]
+    public static void to_attribute_values_duplicate_exact_json_property_names_keep_the_first_value()
+    {
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("givenName")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("name"),
+            AttributeType = complexType,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""{"givenName":"First","givenName":"Second"}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("name", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var dict = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        dict!.Count.ShouldBe(1);
+        dict["givenName"].ShouldBe("First");
+    }
+
+    [Fact]
+    public static void to_attribute_values_duplicate_case_variant_json_property_names_keep_the_first_one()
+    {
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("givenName")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("name"),
+            AttributeType = complexType,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse(
+            """{"givenName":"First","GIVENNAME":"Second","GIVENNAME":"Third"}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("name", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var dict = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        dict!.Count.ShouldBe(1);
+        dict["givenName"].ShouldBe("First");
+    }
+
+    [Fact]
+    public static void to_attribute_values_duplicate_non_exact_json_property_names_keep_the_first_one_when_no_exact_match_exists()
+    {
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("givenName")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("name"),
+            AttributeType = complexType,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""{"GIVENNAME":"First","GIVENNAME":"Second"}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("name", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var dict = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        dict!.Count.ShouldBe(1);
+        dict.Values.Single().ShouldBe("First");
+    }
+
+    [Fact]
+    public static void to_attribute_values_duplicate_json_property_names_nested_inside_a_list_element_do_not_throw()
+    {
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("givenName")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("names"),
+            AttributeType = new ListAttributeType(complexType),
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""[{"givenName":"First","givenName":"Second"}]""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("names", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var list = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyList<object>>();
+        var entry = list!.Single().ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        entry!["givenName"].ShouldBe("First");
+    }
+
+    [Fact]
+    public static void normalize_json_element_does_not_throw_for_duplicate_object_property_names()
+    {
+        var json = JsonDocument.Parse("""{"a":"first","a":"second"}""").RootElement;
+
+        var result = EavMapper.NormalizeJsonElement(json);
+
+        var dict = result.ShouldBeAssignableTo<IReadOnlyDictionary<string, object?>>();
+        dict!["a"].ShouldBe("second");
+    }
+
+    [Fact]
+    public static void to_attribute_values_drops_overflowing_double_for_top_level_decimal()
+    {
+        var schema = SchemaWith(ScalarDef("amount", ScalarDataType.Decimal));
+        var json = JsonDocument.Parse("1e100").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("amount", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        result.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public static void to_attribute_values_drops_overflowing_double_for_nested_decimal_property_and_still_reads_entity()
+    {
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("amount")] = ComplexAttributeProperty.Of(ScalarDataType.Decimal)
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("price"),
+            AttributeType = complexType,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""{"amount":1e100}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("price", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        result.Count.ShouldBe(1);
+        var dict = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        dict!.ShouldNotContainKey("amount");
+    }
+
+    [Fact]
+    public static void to_attribute_values_unknown_nested_properties_keep_the_first_stored_case_variant()
+    {
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("givenName")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("name"),
+            AttributeType = complexType,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""{"foo":"first","FOO":"second","givenName":"Alice"}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("name", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var dict = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        dict!["foo"].ShouldBe("first");
+    }
+
+    [Fact]
+    public static void to_attribute_values_duplicate_keys_in_a_nested_complex_property_keep_the_first_value()
+    {
+        var detailsType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("givenName")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var outerType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("details")] = ComplexAttributeProperty.Of(detailsType)
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("person"),
+            AttributeType = outerType,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""{"details":{"givenName":"First","givenName":"Second"}}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("person", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var outer = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        var details = outer!["details"].ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        details!["givenName"].ShouldBe("First");
+    }
+
+    [Fact]
+    public static void to_attribute_values_duplicate_keys_in_a_complex_list_entry_under_a_complex_property_keep_the_first_value()
+    {
+        var itemType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("givenName")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var outerType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("items")] = ComplexAttributeProperty.Of(new ListAttributeType(itemType))
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("container"),
+            AttributeType = outerType,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""{"items":[{"givenName":"First","givenName":"Second"}]}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("container", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var outer = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        var items = outer!["items"].ShouldBeAssignableTo<IReadOnlyList<object>>();
+        var entry = items!.Single().ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        entry!["givenName"].ShouldBe("First");
+    }
+
+    [Fact]
+    public static void to_attribute_values_drops_double_at_the_positive_decimal_overflow_boundary()
+    {
+        var schema = SchemaWith(ScalarDef("amount", ScalarDataType.Decimal));
+        var dsos = new List<AttributeValueDso.V1> { new("amount", (double)decimal.MaxValue) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        result.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public static void to_attribute_values_drops_double_at_the_negative_decimal_overflow_boundary()
+    {
+        var schema = SchemaWith(ScalarDef("amount", ScalarDataType.Decimal));
+        var dsos = new List<AttributeValueDso.V1> { new("amount", (double)decimal.MinValue) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        result.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public static void to_attribute_values_keeps_double_just_inside_the_decimal_range()
+    {
+        var schema = SchemaWith(ScalarDef("amount", ScalarDataType.Decimal));
+        var dsos = new List<AttributeValueDso.V1> { new("amount", 1.5d) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        result.Count.ShouldBe(1);
+        result[0].UntypedValue.ShouldBe(1.5m);
+    }
+
+    [Fact]
+    public static void to_attribute_values_nested_complex_value_is_read_only()
+    {
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("city")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var outerComplex = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("address")] = ComplexAttributeProperty.Of(complexType)
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("person"),
+            AttributeType = outerComplex,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""{"address":{"city":"Berlin"}}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("person", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var outer = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        var nested = (IDictionary<string, object>)outer!["address"];
+        nested.IsReadOnly.ShouldBeTrue();
+    }
+
+    [Fact]
+    public static void to_attribute_values_nested_list_value_is_read_only()
+    {
+        var outerComplex = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("tags")] = ComplexAttributeProperty.Of(new ListAttributeType(new ScalarAttributeType(ScalarDataType.String)))
+        });
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("item"),
+            AttributeType = outerComplex,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""{"tags":["a","b"]}""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("item", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var outer = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        var nested = (IList<object>)outer!["tags"];
+        nested.IsReadOnly.ShouldBeTrue();
+    }
+
+    [Fact]
+    public static void to_attribute_values_json_array_keeps_explicit_null_entries_like_the_clr_list_path()
+    {
+        var listType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String));
+        var schema = SchemaWith(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("tags"),
+            AttributeType = listType,
+            Description = AttributeDescription.Create("test")
+        });
+        var json = JsonDocument.Parse("""["a",null,"b"]""").RootElement;
+        var dsos = new List<AttributeValueDso.V1> { new("tags", json) };
+
+        var result = EavMapper.ToAttributeValues(dsos, schema).ToList();
+
+        var list = result[0].UntypedValue.ShouldBeAssignableTo<IReadOnlyList<object>>();
+        list!.Count.ShouldBe(3);
+        list[0].ShouldBe("a");
+        list[1].ShouldBeNull();
+        list[2].ShouldBe("b");
+    }
 }

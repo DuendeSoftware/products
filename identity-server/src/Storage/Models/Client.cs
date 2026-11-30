@@ -358,6 +358,18 @@ public class Client : IConnectedApplication
     public int? CibaLifetime { get; set; }
 
     /// <summary>
+    /// Gets or sets the maximum lifetime, in seconds, for this client's
+    /// <c>private_key_jwt</c> client assertions.
+    /// </summary>
+    /// <remarks>
+    /// The value is in seconds. The default is <see langword="null"/>, which uses
+    /// <c>IdentityServerOptions.MaxPrivateKeyJwtLifetime</c>. A value here overrides the
+    /// global value, in both directions (it can be tighter or looser). The value must be
+    /// greater than 0.
+    /// </remarks>
+    public int? MaxPrivateKeyJwtLifetime { get; set; }
+
+    /// <summary>
     /// Gets or sets the maximum polling interval for this client in the CIBA
     /// and Device Code flows. If this client polls more frequently than the
     /// polling interval during those flows, it will receive a <c>slow_down</c> error

@@ -74,9 +74,9 @@ public sealed class ScimRequestMapperTests : IAsyncLifetime
     {
         await AddDefinitionAsync(new AttributeDefinition
         {
-            Code = AttributeCode.Create("active"),
+            Code = AttributeCode.Create("enabled"),
             AttributeType = new ScalarAttributeType(ScalarDataType.Boolean),
-            Description = AttributeDescription.Create("Active flag")
+            Description = AttributeDescription.Create("Enabled flag")
         });
         var schema = await GetSchemaAsync();
 
@@ -85,7 +85,7 @@ public sealed class ScimRequestMapperTests : IAsyncLifetime
             Schemas = [ScimConstants.UserSchemaUrn],
             AdditionalAttributes = new Dictionary<string, JsonElement>
             {
-                ["active"] = JsonDocument.Parse("true").RootElement
+                ["enabled"] = JsonDocument.Parse("true").RootElement
             }
         };
 
@@ -93,7 +93,7 @@ public sealed class ScimRequestMapperTests : IAsyncLifetime
 
         result.IsSuccess.ShouldBeTrue();
         _ = result.Attributes.ShouldNotBeNull();
-        result.Attributes.TryGet(AttributeCode.Create("active"), out var attr).ShouldBeTrue();
+        result.Attributes.TryGet(AttributeCode.Create("enabled"), out var attr).ShouldBeTrue();
         _ = attr.ShouldNotBeNull();
         attr!.UntypedValue.ShouldBe(true);
     }
@@ -109,9 +109,9 @@ public sealed class ScimRequestMapperTests : IAsyncLifetime
     {
         await AddDefinitionAsync(new AttributeDefinition
         {
-            Code = AttributeCode.Create("active"),
+            Code = AttributeCode.Create("enabled"),
             AttributeType = new ScalarAttributeType(ScalarDataType.Boolean),
-            Description = AttributeDescription.Create("Active flag")
+            Description = AttributeDescription.Create("Enabled flag")
         });
         var schema = await GetSchemaAsync();
 
@@ -120,7 +120,7 @@ public sealed class ScimRequestMapperTests : IAsyncLifetime
             Schemas = [ScimConstants.UserSchemaUrn],
             AdditionalAttributes = new Dictionary<string, JsonElement>
             {
-                ["active"] = JsonDocument.Parse(json).RootElement
+                ["enabled"] = JsonDocument.Parse(json).RootElement
             }
         };
 
@@ -128,7 +128,7 @@ public sealed class ScimRequestMapperTests : IAsyncLifetime
 
         result.IsSuccess.ShouldBeTrue();
         _ = result.Attributes.ShouldNotBeNull();
-        result.Attributes.TryGet(AttributeCode.Create("active"), out var attr).ShouldBeTrue();
+        result.Attributes.TryGet(AttributeCode.Create("enabled"), out var attr).ShouldBeTrue();
         _ = attr.ShouldNotBeNull();
         attr!.UntypedValue.ShouldBe(expected);
     }
@@ -138,9 +138,9 @@ public sealed class ScimRequestMapperTests : IAsyncLifetime
     {
         await AddDefinitionAsync(new AttributeDefinition
         {
-            Code = AttributeCode.Create("active"),
+            Code = AttributeCode.Create("enabled"),
             AttributeType = new ScalarAttributeType(ScalarDataType.Boolean),
-            Description = AttributeDescription.Create("Active flag")
+            Description = AttributeDescription.Create("Enabled flag")
         });
         var schema = await GetSchemaAsync();
 
@@ -149,7 +149,7 @@ public sealed class ScimRequestMapperTests : IAsyncLifetime
             Schemas = [ScimConstants.UserSchemaUrn],
             AdditionalAttributes = new Dictionary<string, JsonElement>
             {
-                ["active"] = JsonDocument.Parse("\"yes\"").RootElement
+                ["enabled"] = JsonDocument.Parse("\"yes\"").RootElement
             }
         };
 

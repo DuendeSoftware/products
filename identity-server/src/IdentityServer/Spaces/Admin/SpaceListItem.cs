@@ -29,4 +29,10 @@ public sealed record SpaceListItem
 
     /// <summary>Whether the space is logically deleted.</summary>
     public bool IsDeleted { get; init; }
+
+    /// <summary>When the space was first saved.</summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>The time of the last successful save of the space, whether or not any value changed.</summary>
+    public required DateTimeOffset LastUpdated { get; init; }
 }

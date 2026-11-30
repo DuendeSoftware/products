@@ -13,13 +13,23 @@ internal sealed record ScimListResponse<T>
     public string[] Schemas { get; init; } = [ScimConstants.ListResponseSchemaUrn];
 
     [JsonPropertyName(ScimConstants.Attributes.TotalResults)]
-    public required int TotalResults { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TotalResults { get; init; }
 
     [JsonPropertyName(ScimConstants.Attributes.StartIndex)]
-    public required int StartIndex { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? StartIndex { get; init; }
 
     [JsonPropertyName(ScimConstants.Attributes.ItemsPerPage)]
     public required int ItemsPerPage { get; init; }
+
+    [JsonPropertyName(ScimConstants.Attributes.NextCursor)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextCursor { get; init; }
+
+    [JsonPropertyName(ScimConstants.Attributes.PreviousCursor)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PreviousCursor { get; init; }
 
     [JsonPropertyName(ScimConstants.Attributes.Resources)]
     public required IReadOnlyList<T> Resources { get; init; }

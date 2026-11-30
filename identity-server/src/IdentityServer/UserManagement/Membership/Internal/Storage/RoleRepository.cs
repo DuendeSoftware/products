@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using Duende.IdentityServer.Internal;
 using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Operations;
@@ -47,7 +48,7 @@ internal sealed class RoleRepository(IPartitionedStorageFactory partitionedStora
     }
 
     // Read by RoleId (DSK lookup)
-    internal async Task<(Role Role, int Version)?> TryReadAsync(RoleId id, Ct ct)
+    internal async Task<(Role Role, int Version, EntityTimestamps Timestamps)?> TryReadAsync(RoleId id, Ct ct)
     {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
         var result = await partitionedStorage.TryReadAsync(
@@ -55,12 +56,12 @@ internal sealed class RoleRepository(IPartitionedStorageFactory partitionedStora
             DataStorageKey.Create(RoleIdDskV1.Create(id)),
             ct);
         return result.Found
-            ? (ToEntity(result.Dso, result.Id.Value), result.Version.Value)
+            ? (ToEntity(result.Dso, result.Id.Value), result.Version.Value, EntityTimestamps.From(result))
             : null;
     }
 
     // Read by Name
-    internal async Task<(Role Role, int Version)?> TryReadAsync(RoleName name, Ct ct)
+    internal async Task<(Role Role, int Version, EntityTimestamps Timestamps)?> TryReadAsync(RoleName name, Ct ct)
     {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
         var result = await partitionedStorage.TryReadAsync(
@@ -68,7 +69,7 @@ internal sealed class RoleRepository(IPartitionedStorageFactory partitionedStora
             DataStorageKey.Create(RoleNameDskV1.Create(name)),
             ct);
         return result.Found
-            ? (ToEntity(result.Dso, result.Id.Value), result.Version.Value)
+            ? (ToEntity(result.Dso, result.Id.Value), result.Version.Value, EntityTimestamps.From(result))
             : null;
     }
 
@@ -98,16 +99,36 @@ internal sealed class RoleRepository(IPartitionedStorageFactory partitionedStora
             ct);
     }
 
+    private const string NoSchemaReason = "Roles have no extended attributes.";
+
+    internal static readonly AdminQueryModel<RoleSortField> QueryModel = new(
+        "role",
+        new Dictionary<string, Field>
+        {
+            [RoleQueryFields.Name] = SearchFieldDefinitions.Name,
+            [RoleQueryFields.Description] = SearchFieldDefinitions.Description,
+        },
+        field => field switch
+        {
+            RoleSortField.Name => SearchFieldDefinitions.Name,
+            RoleSortField.Description => SearchFieldDefinitions.Description,
+            RoleSortField.Created => SystemFields.CreatedAtField,
+            RoleSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+            _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown sort field")
+        });
+
     // Query
-    internal async Task<QueryResult<Role>> QueryAsync(
-        RoleFilter? filter,
-        SortBy.SortByField<RoleSortField>? sort,
+    internal async Task<QueryResult<(Role Role, EntityTimestamps Timestamps)>> QueryAsync(
+        Duende.IdentityServer.Models.FilterBy<RoleFilter>? filterBy,
+        Duende.IdentityServer.Models.SortBy<RoleSortField>? sortBy,
         DataRange? range,
         Ct ct)
     {
         var queryPartitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
-        var queryFilter = BuildFilter(filter);
-        var sortParam = BuildSort(sort);
+        var queryFilter = filterBy?.SearchExpressionValue is { } expression
+            ? QueryModel.TranslateExpression(expression, schema: null, NoSchemaReason)
+            : BuildFilter(filterBy?.FilterValue);
+        var sortParam = QueryModel.ResolveSort(sortBy, schema: null, new SortParameter(SearchFieldDefinitions.Name), NoSchemaReason);
         var dataRange = range ?? DataRange.FromPage(1, DataRangeSize.Default);
 
         var result = await queryPartitionedStorage.QueryAsync(
@@ -117,7 +138,7 @@ internal sealed class RoleRepository(IPartitionedStorageFactory partitionedStora
             dataRange,
             ct);
 
-        return result.ConvertTo(e => ToEntity(e.Value));
+        return result.ConvertTo(e => (ToEntity(e.Value), EntityTimestamps.From(e)));
     }
 
     // Mapping: Entity to DSO
@@ -157,11 +178,11 @@ internal sealed class RoleRepository(IPartitionedStorageFactory partitionedStora
     private static SearchFieldCollection GetSearchFields(Role entity)
     {
         var builder = new SearchFieldsBuilder()
-            .Add(SearchFieldDefinitions.Name.Path, entity.Name.Value);
+            .Add(SearchFieldDefinitions.Name, entity.Name.Value);
 
         if (entity.Description is { } description)
         {
-            _ = builder.Add(SearchFieldDefinitions.Description.Path, description.Value);
+            _ = builder.Add(SearchFieldDefinitions.Description, description.Value);
         }
 
         return builder.Build();
@@ -203,29 +224,5 @@ internal sealed class RoleRepository(IPartitionedStorageFactory partitionedStora
             result = result.And(expressions[i]);
         }
         return result;
-    }
-
-    private static SortParameter BuildSort(SortBy.SortByField<RoleSortField>? sort)
-    {
-        if (sort is null)
-        {
-            return new SortParameter(SearchFieldDefinitions.Name);
-        }
-
-        Field field = sort.Field switch
-        {
-            RoleSortField.Name => SearchFieldDefinitions.Name,
-            RoleSortField.Description => SearchFieldDefinitions.Description,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Field, "Unknown sort field")
-        };
-
-        var direction = sort.Direction switch
-        {
-            StorageSortDirection.Ascending => StorageSortDirection.Ascending,
-            StorageSortDirection.Descending => StorageSortDirection.Descending,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Direction, "Unknown sort direction")
-        };
-
-        return new SortParameter(field, direction);
     }
 }

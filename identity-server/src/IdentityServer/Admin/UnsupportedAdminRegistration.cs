@@ -12,7 +12,7 @@ namespace Duende.IdentityServer.Admin;
 /// configuration store does not provide an admin implementation.
 /// </summary>
 /// <remarks>
-/// Only Duende.Storage-backed registration (<c>AddStorage()</c>) provides working admin
+/// Only Duende.Storage-backed configuration (<c>AddStorage(...)</c> together with <c>AddConfigurationStorage()</c>) provides working admin
 /// services. When configuration data is served from an in-memory or Entity Framework store,
 /// the admin interfaces are registered as throwing stubs so that attempting to resolve or use
 /// them fails with a clear, actionable message instead of a generic "no service registered"
@@ -35,5 +35,5 @@ public static class UnsupportedAdminRegistration
         where TAdmin : class =>
         services.AddTransient<TAdmin>(_ => throw new NotSupportedException(
             $"{typeof(TAdmin).Name} is not supported when using {storeDescription}. " +
-            "Admin services are only available when configuration is registered via AddStorage()."));
+            "Admin services are only available when configuration is stored with Duende Storage: call AddStorage(...) to register the database and AddConfigurationStorage() to register the configuration stores and admin services."));
 }

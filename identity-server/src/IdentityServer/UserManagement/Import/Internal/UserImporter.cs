@@ -3,8 +3,8 @@
 
 #nullable enable
 
-using Duende.Storage;
 using Duende.IdentityServer.DataExtensions;
+using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Operations;
 using Duende.UserManagement.Authentication.Internal;
@@ -87,6 +87,13 @@ internal sealed class UserImporter(
                 logger.RecordValidationFailed(LogLevel.Debug, membershipError);
                 return Fail(record.SubjectId, membershipError);
             }
+        }
+
+        if (record.ProfileAttributes is not null &&
+            UserProfileRepository.ValidateAttributes(schema, record.ProfileAttributes) is { } attributeError)
+        {
+            logger.RecordValidationFailed(LogLevel.Debug, attributeError);
+            return Fail(record.SubjectId, attributeError);
         }
 
         // 2. Attempt atomic batch create with retry loop
@@ -192,7 +199,7 @@ internal sealed class UserImporter(
             {
                 foreach (var groupId in record.Memberships.Groups.Distinct())
                 {
-                    var (resolvedGroup, _) = await groupRepo.TryReadAsync(groupId, ct)
+                    var (resolvedGroup, _, _) = await groupRepo.TryReadAsync(groupId, ct)
                         ?? throw new InvalidOperationException($"Group '{groupId}' not found during import.");
                     operations.Add(LinkOperation.For(MembershipLinkDefinitions.MembershipGroup, userDsoId, resolvedGroup.StoreId));
                 }
@@ -202,7 +209,7 @@ internal sealed class UserImporter(
             {
                 foreach (var roleId in record.Memberships.DirectRoles.Distinct())
                 {
-                    var (resolvedRole, _) = await roleRepo.TryReadAsync(roleId, ct)
+                    var (resolvedRole, _, _) = await roleRepo.TryReadAsync(roleId, ct)
                         ?? throw new InvalidOperationException($"Role '{roleId}' not found during import.");
                     operations.Add(LinkOperation.For(MembershipLinkDefinitions.MembershipRole, userDsoId, resolvedRole.StoreId));
                 }
@@ -330,7 +337,7 @@ internal sealed class UserImporter(
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
             var existing = await profileRepo.TryReadAsync(subjectId, ct);
-            if (existing is not ({ } profile, var version))
+            if (existing is not ({ } profile, var version, _))
             {
                 return "Profile not found for merge.";
             }
@@ -357,6 +364,12 @@ internal sealed class UserImporter(
                     var error = string.Join("; ", errors);
                     logger.RecordValidationFailed(LogLevel.Debug, error);
                     return error;
+                }
+
+                if (UserProfileRepository.ValidateAttributes(schema, merged) is { } attributeError)
+                {
+                    logger.RecordValidationFailed(LogLevel.Debug, attributeError);
+                    return attributeError;
                 }
 
                 profile.ReplaceAttributes(new AttributeValueCollection(schema, merged).Validate());
@@ -550,7 +563,7 @@ internal sealed class UserImporter(
         {
             foreach (var groupId in import.Groups)
             {
-                var (resolvedGroup, _) = await groupRepo.TryReadAsync(groupId, ct)
+                var (resolvedGroup, _, _) = await groupRepo.TryReadAsync(groupId, ct)
                     ?? throw new InvalidOperationException($"Group '{groupId}' not found during import.");
                 _ = await partitionedStorage.LinkAsync(MembershipLinkDefinitions.MembershipGroup, userUuid, resolvedGroup.StoreId, [], ct);
             }
@@ -560,7 +573,7 @@ internal sealed class UserImporter(
         {
             foreach (var roleId in import.DirectRoles)
             {
-                var (resolvedRole, _) = await roleRepo.TryReadAsync(roleId, ct)
+                var (resolvedRole, _, _) = await roleRepo.TryReadAsync(roleId, ct)
                     ?? throw new InvalidOperationException($"Role '{roleId}' not found during import.");
                 _ = await partitionedStorage.LinkAsync(MembershipLinkDefinitions.MembershipRole, userUuid, resolvedRole.StoreId, [], ct);
             }

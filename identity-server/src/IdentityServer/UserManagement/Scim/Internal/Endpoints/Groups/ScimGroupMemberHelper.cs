@@ -4,9 +4,7 @@
 #nullable enable
 
 using Duende.IdentityServer.Models;
-using Duende.Storage;
 using Duende.UserManagement.Membership;
-using Duende.UserManagement.Membership.Internal.Storage;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
@@ -120,30 +118,6 @@ internal static partial class ScimGroupMemberHelper
         }
 
         return (subjectIds, null);
-    }
-
-    /// <summary>
-    /// Resolves member subject IDs to their store UUIDs, auto-creating memberships as needed.
-    /// </summary>
-    internal static async Task<(List<UuidV7>? Resolved, IResult? Error)> ResolveAndValidateMemberUuidsAsync(
-        MembershipRepository membershipRepository,
-        IReadOnlyList<UserSubjectId> subjectIds,
-        Ct ct)
-    {
-        var seen = new HashSet<UserSubjectId>();
-        var resolved = new List<UuidV7>(subjectIds.Count);
-        foreach (var subjectId in subjectIds)
-        {
-            if (!seen.Add(subjectId))
-            {
-                continue;
-            }
-
-            var userUuid = await membershipRepository.GetOrCreateUserUuidAsync(subjectId, ct);
-            resolved.Add(userUuid);
-        }
-
-        return (resolved, null);
     }
 
     [LoggerMessage(Level = LogLevel.Warning,

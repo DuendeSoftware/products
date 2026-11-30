@@ -261,6 +261,34 @@ public abstract class ClientStoreContractTests : IAsyncLifetime
             c.RedirectUris.ShouldBe(testClient.RedirectUris);
         });
     }
+
+    [Fact]
+    public async Task Max_private_key_jwt_lifetime_round_trips()
+    {
+        var clientWithValue = new Client
+        {
+            ClientId = $"max_private_key_jwt_lifetime_client_{Guid.NewGuid():N}",
+            MaxPrivateKeyJwtLifetime = 120
+        };
+        var clientWithNull = new Client
+        {
+            ClientId = $"max_private_key_jwt_lifetime_null_client_{Guid.NewGuid():N}",
+            MaxPrivateKeyJwtLifetime = null
+        };
+
+        await SeedClientAsync(clientWithValue);
+        await SeedClientAsync(clientWithNull);
+
+        await using var handle = CreateStore();
+
+        var withValue = await handle.Store.FindClientByIdAsync(clientWithValue.ClientId, _ct);
+        var withNull = await handle.Store.FindClientByIdAsync(clientWithNull.ClientId, _ct);
+
+        withValue.ShouldNotBeNull();
+        withValue.MaxPrivateKeyJwtLifetime.ShouldBe(120);
+        withNull.ShouldNotBeNull();
+        withNull.MaxPrivateKeyJwtLifetime.ShouldBeNull();
+    }
 }
 
 /// <summary>

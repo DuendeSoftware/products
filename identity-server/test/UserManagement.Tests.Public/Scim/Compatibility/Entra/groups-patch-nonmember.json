@@ -1,0 +1,33 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#update-group-non-member-attributes",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Update Group [Non-member attributes]",
+    "licence": "MIT"
+  },
+  "scenario": "Entra renames a group and expects 204 with no body.",
+  "request": {
+    "method": "PATCH",
+    "path": "/Groups/fa2ce26709934589afc5",
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+      ],
+      "Operations": [
+        {
+          "op": "Replace",
+          "path": "displayName",
+          "value": "1879db59-3bdf-4490-ad68-ab880a269474updatedDisplayName"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 204
+  },
+  "expect": {
+    "status": [200, 204],
+    "fields": {},
+    "notes": "Microsoft advises 204 for group PATCH (Entra tutorial); check with a real tenant. RFC 7644 3.5.2 allows 200 or 204, so both pass."
+  }
+}

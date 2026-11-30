@@ -1,0 +1,38 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility#flags-to-alter-the-scim-behavior",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility.md",
+    "section": "Flags to alter the SCIM behavior",
+    "label": "Requests made to remove a group member / Without feature flag",
+    "licence": "MIT"
+  },
+  "scenario": "Entra removes a member from a group, sending the request as it is without the aadOptscim062020 flag.",
+  "request": {
+    "method": "PATCH",
+    "path": "/Groups/{id}",
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+      ],
+      "Operations": [
+        {
+          "op": "Remove",
+          "path": "members",
+          "value": [
+            {
+              "value": "u1091"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": null,
+  "expect": {
+    "status": [200, 204],
+    "fields": {
+      "$.members[?(@.value=='u1091')]": "<absent>"
+    },
+    "notes": "expectation ours, from RFC 7644 section 3.5.2. The doc shows only the request body; method and path are ours (PATCH on the resource the attribute belongs to, id left as {id}). Microsoft advises 204 for group PATCH (Entra tutorial); check with a real tenant. RFC 7644 3.5.2 allows 200 or 204, so both pass."
+  }
+}

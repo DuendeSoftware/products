@@ -101,9 +101,9 @@ public static class DefaultSamlProviderSchema
                 IdpEntityId,
                 SingleSignOnServiceUrl,
                 SingleLogoutServiceUrl,
-                SigningCertificateBase64,
-                SpSigningCertificateBase64,
-                SpSigningCertificatePassword,
+                NotQueryable(SigningCertificateBase64),
+                NotQueryable(SpSigningCertificateBase64),
+                NotQueryable(SpSigningCertificatePassword),
                 BindingType,
                 SpEntityId,
                 AllowUnsolicitedAuthnResponse,
@@ -112,4 +112,7 @@ public static class DefaultSamlProviderSchema
                 AuthnRequestSigningBehavior
             ]
         };
+
+    // Certificates are too long to index and secrets must never be copied into the search index.
+    private static AttributeDefinition NotQueryable(AttributeDefinition definition) => definition with { IsQueryable = false };
 }

@@ -27,6 +27,7 @@ public interface IUserProfileSelfService
     /// <param name="attributes">The validated attribute values to store on the new profile.</param>
     /// <param name="ct">A cancellation token.</param>
     /// <returns>The newly created <see cref="UserProfile"/>, or <c>null</c> if the subject already exists.</returns>
+    /// <exception cref="ArgumentException">An attribute name, complex property name or list entry property name is not spelled exactly as in the schema, or a queryable string cannot be stored in the search index.</exception>
     Task<UserProfile?> TryCreateAsync(UserSubjectId subjectId, ValidatedAttributeValueCollection attributes, Ct ct);
 
     /// <summary>
@@ -46,5 +47,6 @@ public interface IUserProfileSelfService
     /// <param name="attributes">The validated attribute values to apply to the profile.</param>
     /// <param name="ct">A cancellation token.</param>
     /// <returns>The updated <see cref="UserProfile"/>, or <c>null</c> if the subject was not found.</returns>
+    /// <exception cref="ArgumentException">An attribute name, complex property name or list entry property name is not spelled exactly as in the schema, or a queryable string cannot be stored in the search index.</exception>
     Task<UserProfile?> TryUpdateAsync(UserSubjectId subjectId, ValidatedAttributeValueCollection attributes, Ct ct);
 }

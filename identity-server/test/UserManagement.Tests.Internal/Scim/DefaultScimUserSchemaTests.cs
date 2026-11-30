@@ -26,6 +26,7 @@ public sealed class DefaultScimUserSchemaTests
         schema.AttributeDefinitions.Keys.Select(code => code.Value).ShouldBe(
         [
             "userName",
+            "externalId",
             "name",
             "displayName",
             "nickName",
@@ -35,7 +36,6 @@ public sealed class DefaultScimUserSchemaTests
             "preferredLanguage",
             "locale",
             "timezone",
-            "active",
             "emails",
             "phoneNumbers",
             "ims",
@@ -65,7 +65,7 @@ public sealed class DefaultScimUserSchemaTests
         definitions["userName"].IsRequired.ShouldBeTrue();
         definitions["userName"].IsUnique.ShouldBeTrue();
         definitions.Where(pair => pair.Value.IsQueryable).Select(pair => pair.Key).ShouldBe(
-            ["userName", "displayName", "title", "userType", "active"],
+            ["userName", "externalId", "displayName", "title", "userType"],
             ignoreOrder: true);
     }
 

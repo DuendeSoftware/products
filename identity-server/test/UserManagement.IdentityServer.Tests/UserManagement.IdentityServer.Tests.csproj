@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <!-- TODO: Fix these in platform test code and remove suppressions -->
     <NoWarn>$(NoWarn);CA1305</NoWarn><!-- Specify IFormatProvider -->

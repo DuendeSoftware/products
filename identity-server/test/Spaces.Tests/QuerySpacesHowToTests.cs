@@ -1,12 +1,11 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using Duende.IdentityServer.Models;
 using Duende.Storage.Internal;
 using Duende.Storage.Schema;
 using Duende.Storage.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
-
-using Duende.IdentityServer.Models;
 
 namespace Duende.Spaces;
 
@@ -36,7 +35,7 @@ public sealed class QuerySpacesHowToTests : IAsyncLifetime
     private async Task CreateSpaceAsync(string name, string origin, bool enabled = true)
     {
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -47,7 +46,7 @@ public sealed class QuerySpacesHowToTests : IAsyncLifetime
         if (!enabled)
         {
             var getResult = await _admin.GetAsync(created.Id!, _ct);
-            var space = getResult.Item!;
+            var space = getResult.Item!.ToUpdate();
             space.Enabled = false;
             await _admin.UpdateAsync(created.Id!, space, getResult.Version!, _ct);
         }
@@ -174,7 +173,7 @@ public sealed class QuerySpacesHowToTests : IAsyncLifetime
 
         // begin-snippet: query-spaces-page-back
         // Paging backwards means re-requesting with the current page's PreviousToken when
-        // HasPrevResults is true. No explicit Sort is required: paging back works the same
+        // HasPreviousResults is true. No explicit Sort is required: paging back works the same
         // way for the default pool-ID order as it does for an explicit sort.
         var previousPage = await admin.QueryAsync(
             QueryRequest.Create<SpaceFilter, SpaceSortField>(
@@ -188,7 +187,7 @@ public sealed class QuerySpacesHowToTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task has_prev_results_is_false_on_the_first_page()
+    public async Task has_previous_results_is_false_on_the_first_page()
     {
         for (var i = 1; i <= 27; i++)
         {
@@ -197,7 +196,7 @@ public sealed class QuerySpacesHowToTests : IAsyncLifetime
 
         var page = await _admin.QueryAsync(QueryRequest.Create<SpaceFilter, SpaceSortField>(), _ct);
 
-        page.HasPrevResults.ShouldBeFalse();
+        page.HasPreviousResults.ShouldBeFalse();
     }
 
 #pragma warning disable IDE0022 // Use expression body for method: a block body is required so a begin-snippet/end-snippet pair can wrap only the statements, not the signature.
@@ -219,10 +218,10 @@ public sealed class QuerySpacesHowToTests : IAsyncLifetime
     public async Task is_deleted_filter_distinguishes_deleted_active_and_all_spaces()
     {
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Active", MatchPatterns = [new SpaceMatchPattern { Origin = "https://active.example.com" }] },
+            new CreateSpace { Name = "Active", MatchPatterns = [new SpaceMatchPattern { Origin = "https://active.example.com" }] },
             _ct);
         var toDelete = await _admin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Deleted", MatchPatterns = [new SpaceMatchPattern { Origin = "https://deleted.example.com" }] },
+            new CreateSpace { Name = "Deleted", MatchPatterns = [new SpaceMatchPattern { Origin = "https://deleted.example.com" }] },
             _ct);
         await _admin.DeleteAsync(toDelete.Id!, _ct);
 

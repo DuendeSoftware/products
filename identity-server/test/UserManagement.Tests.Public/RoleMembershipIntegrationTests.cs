@@ -30,16 +30,16 @@ public sealed class RoleMembershipIntegrationTests : IAsyncLifetime
 
     private async Task<(RoleId Id, DataVersion Version)> CreateRole(string? nameSuffix = null)
     {
-        var name = RoleName.Create($"role-{Interlocked.Increment(ref _counter)}-{nameSuffix ?? Guid.NewGuid().ToString("N")}");
-        var result = await _roleAdmin.CreateAsync(new Role { Name = name }, _ct);
+        var name = $"role-{Interlocked.Increment(ref _counter)}-{nameSuffix ?? Guid.NewGuid().ToString("N")}";
+        var result = await _roleAdmin.CreateAsync(new CreateRole { Name = name }, _ct);
         result.IsSuccess.ShouldBeTrue();
         return (result.Id!.Value, result.Version!.Value);
     }
 
     private async Task<(GroupId Id, DataVersion Version)> CreateGroup(string? nameSuffix = null)
     {
-        var name = GroupName.Create($"group-{Interlocked.Increment(ref _counter)}-{nameSuffix ?? Guid.NewGuid().ToString("N")}");
-        var result = await _groupAdmin.CreateAsync(new Group { Name = name }, _ct);
+        var name = $"group-{Interlocked.Increment(ref _counter)}-{nameSuffix ?? Guid.NewGuid().ToString("N")}";
+        var result = await _groupAdmin.CreateAsync(new CreateGroup { Name = name }, _ct);
         result.IsSuccess.ShouldBeTrue();
         return (result.Id!.Value, result.Version!.Value);
     }

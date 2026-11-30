@@ -404,7 +404,7 @@ public class ServerSideSessionStore : IServerSideSessionStore
         {
             ResultsToken = resultsToken,
             HasNextResults = pagination.HasNext,
-            HasPrevResults = pagination.HasPrev,
+            HasPreviousResults = pagination.HasPrev,
             TotalCount = pagination.TotalCount,
             TotalPages = pagination.TotalPages,
             CurrentPage = pagination.CurrentPage,

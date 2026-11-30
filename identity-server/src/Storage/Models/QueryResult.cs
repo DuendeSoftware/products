@@ -26,7 +26,7 @@ public class QueryResult<T>
     /// <summary>
     /// True if there is a previous set of results.
     /// </summary>
-    public bool HasPrevResults { get; set; }
+    public bool HasPreviousResults { get; set; }
 
     /// <summary>
     /// True if there is another set of results.

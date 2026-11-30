@@ -27,6 +27,8 @@ internal sealed class ScimBulkModule : IHttpModule
         var writePolicy = ScimPolicyNames.ResolveWrite(authOptions);
 
         var group = app.MapGroup(options.BulkRoute);
+        ScimDiagnosticsFilter.Apply(group);
+        _ = group.WithMetadata(ScimDataEndpointMetadata.Instance);
         _ = group.AddEndpointFilter<ScimContentTypeFilter>();
 
         var endpoint = group.MapPost("", (

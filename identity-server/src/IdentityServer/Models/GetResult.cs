@@ -4,6 +4,8 @@
 
 #nullable enable
 
+using System.Diagnostics.CodeAnalysis;
+
 namespace Duende.IdentityServer.Models;
 
 /// <summary>
@@ -16,6 +18,7 @@ public sealed record GetResult<T>
     /// Gets a value indicating whether the item was found.
     /// When <see langword="true"/>, <see cref="Item"/> and <see cref="Version"/> are not <see langword="null"/>.
     /// </summary>
+    [MemberNotNullWhen(true, nameof(Item), nameof(Version))]
     public bool Found { get; init; }
 
     /// <summary>

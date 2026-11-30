@@ -102,14 +102,15 @@ static async Task SeedDataAsync(
         attributes.Set(Names.Email, email);
         attributes.Set(Names.Role, role);
 
-        var profile = await userAdmin.Profiles.TryAddAsync(UserSubjectId.New(), attributes.Validate(), ct);
-        if (profile is null)
+        var subjectId = UserSubjectId.New();
+        var result = await userAdmin.Profiles.CreateAsync(subjectId, attributes, ct);
+        if (!result.IsSuccess)
         {
             continue;
         }
 
         var otpAddress = new OtpAddress(OtpChannel.Email, EmailAddress.Create(email));
-        _ = await userAdmin.Authenticators.TryAddAsync(profile.SubjectId, [otpAddress], [], ct);
+        _ = await userAdmin.Authenticators.TryAddAsync(subjectId, [otpAddress], [], ct);
     }
 }
 
@@ -118,25 +119,23 @@ static async Task SeedDataAsync(
 // Query all users with no filter, sort, or paging.
 static async Task ListAllUsersAsync(IUserProfileAdmin admin, Ct ct)
 {
-    var request = QueryRequest.Empty;
+    var request = new QueryRequest<UserProfileFilter, UserProfileSortField>();
     _ = await admin.QueryAsync(request, ct);
 }
 
 // Filter using a SCIM "eq" expression on the name attribute.
 static async Task FilterByExactNameAsync(IUserProfileAdmin admin, Ct ct)
 {
-    var filter = FilterBy.FromSearchExpression(
-        SearchExpression.Create("name eq \"Alice\""));
-    var request = QueryRequest.Create(filter);
+    FilterBy<UserProfileFilter> filter = SearchExpression.Create("name eq \"Alice\"");
+    var request = new QueryRequest<UserProfileFilter, UserProfileSortField> { Filter = filter };
     _ = await admin.QueryAsync(request, ct);
 }
 
 // Filter using a SCIM "co" (contains) expression on email.
 static async Task FilterByEmailContainsAsync(IUserProfileAdmin admin, Ct ct)
 {
-    var filter = FilterBy.FromSearchExpression(
-        SearchExpression.Create("email co \"example.com\""));
-    var request = QueryRequest.Create(filter);
+    FilterBy<UserProfileFilter> filter = SearchExpression.Create("email co \"example.com\"");
+    var request = new QueryRequest<UserProfileFilter, UserProfileSortField> { Filter = filter };
     _ = await admin.QueryAsync(request, ct);
 }
 
@@ -144,24 +143,24 @@ static async Task FilterByEmailContainsAsync(IUserProfileAdmin admin, Ct ct)
 static async Task SortByNameAsync(IUserProfileAdmin admin, Ct ct)
 {
     var sort = SortBy.Attribute(Names.Name);
-    var request = QueryRequest.Create(sort);
+    var request = new QueryRequest<UserProfileFilter, UserProfileSortField> { Sort = sort };
     _ = await admin.QueryAsync(request, ct);
 }
 
 // Page through results using page-based pagination.
 static async Task PaginateAsync(IUserProfileAdmin admin, Ct ct)
 {
-    var request = QueryRequest.Create(DataRange.FromPage(1, 3));
+    var request = new QueryRequest<UserProfileFilter, UserProfileSortField> { Range = DataRange.FromPage(1, 3) };
     _ = await admin.QueryAsync(request, ct);
 
-    request = QueryRequest.Create(DataRange.FromPage(2, 3));
+    request = new QueryRequest<UserProfileFilter, UserProfileSortField> { Range = DataRange.FromPage(2, 3) };
     _ = await admin.QueryAsync(request, ct);
 }
 
 // Request only specific attributes via the projection overload.
 static async Task ProjectAttributesAsync(IUserProfileAdmin admin, Ct ct)
 {
-    var request = QueryRequest.Empty;
+    var request = new QueryRequest<UserProfileFilter, UserProfileSortField>();
     var result = await admin.QueryAsync(request, [Names.Name, Names.Email], ct);
 
     foreach (var user in result.Results.Take(3))

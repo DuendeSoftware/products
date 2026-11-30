@@ -18,8 +18,9 @@ internal sealed record SchemaIdDskV1 : IDataStorageKey
         new(new DataStorageKeyType(1u, "SchemaId"), 1);
 
     /// <summary>Gets the schema identifier value.</summary>
+    [CaseInsensitive]
     public string Value { get; }
 
     /// <summary>Creates a key from a <see cref="SchemaId"/>.</summary>
-    public static SchemaIdDskV1 Create(SchemaId schemaId) => new(schemaId.Value.ToUpperInvariant());
+    public static SchemaIdDskV1 Create(SchemaId schemaId) => new(schemaId.Value);
 }

@@ -16,6 +16,7 @@ namespace Duende.UserManagement.Authentication.RecoveryCodes.Internal;
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
 internal sealed class RecoveryCodeAuthenticator(
     UserAuthenticatorsRepository repo,
+    ActiveUserGuard activeUserGuard,
     IAuthenticationAttemptPolicy attemptPolicy,
     ILogger<RecoveryCodeAuthenticator> logger,
     IOptions<UserAuthenticationOptions> options,
@@ -67,7 +68,6 @@ internal sealed class RecoveryCodeAuthenticator(
 
             if (authenticated)
             {
-                logger.RecoveryCodeAuthenticationSucceeded(LogLevel.Information, subjectId);
                 record.Value.UserAuthenticators.ResetFailedAttempts(key);
             }
             else
@@ -102,6 +102,14 @@ internal sealed class RecoveryCodeAuthenticator(
             return false;
         }
 
-        return authenticated;
+        // Refuse inactive users after verification, so a refusal looks like a wrong credential.
+        if (!authenticated || !await activeUserGuard.IsAllowedAsync(subjectId, logger, ct))
+        {
+            return false;
+        }
+
+        logger.RecoveryCodeAuthenticationSucceeded(LogLevel.Information, subjectId);
+
+        return true;
     }
 }

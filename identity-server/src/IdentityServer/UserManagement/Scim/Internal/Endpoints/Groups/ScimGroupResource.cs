@@ -16,6 +16,10 @@ internal sealed record ScimGroupResource
     [JsonPropertyName(ScimConstants.Attributes.Id)]
     public required string Id { get; init; }
 
+    [JsonPropertyName(ScimConstants.Attributes.ExternalId)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExternalId { get; init; }
+
     [JsonPropertyName(ScimConstants.Attributes.DisplayName)]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public required string? DisplayName { get; init; }

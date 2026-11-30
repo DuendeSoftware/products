@@ -23,6 +23,7 @@ internal sealed class UserMembershipModule : IDuendeModule
         // 1. Register DSO types
         services.AddDsoRegistration<RoleDso.V1>();
         services.AddDsoRegistration<GroupDso.V1>();
+        services.AddDsoRegistration<GroupDso.V2>();
 
         // 2. Register admin services
         _ = services.AddTransient<IMembershipAdmin, MembershipAdmin>();

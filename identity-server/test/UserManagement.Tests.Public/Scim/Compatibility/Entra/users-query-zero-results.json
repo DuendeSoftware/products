@@ -1,0 +1,34 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#get-user-by-query---zero-results",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Get User by query - Zero results",
+    "licence": "MIT"
+  },
+  "scenario": "Entra looks up a userName that does not exist and expects an empty list, not a 404.",
+  "request": {
+    "method": "GET",
+    "path": "/Users?filter=userName eq \"non-existent user\""
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+      ],
+      "totalResults": 0,
+      "Resources": [],
+      "startIndex": 1,
+      "itemsPerPage": 20
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.schemas[0]": "urn:ietf:params:scim:api:messages:2.0:ListResponse",
+      "$.totalResults": 0,
+      "$.Resources": []
+    },
+    "notes": "The path is printed unencoded in the source. schemas[0] is checked because the tutorial says a response to a query/filter request should always be a ListResponse."
+  }
+}

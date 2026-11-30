@@ -16,6 +16,7 @@ namespace Duende.UserManagement.Authentication.Totp.Internal;
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
 internal sealed class TotpAuthenticator(
     UserAuthenticatorsRepository repo,
+    ActiveUserGuard activeUserGuard,
     IAuthenticationAttemptPolicy attemptPolicy,
     ILogger<TotpAuthenticator> logger,
     IOptions<UserAuthenticationOptions> options,
@@ -62,7 +63,6 @@ internal sealed class TotpAuthenticator(
 
             if (authenticated)
             {
-                logger.TotpAuthenticationSucceeded(LogLevel.Information, subjectId, deviceName);
                 record.Value.UserAuthenticators.ResetFailedAttempts(key);
             }
             else
@@ -97,6 +97,14 @@ internal sealed class TotpAuthenticator(
             return false;
         }
 
-        return authenticated;
+        // Refuse inactive users after verification, so a refusal looks like a wrong credential.
+        if (!authenticated || !await activeUserGuard.IsAllowedAsync(subjectId, logger, ct))
+        {
+            return false;
+        }
+
+        logger.TotpAuthenticationSucceeded(LogLevel.Information, subjectId, deviceName);
+
+        return true;
     }
 }

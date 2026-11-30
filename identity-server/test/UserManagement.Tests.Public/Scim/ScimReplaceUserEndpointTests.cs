@@ -17,6 +17,40 @@ public sealed class ScimReplaceUserEndpointTests(ITestOutputHelper output, WebSe
 {
     private readonly ScimFixture Fixture = new(output, serverFixture);
 
+    public static TheoryData<string, string, string> UnindexableValues => new()
+    {
+        { "userName too long", "userName", new string('x', 501) },
+        { "displayName contains null", "displayName", "a\0b" },
+        { "externalId empty", "externalId", "" }
+    };
+
+    [Theory]
+    [MemberData(nameof(UnindexableValues))]
+    public async Task Replace_rejects_unindexable_values_without_changing_the_profile(string scenario, string attribute, string value)
+    {
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterScimUserSchemaAsync();
+        await Fixture.RegisterAttributeDefinitionAsync("externalid", ScalarDataType.String, "External ID");
+        var id = await Fixture.CreateUserAsync("alice");
+        var payload = new Dictionary<string, object>
+        {
+            ["schemas"] = new[] { ScimHttpClient.UserSchemaUrn },
+            ["userName"] = "alice",
+            [attribute] = value
+        };
+        using var response = await Fixture.Client.PutAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, scenario);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+
+        using var getResponse = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+        using var stored = await JsonDocument.ParseAsync(await getResponse.Content.ReadAsStreamAsync());
+        stored.RootElement.GetProperty("userName").GetString().ShouldBe("alice");
+        stored.RootElement.TryGetProperty("displayName", out _).ShouldBeFalse();
+        stored.RootElement.TryGetProperty("externalId", out _).ShouldBeFalse();
+    }
+
     [Fact]
     public async Task Replace_user_returns_200_with_updated_resource()
     {
@@ -238,6 +272,29 @@ public sealed class ScimReplaceUserEndpointTests(ITestOutputHelper output, WebSe
     }
 
     [Fact]
+    public async Task Replace_user_with_externalId_without_backing_definition_returns_400_invalidValue()
+    {
+        await Fixture.InitializeAsync();
+
+        var (createResponse, createBody) = await Fixture.Client.CreateUserAsync("ivan");
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimHttpClient.GetUserId(createBody);
+
+        var payload = new
+        {
+            schemas = new[] { ScimHttpClient.UserSchemaUrn },
+            userName = "ivan",
+            externalId = "ext-123"
+        };
+        var response = await Fixture.Client.PutAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+    }
+
+    [Fact]
     public async Task Replace_user_response_content_type_is_scim_json()
     {
         await Fixture.InitializeAsync();
@@ -380,6 +437,55 @@ public sealed class ScimReplaceUserEndpointTests(ITestOutputHelper output, WebSe
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
         body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+    }
+
+    [Theory]
+    [InlineData("groups", "[]")]
+    [InlineData("groups", "[{\"value\":\"g1\",\"display\":\"Group 1\"}]")]
+    [InlineData("Groups", "[]")]
+    public async Task Replace_user_ignores_read_only_groups_attribute(string name, string valueJson)
+    {
+        await Fixture.InitializeAsync();
+        var (createResponse, createBody) = await Fixture.Client.CreateUserAsync("groups-replace");
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimHttpClient.GetUserId(createBody);
+
+        var payload = new Dictionary<string, object>
+        {
+            ["schemas"] = new[] { ScimHttpClient.UserSchemaUrn },
+            ["userName"] = "groups-replace-v2",
+            [name] = JsonSerializer.Deserialize<JsonElement>(valueJson)
+        };
+        var response = await Fixture.Client.PutAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("userName").GetString().ShouldBe("groups-replace-v2");
+    }
+
+    [Theory]
+    [InlineData("groups")]
+    public async Task Replace_user_ignores_groups_even_when_profile_schema_defines_it(string key)
+    {
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterAttributeDefinitionAsync("groups", ScalarDataType.String, "Deployer groups");
+        var (createResponse, createBody) = await Fixture.Client.CreateUserAsync("groups-schema-replace");
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimHttpClient.GetUserId(createBody);
+
+        var payload = new Dictionary<string, object>
+        {
+            ["schemas"] = new[] { ScimHttpClient.UserSchemaUrn },
+            ["userName"] = "groups-schema-replace",
+            [key] = "admins"
+        };
+        var response = await Fixture.Client.PutAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.TryGetProperty("groups", out _).ShouldBeFalse();
     }
 
     public async ValueTask DisposeAsync()

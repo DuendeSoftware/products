@@ -18,7 +18,7 @@ public static class AttributeTypeDsoRoundTripTests
         type switch
         {
             ScalarAttributeType scalar => new AttributeTypeDso(
-                "Scalar", scalar.DataType.ToString(), null, null, null, null),
+                "Scalar", scalar.DataType.ToString(), null, null, null, null, scalar.Casing == AttributeCasing.Sensitive),
             ComplexAttributeType complex => new AttributeTypeDso(
                 "Complex", null, null, null,
                 complex.Properties.ToDictionary(kvp => kvp.Key.Value, kvp => new ComplexPropertyDso(ToTypeDso(kvp.Value.Type), kvp.Value.DisplayName?.Value, kvp.Value.Description?.Value)),
@@ -31,7 +31,7 @@ public static class AttributeTypeDsoRoundTripTests
     private static AttributeType ToTypeValueObject(AttributeTypeDso dso) =>
         dso.Kind switch
         {
-            "Scalar" => new ScalarAttributeType(Enum.Parse<ScalarDataType>(dso.ScalarDataType!)),
+            "Scalar" => new ScalarAttributeType(Enum.Parse<ScalarDataType>(dso.ScalarDataType!), dso.CaseExact ? AttributeCasing.Sensitive : AttributeCasing.Insensitive),
             "Complex" => new ComplexAttributeType(
                 (dso.Properties ?? []).ToDictionary(
                     kvp => AttributeCode.Create(kvp.Key),
@@ -60,6 +60,27 @@ public static class AttributeTypeDsoRoundTripTests
         var result = RoundTrip(original);
 
         result.ShouldBe(original);
+    }
+
+    [Fact]
+    public static void sensitive_casing_scalar_type_round_trips()
+    {
+        var original = new ScalarAttributeType(ScalarDataType.String, Casing: AttributeCasing.Sensitive);
+
+        var result = RoundTrip(original);
+
+        result.ShouldBe(original);
+        ((ScalarAttributeType)result).Casing.ShouldBe(AttributeCasing.Sensitive);
+    }
+
+    [Fact]
+    public static void json_without_case_exact_deserializes_as_insensitive()
+    {
+        var json = """{"Kind":"Scalar","ScalarDataType":"String","EnumValues":null,"ConstrainedValues":null,"Properties":null,"ElementType":null}""";
+
+        var deserialized = JsonSerializer.Deserialize<AttributeTypeDso>(json);
+
+        deserialized!.CaseExact.ShouldBeFalse();
     }
 
     [Fact]

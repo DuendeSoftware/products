@@ -356,12 +356,12 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
 
         var createSpaceAResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             _ct);
         createSpaceAResult.IsSuccess.ShouldBeTrue($"Create space A failed: {createSpaceAResult}");
 
         var createSpaceBResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
             _ct);
         createSpaceBResult.IsSuccess.ShouldBeTrue($"Create space B failed: {createSpaceBResult}");
 
@@ -705,7 +705,7 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
 
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
         var createSpaceResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             _ct);
         createSpaceResult.IsSuccess.ShouldBeTrue($"Create space failed: {createSpaceResult}");
         var spaceAId = createSpaceResult.Id!;
@@ -733,7 +733,7 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
 
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
         var createSpaceResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             _ct);
         createSpaceResult.IsSuccess.ShouldBeTrue($"Create space failed: {createSpaceResult}");
         var spaceAId = createSpaceResult.Id!;
@@ -863,13 +863,13 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
 
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
         var createSpaceAResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Host Space A", MatchPatterns = [new SpaceMatchPattern { Origin = originA.GetLeftPart(UriPartial.Authority) }] },
+            new CreateSpace { Name = "Host Space A", MatchPatterns = [new SpaceMatchPattern { Origin = originA.GetLeftPart(UriPartial.Authority) }] },
             _ct);
         createSpaceAResult.IsSuccess.ShouldBeTrue($"Create space A failed: {createSpaceAResult}");
         var spaceAId = createSpaceAResult.Id!.Value;
 
         var createSpaceBResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Host Space B", MatchPatterns = [new SpaceMatchPattern { Origin = originB.GetLeftPart(UriPartial.Authority) }] },
+            new CreateSpace { Name = "Host Space B", MatchPatterns = [new SpaceMatchPattern { Origin = originB.GetLeftPart(UriPartial.Authority) }] },
             _ct);
         createSpaceBResult.IsSuccess.ShouldBeTrue($"Create space B failed: {createSpaceBResult}");
         var spaceBId = createSpaceBResult.Id!.Value;
@@ -960,13 +960,13 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
 
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
         var createSpaceAResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             _ct);
         createSpaceAResult.IsSuccess.ShouldBeTrue($"Create space A failed: {createSpaceAResult}");
         var spaceAId = createSpaceAResult.Id!.Value;
 
         var createSpaceBResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
             _ct);
         createSpaceBResult.IsSuccess.ShouldBeTrue($"Create space B failed: {createSpaceBResult}");
 
@@ -1063,12 +1063,12 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
 
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
         var createSpaceAResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             _ct);
         createSpaceAResult.IsSuccess.ShouldBeTrue($"Create space A failed: {createSpaceAResult}");
 
         var createSpaceBResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
             _ct);
         createSpaceBResult.IsSuccess.ShouldBeTrue($"Create space B failed: {createSpaceBResult}");
 
@@ -1124,7 +1124,7 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
 
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
         var createSpaceAResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             _ct);
         createSpaceAResult.IsSuccess.ShouldBeTrue($"Create space A failed: {createSpaceAResult}");
         var spaceAId = createSpaceAResult.Id!.Value;
@@ -1239,7 +1239,7 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
 
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
         var createSpaceResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = spacePath }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = spacePath }] },
             _ct);
         createSpaceResult.IsSuccess.ShouldBeTrue($"Create space failed: {createSpaceResult}");
         var spaceAId = createSpaceResult.Id!.Value;
@@ -1269,7 +1269,7 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
 
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
         var createSpaceResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = spacePath }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = spacePath }] },
             _ct);
         createSpaceResult.IsSuccess.ShouldBeTrue($"Create space failed: {createSpaceResult}");
         var spaceAId = createSpaceResult.Id!.Value;
@@ -1318,13 +1318,13 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
 
         var createSpaceAResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             _ct);
         createSpaceAResult.IsSuccess.ShouldBeTrue($"Create space A failed: {createSpaceAResult}");
         var spaceAId = createSpaceAResult.Id!.Value;
 
         var createSpaceBResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
             _ct);
         createSpaceBResult.IsSuccess.ShouldBeTrue($"Create space B failed: {createSpaceBResult}");
 
@@ -1381,13 +1381,13 @@ public sealed class SpacesDynamicProvidersTests(WebServerFixture webServerFixtur
         var spaceAdmin = fixture.MainServer.GetRequiredService<ISpaceAdmin>();
 
         var createSpaceAResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] },
             _ct);
         createSpaceAResult.IsSuccess.ShouldBeTrue($"Create space A failed: {createSpaceAResult}");
         var spaceAId = createSpaceAResult.Id!.Value;
 
         var createSpaceBResult = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] },
             _ct);
         createSpaceBResult.IsSuccess.ShouldBeTrue($"Create space B failed: {createSpaceBResult}");
         var spaceBId = createSpaceBResult.Id!.Value;

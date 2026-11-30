@@ -12,10 +12,12 @@ namespace Duende.UserManagement.Profiles;
 /// </summary>
 public sealed record UserProfileAttributeProjection
 {
-    internal UserProfileAttributeProjection(UserSubjectId subjectId, AttributeValueCollection attributes)
+    internal UserProfileAttributeProjection(UserSubjectId subjectId, AttributeValueCollection attributes, DateTimeOffset created, DateTimeOffset lastUpdated)
     {
         SubjectId = subjectId;
         Attributes = attributes;
+        Created = created;
+        LastUpdated = lastUpdated;
     }
 
     /// <summary>
@@ -27,6 +29,16 @@ public sealed record UserProfileAttributeProjection
     /// Gets the projected collection of attribute values included in this projection.
     /// </summary>
     public AttributeValueCollection Attributes { get; }
+
+    /// <summary>
+    /// When the profile was first saved.
+    /// </summary>
+    public DateTimeOffset Created { get; }
+
+    /// <summary>
+    /// The time of the last successful save of the profile, whether or not any value changed.
+    /// </summary>
+    public DateTimeOffset LastUpdated { get; }
 
 #pragma warning disable CA1043 // Use integral or string argument for indexers
     /// <summary>

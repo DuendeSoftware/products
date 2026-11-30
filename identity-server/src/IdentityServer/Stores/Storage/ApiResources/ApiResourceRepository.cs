@@ -4,6 +4,9 @@
 #nullable enable
 
 using Duende.IdentityServer.Admin.ApiResources;
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.DataExtensions.Internal.Storage;
+using Duende.IdentityServer.Internal;
 using Duende.IdentityServer.Stores.Storage.ApiScopes;
 using Duende.Storage;
 using Duende.Storage.Internal;
@@ -27,20 +30,34 @@ internal enum ApiResourceBatchOutcomeKind
     KeyConflict,
     UnexpectedVersion,
     ResourceDoesNotExist,
-    ScopeDoesNotExist
+    ScopeDoesNotExist,
+
+    /// <summary>
+    /// Create or update failed: a unique extended attribute value is already held by another API resource.
+    /// Reported instead of <see cref="AlreadyExists"/> or <see cref="KeyConflict"/> when both could apply.
+    /// See <see cref="ApiResourceBatchOutcome.Error"/>.
+    /// </summary>
+    AttributeConflict,
+
+    /// <summary>
+    /// A queryable extended attribute value can no longer be stored in the search index (for example, a
+    /// schema change made it too long or empty). See <see cref="ApiResourceBatchOutcome.Error"/>.
+    /// </summary>
+    AttributeNotIndexable
 }
 
 /// <summary>
 /// The outcome of a batch operation, naming the scope when <see cref="Kind"/> is
-/// <see cref="ApiResourceBatchOutcomeKind.ScopeDoesNotExist"/>.
+/// <see cref="ApiResourceBatchOutcomeKind.ScopeDoesNotExist"/>, or carrying the error when <see cref="Kind"/>
+/// is <see cref="ApiResourceBatchOutcomeKind.AttributeConflict"/>.
 /// </summary>
-internal readonly record struct ApiResourceBatchOutcome(ApiResourceBatchOutcomeKind Kind, string? ScopeName = null)
+internal readonly record struct ApiResourceBatchOutcome(ApiResourceBatchOutcomeKind Kind, string? ScopeName = null, Models.StorageError? Error = null)
 {
     public static readonly ApiResourceBatchOutcome Success = new(ApiResourceBatchOutcomeKind.Success);
 }
 
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
-internal sealed class ApiResourceRepository(IPartitionedStorageFactory partitionedStorageFactory, ApiScopeRepository apiScopeRepository)
+internal sealed class ApiResourceRepository(IPartitionedStorageFactory partitionedStorageFactory, ApiScopeRepository apiScopeRepository, ISchemaStore schemaStore)
 {
     private const int LinkPageSize = 200;
 
@@ -51,18 +68,54 @@ internal sealed class ApiResourceRepository(IPartitionedStorageFactory partition
         Name = 1
     }
 
+    // The API resource's id, not a public query field: no admin filter/sort can name it, but it's still
+    // written next to extended attributes, so it's reserved against schema attribute collisions.
+    private static class InternalFieldNames
+    {
+        public const string ApiResourceId = "apiResourceId";
+    }
+
     private static class Fields
     {
-        public static readonly StringField Name = new("Name");
-        public static readonly BooleanField Enabled = new("Enabled");
-        public static readonly GuidField ApiResourceId = new("ApiResourceId");
+        public static readonly StringField Name = new(ApiResourceQueryFields.Name);
+        public static readonly BooleanField Enabled = new(ApiResourceQueryFields.Enabled);
+        public static readonly GuidField ApiResourceId = new(InternalFieldNames.ApiResourceId);
     }
+
+    // The built-in search field names BuildSearchFields below writes, next to an API resource's extended
+    // attributes. Read by ReservedBuiltInFieldNames so a schema attribute can't collide with one of them.
+    internal static readonly IReadOnlyCollection<string> ReservedFieldNames =
+    [
+        ApiResourceQueryFields.Name, ApiResourceQueryFields.Enabled, InternalFieldNames.ApiResourceId,
+    ];
+
+    internal static readonly AdminQueryModel<ApiResourceSortField> QueryModel = new(
+        "api resource",
+        new Dictionary<string, Field>
+        {
+            [ApiResourceQueryFields.Name] = Fields.Name,
+            [ApiResourceQueryFields.Enabled] = Fields.Enabled,
+        },
+        field => field switch
+        {
+            ApiResourceSortField.Name => Fields.Name,
+            ApiResourceSortField.Enabled => Fields.Enabled,
+            ApiResourceSortField.Created => SystemFields.CreatedAtField,
+            ApiResourceSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+            _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown sort field")
+        });
+
+    private Task<IReadOnlyAttributeSchema> GetSchemaAsync(Ct ct) => schemaStore.GetAsync(SchemaId.ApiResource, ct);
+
+    private static List<DataStorageKey> BuildKeys(ApiResourceDso.V1 dso, IReadOnlyAttributeSchema schema) =>
+        [DataStorageKey.Create(ApiResourceNameDskV1.Create(dso.Name)), .. ExtendedAttributeStorage.UniqueKeys(dso.ExtendedAttributeValues, schema)];
 
     internal async Task<ApiResourceBatchOutcome> CreateAsync(UuidV7 id, ApiResourceDso.V1 dso, IReadOnlyList<(string Name, Guid Id)> scopes, Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
-            CreateOperation.For(id, dso, BuildKeys(dso), BuildSearchFields(dso), Expiration.NoExpiration)
+            CreateOperation.For(id, dso, BuildKeys(dso, schema), BuildSearchFields(dso, schema), Expiration.NoExpiration)
         };
 
         foreach (var scope in scopes)
@@ -72,36 +125,58 @@ internal sealed class ApiResourceRepository(IPartitionedStorageFactory partition
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return MapBatchToCreateOutcome(batchResult, scopes);
+        var outcome = MapBatchToCreateOutcome(batchResult, scopes);
+        return await WithAttributeConflictAsync(outcome, partitionedStorage, id.Value, dso.ExtendedAttributeValues, schema, ct);
     }
 
-    internal async Task<(ApiResourceDso.V1 Dso, int Version)?> TryReadByIdAsync(Guid id, Ct ct)
+    internal async Task<(ApiResourceDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByIdAsync(Guid id, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(ApiResourceDso.EntityType, UuidV7.From(id), ct);
-        return result.Found ? (ApiResourceDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (ApiResourceDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
-    internal async Task<(ApiResourceDso.V1 Dso, int Version)?> TryReadByNameAsync(string name, Ct ct)
+    internal async Task<(ApiResourceDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByNameAsync(string name, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(
             ApiResourceDso.EntityType,
             DataStorageKey.Create(ApiResourceNameDskV1.Create(name)),
             ct);
-        return result.Found ? (ApiResourceDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (ApiResourceDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
-    internal async Task<UpdateResult> UpdateAsync(UuidV7 id, ApiResourceDso.V1 dso, int expectedVersion, Ct ct) =>
-        await (await GetPartitionedStorage(ct)).UpdateAsync(
+    /// <summary>
+    /// Reads the API resource that holds <paramref name="value"/> for the unique extended attribute
+    /// <paramref name="code"/>, or <see langword="null"/> when none does or the schema doesn't define the
+    /// attribute as unique.
+    /// </summary>
+    internal async Task<(ApiResourceDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        var schema = await GetSchemaAsync(ct);
+        if (DataExtensions.Internal.Storage.AttributeSearchFields.UniqueKey(schema, code, value) is not { } key)
+        {
+            return null;
+        }
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
+        var result = await partitionedStorage.TryReadAsync(ApiResourceDso.EntityType, key, ct);
+        return result.Found ? (ApiResourceDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
+    }
+
+    internal async Task<UpdateResult> UpdateAsync(UuidV7 id, ApiResourceDso.V1 dso, int expectedVersion, Ct ct)
+    {
+        var schema = await GetSchemaAsync(ct);
+        return await (await GetPartitionedStorage(ct)).UpdateAsync(
             id,
             dso,
             expectedVersion,
-            BuildKeys(dso),
-            BuildSearchFields(dso),
+            BuildKeys(dso, schema),
+            BuildSearchFields(dso, schema),
             expiration: Expiration.NoExpiration,
             outboxEvents: [],
             ct);
+    }
 
     internal async Task<ApiResourceBatchOutcome> UpdateAsync(
         UuidV7 id,
@@ -111,9 +186,10 @@ internal sealed class ApiResourceRepository(IPartitionedStorageFactory partition
         IReadOnlyList<(string Name, Guid Id)> scopesToUnlink,
         Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
-            UpdateOperation.For(id, dso, expectedVersion, BuildKeys(dso), BuildSearchFields(dso), Expiration.NoExpiration)
+            UpdateOperation.For(id, dso, expectedVersion, BuildKeys(dso, schema), BuildSearchFields(dso, schema), Expiration.NoExpiration)
         };
 
         // index 0 is the UpdateOperation above; everything after it is a link operation naming a scope.
@@ -133,28 +209,82 @@ internal sealed class ApiResourceRepository(IPartitionedStorageFactory partition
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return MapBatchToUpdateOutcome(batchResult, scopeOperationNames);
+        var outcome = MapBatchToUpdateOutcome(batchResult, scopeOperationNames);
+        return await WithAttributeConflictAsync(outcome, partitionedStorage, id.Value, dso.ExtendedAttributeValues, schema, ct);
+    }
+
+    /// <summary>
+    /// Rewrites an API resource's whole DSO (used by secret add/delete, which otherwise don't change
+    /// the resource) with the same outcome handling as <see cref="UpdateAsync(UuidV7,ApiResourceDso.V1,int,IReadOnlyList{ValueTuple{string,Guid}},IReadOnlyList{ValueTuple{string,Guid}},Ct)"/>:
+    /// a queryable extended attribute value that can no longer be indexed, or a key conflict on a
+    /// unique extended attribute now held by another resource, is reported instead of thrown.
+    /// </summary>
+    internal async Task<ApiResourceBatchOutcome> UpdateWithAttributeConflictAsync(UuidV7 id, ApiResourceDso.V1 dso, int expectedVersion, Ct ct)
+    {
+        var schema = await GetSchemaAsync(ct);
+
+        if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.ApiResource, schema, ExtendedAttributeStorage.ToValues(dso.ExtendedAttributeValues, schema)) is { } indexError)
+        {
+            return new ApiResourceBatchOutcome(ApiResourceBatchOutcomeKind.AttributeNotIndexable, Error: indexError);
+        }
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
+        var result = await partitionedStorage.UpdateAsync(
+            id,
+            dso,
+            expectedVersion,
+            BuildKeys(dso, schema),
+            BuildSearchFields(dso, schema),
+            expiration: Expiration.NoExpiration,
+            outboxEvents: [],
+            ct);
+
+        var outcome = result switch
+        {
+            UpdateResult.Success => ApiResourceBatchOutcome.Success,
+            UpdateResult.DoesNotExist => new ApiResourceBatchOutcome(ApiResourceBatchOutcomeKind.ResourceDoesNotExist),
+            UpdateResult.UnexpectedVersion => new ApiResourceBatchOutcome(ApiResourceBatchOutcomeKind.UnexpectedVersion),
+            UpdateResult.KeyConflict => new ApiResourceBatchOutcome(ApiResourceBatchOutcomeKind.KeyConflict),
+            _ => throw new InvalidOperationException($"Unexpected UpdateResult: {result}")
+        };
+
+        return await WithAttributeConflictAsync(outcome, partitionedStorage, id.Value, dso.ExtendedAttributeValues, schema, ct);
     }
 
     internal async Task<DeleteResult> DeleteAsync(Guid id, Ct ct) =>
         await (await GetPartitionedStorage(ct)).DeleteAsync(ApiResourceDso.EntityType, UuidV7.From(id), [], ct);
 
-    internal async Task<QueryResult<ApiResourceDso.V1>> QueryAsync(
-        QueryRequest<ApiResourceFilter, ApiResourceSortField> request,
+    internal async Task<QueryResult<(ApiResourceDso.V1 Dso, EntityTimestamps Timestamps)>> QueryAsync(
+        Models.FilterBy<ApiResourceFilter>? filterBy,
+        Models.SortBy<ApiResourceSortField>? sortBy,
+        DataRange? range,
         Ct ct)
     {
-        var filterValue = request.Filter?.FilterValue;
-        IQueryFilterExpression? scopeLinkFilter = null;
-        if (!string.IsNullOrWhiteSpace(filterValue?.Scope))
+        var schema = await GetSchemaAsync(ct);
+
+        IQueryExpression filter;
+        if (filterBy?.SearchExpressionValue is { } expression)
         {
-            scopeLinkFilter = await BuildExactScopeNameLinkFilterAsync(filterValue.Scope, ct);
+            // An expression replaces the typed filter entirely: the scope-relationship filter is only
+            // available through the typed filter.
+            filter = QueryModel.TranslateExpression(expression, schema);
+        }
+        else
+        {
+            var filterValue = filterBy?.FilterValue;
+            IQueryFilterExpression? scopeLinkFilter = null;
+            if (!string.IsNullOrWhiteSpace(filterValue?.Scope))
+            {
+                scopeLinkFilter = await BuildExactScopeNameLinkFilterAsync(filterValue.Scope, ct);
+            }
+
+            filter = BuildFilter(filterValue, scopeLinkFilter);
         }
 
-        var partitionedStorage = await GetPartitionedStorage(ct);
-        var filter = BuildFilter(filterValue, scopeLinkFilter);
-        var sort = BuildSort(request.Sort);
-        var range = request.Range ?? DataRange.FromPage(1, DataRangeSize.Default);
+        var sort = QueryModel.ResolveSort(sortBy, schema, new SortParameter(Fields.Name));
+        range ??= DataRange.FromPage(1, DataRangeSize.Default);
 
+        var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.QueryAsync(
             ApiResourceDso.EntityType,
             filter,
@@ -162,7 +292,7 @@ internal sealed class ApiResourceRepository(IPartitionedStorageFactory partition
             range,
             ct);
 
-        return result.ConvertTo(e => ApiResourceDso.ToCurrent(e.Value));
+        return result.ConvertTo(e => (ApiResourceDso.ToCurrent(e.Value), EntityTimestamps.From(e)));
     }
 
     internal async Task<List<ApiResourceDso.V1>> FindByNamesAsync(IEnumerable<string> names, Ct ct)
@@ -382,15 +512,40 @@ internal sealed class ApiResourceRepository(IPartitionedStorageFactory partition
         return LinkFilter.ToRight(ApiResourceLinkDefinitions.ApiResourceScope, ApiScopeRepository.Fields.Id.Equals(scope.Value.Dso.Id));
     }
 
-    private static IReadOnlyList<DataStorageKey> BuildKeys(ApiResourceDso.V1 dso) =>
-        [DataStorageKey.Create(ApiResourceNameDskV1.Create(dso.Name))];
-
-    private static SearchFieldCollection BuildSearchFields(ApiResourceDso.V1 dso) =>
+    // Internal (not private) so ReservedBuiltInFieldNamesTests can walk every path this writes and assert
+    // ReservedBuiltInFieldNames.ApiResource covers it.
+    internal static SearchFieldCollection BuildSearchFields(ApiResourceDso.V1 dso, IReadOnlyAttributeSchema schema) =>
         new SearchFieldsBuilder()
-            .Add(Fields.Name.Path, dso.Name)
-            .Add(Fields.Enabled.Path, dso.Enabled)
-            .Add(Fields.ApiResourceId.Path, dso.Id)
+            .Add(Fields.Name, dso.Name)
+            .Add(Fields.Enabled, dso.Enabled)
+            .Add(Fields.ApiResourceId, dso.Id)
+            .AddExtendedAttributes(SchemaId.ApiResource, dso.ExtendedAttributeValues, schema)
             .Build();
+
+    /// <summary>
+    /// When <paramref name="outcome"/> is <see cref="ApiResourceBatchOutcomeKind.AlreadyExists"/> or
+    /// <see cref="ApiResourceBatchOutcomeKind.KeyConflict"/> (the resource's own key, e.g. its name, already
+    /// indexes a key held by another resource), checks whether the conflict is actually on one of the
+    /// resource's unique extended attributes, and if so, reports that conflict instead: it names the
+    /// attribute, which the generic "already exists" error doesn't.
+    /// </summary>
+    private static async Task<ApiResourceBatchOutcome> WithAttributeConflictAsync(
+        ApiResourceBatchOutcome outcome,
+        IPartitionedStorage partitionedStorage,
+        Guid ownId,
+        IReadOnlyList<AttributeValueDso.V1>? extendedAttributeValues,
+        IReadOnlyAttributeSchema schema,
+        Ct ct)
+    {
+        if (outcome.Kind is not (ApiResourceBatchOutcomeKind.AlreadyExists or ApiResourceBatchOutcomeKind.KeyConflict))
+        {
+            return outcome;
+        }
+
+        var conflict = await ExtendedAttributeStorage.FindUniqueConflictAsync(
+            partitionedStorage, ApiResourceDso.EntityType, ownId, extendedAttributeValues, schema, ct);
+        return conflict is null ? outcome : new ApiResourceBatchOutcome(ApiResourceBatchOutcomeKind.AttributeConflict, Error: conflict);
+    }
 
     private static ApiResourceBatchOutcome MapBatchToCreateOutcome(BatchResult batchResult, IReadOnlyList<(string Name, Guid Id)> scopes)
     {
@@ -491,29 +646,5 @@ internal sealed class ApiResourceRepository(IPartitionedStorageFactory partition
         }
 
         return result;
-    }
-
-    private static SortParameter BuildSort(SortBy.SortByField<ApiResourceSortField>? sort)
-    {
-        if (sort is null)
-        {
-            return new SortParameter(Fields.Name);
-        }
-
-        Field field = sort.Field switch
-        {
-            ApiResourceSortField.Name => Fields.Name,
-            ApiResourceSortField.Enabled => Fields.Enabled,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Field, "Unknown sort field")
-        };
-
-        var direction = sort.Direction switch
-        {
-            SortDirection.Ascending => StorageSortDirection.Ascending,
-            SortDirection.Descending => StorageSortDirection.Descending,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Direction, "Unknown sort direction")
-        };
-
-        return new SortParameter(field, direction);
     }
 }

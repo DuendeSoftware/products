@@ -61,7 +61,9 @@ public class AdminApiSerializationTests
             DisplayName = "Display",
             Enabled = true,
             Description = "Desc",
-            ScopeCount = 3
+            ScopeCount = 3,
+            Created = DateTimeOffset.UnixEpoch,
+            LastUpdated = DateTimeOffset.UnixEpoch
         };
 
         var json = JsonSerializer.Serialize(listItem);
@@ -95,7 +97,9 @@ public class AdminApiSerializationTests
             RequireResourceIndicator = true,
             UserClaims = ["sub"],
             Scopes = ["scope1"],
-            AllowedAccessTokenSigningAlgorithms = ["RS256"]
+            AllowedAccessTokenSigningAlgorithms = ["RS256"],
+            Created = DateTimeOffset.UnixEpoch,
+            LastUpdated = DateTimeOffset.UnixEpoch
         };
 
         var json = JsonSerializer.Serialize(config);

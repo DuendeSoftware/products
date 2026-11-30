@@ -31,6 +31,13 @@ public sealed class ScimServiceProviderConfigEndpointTests(ITestOutputHelper out
         bulk.GetProperty("maxOperations").GetInt32().ShouldBe(100);
         bulk.GetProperty("maxPayloadSize").GetInt32().ShouldBe(1_048_576);
         body.RootElement.GetProperty("filter").GetProperty("supported").GetBoolean().ShouldBeTrue();
+        var pagination = body.RootElement.GetProperty("pagination");
+        pagination.GetProperty("cursor").GetBoolean().ShouldBeTrue();
+        pagination.GetProperty("index").GetBoolean().ShouldBeTrue();
+        pagination.GetProperty("defaultPaginationMethod").GetString().ShouldBe("index");
+        pagination.GetProperty("defaultPageSize").GetInt32().ShouldBe(20);
+        pagination.GetProperty("maxPageSize").GetInt32().ShouldBe(200);
+        pagination.GetProperty("cursorTimeout").GetInt32().ShouldBe(3600);
         body.RootElement.GetProperty("sort").GetProperty("supported").GetBoolean().ShouldBeTrue();
         body.RootElement.GetProperty("etag").GetProperty("supported").GetBoolean().ShouldBeTrue();
         body.RootElement.GetProperty("authenticationSchemes").GetArrayLength().ShouldBeGreaterThan(0);

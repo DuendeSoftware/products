@@ -4,7 +4,6 @@
     <PackageId>Duende.IdentityServer.Configuration.EntityFramework</PackageId>
     <AssemblyName>Duende.IdentityServer.Configuration.EntityFramework</AssemblyName>
     <RootNamespace>Duende.IdentityServer.Configuration.EntityFramework</RootNamespace>
-    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 

@@ -123,7 +123,7 @@ public sealed class PurgeAcrossStorageInstancesTests : IAsyncLifetime
         (await productStore.TryReadAsync(TestDso.DsoVersion.EntityType, productRowId, _ct)).Found.ShouldBeFalse();
 
         var reuse = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "reuse",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://reuse.example.com" }],
@@ -146,7 +146,7 @@ public sealed class PurgeAcrossStorageInstancesTests : IAsyncLifetime
     private static async Task<SpaceId> CreateSpaceAsync(ISpaceAdmin admin, string name, PoolId poolId)
     {
         var result = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{name}.example.com" }],

@@ -57,7 +57,7 @@ public sealed class DefineUserProfileHowToTests
         var attributes = new AttributeValueCollection(await profileAdmin.GetSchemaAsync(Ct));
         attributes.Set(AttributeCode.Create("email"), "finn@example.com");
         attributes.Set(AttributeCode.Create("department"), "engineering");
-        _ = (await profileAdmin.TryAddAsync(subjectId, attributes.Validate(), Ct)).ShouldNotBeNull();
+        (await profileAdmin.CreateAsync(subjectId, attributes, Ct)).IsSuccess.ShouldBeTrue();
 
         var claims = await IssuedClaimsAsync(app.Services, subjectId, "email", "department");
 
@@ -112,12 +112,12 @@ public sealed class DefineUserProfileHowToTests
 
         // Extend throws if the attribute is already present, so this check makes the setup safe to run repeatedly
         // (e.g. on every app startup) against a store a previous run already extended.
-        if (current.Item!.AttributeDefinitions.Any(a => a.Code == Department.Code))
+        if (current.Item.AttributeDefinitions.Any(a => a.Code == Department.Code))
         {
-            return await schemaAdmin.UpdateAsync(SchemaId.UserProfile, current.Item!, current.Version!.Value, ct);
+            return await schemaAdmin.UpdateAsync(SchemaId.UserProfile, current.Item, current.Version.Value, ct);
         }
 
-        var replaced = await schemaAdmin.UpdateAsync(SchemaId.UserProfile, current.Item!.Extend(Department), current.Version!.Value, ct);
+        var replaced = await schemaAdmin.UpdateAsync(SchemaId.UserProfile, current.Item.Extend(Department), current.Version.Value, ct);
         // end-snippet
         return replaced;
     }
@@ -190,27 +190,11 @@ public sealed class DefineUserProfileHowToTests
         var subjectId = UserSubjectId.New();
         var attributes = new AttributeValueCollection(await profileAdmin.GetSchemaAsync(Ct));
         attributes.Set(AttributeCode.Create("email"), "grey@example.com");
-        _ = (await profileAdmin.TryAddAsync(subjectId, attributes.Validate(), Ct)).ShouldNotBeNull();
+        (await profileAdmin.CreateAsync(subjectId, attributes, Ct)).IsSuccess.ShouldBeTrue();
 
         var claims = await IssuedClaimsAsync(app.Services, subjectId, "email", "tenant");
 
         claims.ShouldContain(c => c.Type == "tenant" && c.Value == "acme");
-    }
-
-    [Fact]
-    public async Task A_user_with_no_authenticator_at_all_is_reported_as_inactive()
-    {
-        await using var host = await HowToIdentityServerHost.CreateAsync(_ => { });
-
-        var profileAdmin = host.Services.GetRequiredService<IUserProfileAdmin>();
-        var subjectId = UserSubjectId.New();
-        var attributes = new AttributeValueCollection(await profileAdmin.GetSchemaAsync(Ct));
-        attributes.Set(AttributeCode.Create("email"), "harper@example.com");
-        _ = (await profileAdmin.TryAddAsync(subjectId, attributes.Validate(), Ct)).ShouldNotBeNull();
-
-        var isActive = await IsActiveAsync(host.Services, subjectId);
-
-        isActive.ShouldBeFalse();
     }
 
     private static async Task<List<Claim>> IssuedClaimsAsync(
@@ -225,15 +209,6 @@ public sealed class DefineUserProfileHowToTests
         return context.IssuedClaims;
     }
 
-    private static async Task<bool> IsActiveAsync(IServiceProvider sp, UserSubjectId subjectId)
-    {
-        var context = new IsActiveContext(
-            new ClaimsPrincipal(new ClaimsIdentity([new Claim(JwtClaimTypes.Subject, subjectId.ToString())])),
-            new Client(),
-            "test");
-        await sp.GetRequiredService<IProfileService>().IsActiveAsync(context, Ct);
-        return context.IsActive;
-    }
 }
 
 #pragma warning disable IDE0022 // Use expression body for method: a block body is required so a begin-snippet/end-snippet pair can wrap only the statements, not the signature.
@@ -246,8 +221,9 @@ internal sealed class TenantClaimProfileService(
     ILogger<TenantClaimProfileService> logger,
     IUserAuthenticatorsAdmin authenticatorsAdmin,
     IUserProfileAdmin profileAdmin,
-    IMembershipAdmin membershipAdmin)
-    : UserManagementProfileService(logger, authenticatorsAdmin, profileAdmin, membershipAdmin)
+    IMembershipAdmin membershipAdmin,
+    IUserAdmin userAdmin)
+    : UserManagementProfileService(logger, authenticatorsAdmin, profileAdmin, membershipAdmin, userAdmin)
 {
     protected override async Task GetProfileDataAsync(ProfileDataRequestContext context, UserProfile profile, Ct ct)
     {

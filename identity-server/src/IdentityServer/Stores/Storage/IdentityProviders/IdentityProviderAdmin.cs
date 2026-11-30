@@ -50,16 +50,17 @@ internal sealed class IdentityProviderAdmin(
 
         var result = await repository.CreateAsync(id, dso, ct);
 
-        return result switch
+        return result.Kind switch
         {
-            CreateResult.Success => LogAndReturn(
+            IdentityProviderBatchOutcomeKind.Success => LogAndReturn(
                 SaveResult.Success<IdentityProviderId>(id.Value, (DataVersion)(1)),
                 () => logger.ProviderCreated(LogLevel.Debug, id.Value, provider.Scheme)),
-            CreateResult.AlreadyExists or CreateResult.KeyConflict =>
+            IdentityProviderBatchOutcomeKind.AttributeConflict => SaveResult.Failure<IdentityProviderId>(result.Error!),
+            IdentityProviderBatchOutcomeKind.AlreadyExists or IdentityProviderBatchOutcomeKind.KeyConflict =>
                 LogAndReturn<SaveResult<IdentityProviderId>>(
                     SaveResult.Failure<IdentityProviderId>(StorageError.AlreadyExists("identity_provider", provider.Scheme)),
                     () => logger.ProviderAlreadyExists(LogLevel.Warning, provider.Scheme)),
-            _ => throw new InvalidOperationException($"Unexpected CreateResult: {result}")
+            _ => throw new InvalidOperationException($"Unexpected IdentityProviderBatchOutcomeKind: {result.Kind}")
         };
     }
 
@@ -73,9 +74,9 @@ internal sealed class IdentityProviderAdmin(
             return GetResult.NotFound<IdentityProviderConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var schema = await schemaStore.GetAsync(SchemaId.BuildIdentityProviderId(dso.Type), ct);
-        return GetResult.Found(MapToConfiguration(dso, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<GetResult<IdentityProviderConfiguration>> GetBySchemeAsync(string scheme, Ct ct)
@@ -87,9 +88,26 @@ internal sealed class IdentityProviderAdmin(
             return GetResult.NotFound<IdentityProviderConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var schema = await schemaStore.GetAsync(SchemaId.BuildIdentityProviderId(dso.Type), ct);
-        return GetResult.Found(MapToConfiguration(dso, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, schema, timestamps), (DataVersion)(version));
+    }
+
+    public async Task<GetResult<IdentityProviderConfiguration>> GetByAttributeAsync(SchemaId schemaId, AttributeCode code, object value, Ct ct)
+    {
+        var providerType = ResolveProviderType(schemaId);
+        ArgumentNullException.ThrowIfNull(code);
+        ArgumentNullException.ThrowIfNull(value);
+
+        var result = await repository.TryReadByAttributeAsync(providerType, code, value, ct);
+        if (result is null)
+        {
+            return GetResult.NotFound<IdentityProviderConfiguration>();
+        }
+
+        var (dso, version, timestamps) = result.Value;
+        var schema = await schemaStore.GetAsync(SchemaId.BuildIdentityProviderId(dso.Type), ct);
+        return GetResult.Found(MapToConfiguration(dso, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<SaveResult<IdentityProviderId>> UpdateAsync(IdentityProviderId id, UpdateIdentityProvider provider, DataVersion expectedVersion, Ct ct)
@@ -125,21 +143,22 @@ internal sealed class IdentityProviderAdmin(
         var dso = MapToDso(idValue, provider.Scheme, provider.DisplayName, provider.Enabled, provider.Type, provider.ExtendedProperties);
         var result = await repository.UpdateAsync(Duende.Storage.UuidV7.From(idValue), dso, expectedVersion.Value, ct);
 
-        return result switch
+        return result.Kind switch
         {
-            UpdateResult.Success => LogAndReturn(
+            IdentityProviderBatchOutcomeKind.Success => LogAndReturn(
                 SaveResult.Success<IdentityProviderId>(idValue, (DataVersion)(expectedVersion.Value + 1)),
                 () => logger.ProviderUpdated(LogLevel.Debug, idValue)),
-            UpdateResult.UnexpectedVersion => LogAndReturn<SaveResult<IdentityProviderId>>(
+            IdentityProviderBatchOutcomeKind.UnexpectedVersion => LogAndReturn<SaveResult<IdentityProviderId>>(
                 SaveResult.Failure<IdentityProviderId>(StorageError.VersionConflict()),
                 () => logger.VersionConflict(LogLevel.Warning, idValue)),
-            UpdateResult.DoesNotExist => LogAndReturn<SaveResult<IdentityProviderId>>(
+            IdentityProviderBatchOutcomeKind.DoesNotExist => LogAndReturn<SaveResult<IdentityProviderId>>(
                 SaveResult.Failure<IdentityProviderId>(StorageError.NotFound("identity_provider", idValue.ToString())),
                 () => logger.ProviderNotFound(LogLevel.Warning, idValue)),
-            UpdateResult.KeyConflict => LogAndReturn<SaveResult<IdentityProviderId>>(
+            IdentityProviderBatchOutcomeKind.AttributeConflict => SaveResult.Failure<IdentityProviderId>(result.Error!),
+            IdentityProviderBatchOutcomeKind.KeyConflict => LogAndReturn<SaveResult<IdentityProviderId>>(
                 SaveResult.Failure<IdentityProviderId>(StorageError.AlreadyExists("identity_provider", provider.Scheme)),
                 () => logger.ProviderAlreadyExists(LogLevel.Warning, provider.Scheme)),
-            _ => throw new InvalidOperationException($"Unexpected UpdateResult: {result}")
+            _ => throw new InvalidOperationException($"Unexpected IdentityProviderBatchOutcomeKind: {result.Kind}")
         };
     }
 
@@ -161,8 +180,29 @@ internal sealed class IdentityProviderAdmin(
     {
         logger.QueryingProviders(LogLevel.Debug);
 
-        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.ToStorage(), ct));
-        return result.ConvertTo(MapToListItem).ToModel(request.Range);
+        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(null, request.Filter, request.Sort, request.Range.ToStorage(), ct));
+        return result.ConvertTo(item => MapToListItem(item.Dso, item.Timestamps)).ToModel(request.Range);
+    }
+
+    public async Task<QueryResult<IdentityProviderListItem>> QueryAsync(SchemaId schemaId, QueryRequest<IdentityProviderFilter, IdentityProviderSortField> request, Ct ct)
+    {
+        var providerType = ResolveProviderType(schemaId);
+        logger.QueryingProviders(LogLevel.Debug);
+
+        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(providerType, request.Filter, request.Sort, request.Range.ToStorage(), ct));
+        return result.ConvertTo(item => MapToListItem(item.Dso, item.Timestamps)).ToModel(request.Range);
+    }
+
+    private static string ResolveProviderType(SchemaId schemaId)
+    {
+        if (!SchemaIdExtensions.TryGetIdentityProviderType(schemaId, out var type))
+        {
+            throw new ArgumentException(
+                $"The schema ID '{schemaId.Value}' must be an identity provider schema such as SchemaId.OidcIdentityProvider ('idp:oidc').",
+                nameof(schemaId));
+        }
+
+        return type;
     }
 
     private async Task<StorageError?> ValidateExtendedPropertiesAsync(string type, AttributeValueCollection extendedProperties, Ct ct)
@@ -178,6 +218,11 @@ internal sealed class IdentityProviderAdmin(
         if (!extendedProperties.TryValidateAgainst(schema, out var errors))
         {
             return StorageError.ValidationFailed(string.Join("; ", errors));
+        }
+
+        if (ExtendedAttributeStorage.ValidateIndexable(schemaId, schema, extendedProperties) is { } indexError)
+        {
+            return indexError;
         }
 
         return null;
@@ -236,24 +281,28 @@ internal sealed class IdentityProviderAdmin(
             ExtendedAttributeValues = EavMapper.ToDsoList(extendedProperties)
         };
 
-    private static IdentityProviderConfiguration MapToConfiguration(IdentityProviderDso.V1 dso, IReadOnlyAttributeSchema? schema) =>
+    private static IdentityProviderConfiguration MapToConfiguration(IdentityProviderDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             Scheme = dso.Scheme,
             DisplayName = dso.DisplayName,
             Enabled = dso.Enabled,
             Type = dso.Type,
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList()
+            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList(),
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 
-    private static IdentityProviderListItem MapToListItem(IdentityProviderDso.V1 dso) =>
+    private static IdentityProviderListItem MapToListItem(IdentityProviderDso.V1 dso, EntityTimestamps timestamps) =>
         new()
         {
             Id = dso.Id,
             Scheme = dso.Scheme,
             DisplayName = dso.DisplayName,
             Enabled = dso.Enabled,
-            Type = dso.Type
+            Type = dso.Type,
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 
     private static T LogAndReturn<T>(T value, Action logAction)

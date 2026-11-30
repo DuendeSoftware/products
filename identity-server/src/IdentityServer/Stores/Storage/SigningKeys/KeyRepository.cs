@@ -104,6 +104,6 @@ internal sealed class KeyRepository(IPartitionedStorageFactory partitionedStorag
 
     private static SearchFieldCollection BuildSearchFields(string use) =>
         new SearchFieldsBuilder()
-            .Add(Fields.Use.Path, use)
+            .Add(Fields.Use, use)
             .Build();
 }

@@ -32,6 +32,11 @@ internal sealed class ClientExtensionPropertyValidator(ISchemaStore schemaStore)
             return [StorageError.ValidationFailed(string.Join("; ", errors))];
         }
 
+        if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.Client, schema, attributes) is { } indexError)
+        {
+            return [indexError];
+        }
+
         return [];
     }
 }

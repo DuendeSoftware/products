@@ -13,8 +13,10 @@ public sealed class ScimSearchGroupsEndpointTests(ITestOutputHelper output, WebS
     private readonly ScimFixture Fixture = new(output, serverFixture);
     private static readonly string SearchRoute = $"{ScimGroupHttpClient.GroupsRoute}/.search";
 
-    [Fact]
-    public async Task SearchGroupsWithFilterReturnsMatchingGroups()
+    [Theory]
+    [InlineData("displayName")]
+    [InlineData(ScimGroupHttpClient.GroupSchemaUrn + ":displayName")]
+    public async Task SearchGroupsWithFilterReturnsMatchingGroups(string attribute)
     {
         await Fixture.InitializeAsync();
 
@@ -26,7 +28,7 @@ public sealed class ScimSearchGroupsEndpointTests(ITestOutputHelper output, WebS
         var payload = new
         {
             schemas = new[] { ScimGroupHttpClient.SearchRequestSchemaUrn },
-            filter = "displayName eq \"SearchEngineers\""
+            filter = $"{attribute} eq \"SearchEngineers\""
         };
         var response = await Fixture.GroupClient.PostAsync(SearchRoute, ScimGroupHttpClient.ScimJsonContent(payload));
 
@@ -83,6 +85,23 @@ public sealed class ScimSearchGroupsEndpointTests(ITestOutputHelper output, WebS
     }
 
     [Fact]
+    public async Task search_groups_with_a_bracket_filter_returns_400_invalidFilter()
+    {
+        await Fixture.InitializeAsync();
+
+        var payload = new
+        {
+            schemas = new[] { ScimGroupHttpClient.SearchRequestSchemaUrn },
+            filter = "members[value eq \"x\"]"
+        };
+        var response = await Fixture.GroupClient.PostAsync(SearchRoute, ScimGroupHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidFilter");
+    }
+
+    [Fact]
     public async Task SearchGroupsIncludesMembersWhenRequested()
     {
         await Fixture.InitializeAsync();
@@ -109,6 +128,49 @@ public sealed class ScimSearchGroupsEndpointTests(ITestOutputHelper output, WebS
         members[0].GetProperty("value").GetString().ShouldBe(userId);
     }
 
+    [Theory]
+    [InlineData("attributes", true)]
+    [InlineData("excludedAttributes", false)]
+    public async Task SearchGroupsProjectionAcceptsNamesWithTheGroupSchemaUrn(string parameter, bool displayNameReturned)
+    {
+        await Fixture.InitializeAsync();
+        var (createResponse, _) = await Fixture.GroupClient.CreateGroupAsync("UrnProjection");
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        var payload = new Dictionary<string, object>
+        {
+            ["schemas"] = new[] { ScimGroupHttpClient.SearchRequestSchemaUrn },
+            [parameter] = new[] { $"{ScimGroupHttpClient.GroupSchemaUrn}:displayName" }
+        };
+        var response = await Fixture.GroupClient.PostAsync(SearchRoute, ScimGroupHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        var resource = body.RootElement.GetProperty("Resources").EnumerateArray().Single();
+        resource.TryGetProperty("displayName", out _).ShouldBe(displayNameReturned);
+    }
+
+    [Theory]
+    [InlineData("attributes", false)]
+    [InlineData("attributes", true)]
+    [InlineData("excludedAttributes", false)]
+    [InlineData("excludedAttributes", true)]
+    public async Task Search_groups_projection_with_a_null_entry_returns_400_invalid_value(string parameter, bool withAttributeName)
+    {
+        await Fixture.InitializeAsync();
+
+        var payload = new Dictionary<string, object>
+        {
+            ["schemas"] = new[] { ScimGroupHttpClient.SearchRequestSchemaUrn },
+            [parameter] = withAttributeName ? new[] { null, "displayName" } : new string?[] { null }
+        };
+        var response = await Fixture.GroupClient.PostAsync(SearchRoute, ScimGroupHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+    }
+
     [Fact]
     public async Task SearchGroupsDoesNotIncludeMembersByDefault()
     {
@@ -130,6 +192,79 @@ public sealed class ScimSearchGroupsEndpointTests(ITestOutputHelper output, WebS
         var resources = body.RootElement.GetProperty("Resources").EnumerateArray().ToList();
         resources.Count.ShouldBe(1);
         resources[0].TryGetProperty("members", out _).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("displayName", "ascending", new[] { "Alpha", "Bravo", "Charlie", "Delta" })]
+    [InlineData("displayName", "descending", new[] { "Delta", "Charlie", "Bravo", "Alpha" })]
+    [InlineData(ScimGroupHttpClient.GroupSchemaUrn + ":displayName", "descending", new[] { "Delta", "Charlie", "Bravo", "Alpha" })]
+    [InlineData("displayName", "ASCENDING", new[] { "Alpha", "Bravo", "Charlie", "Delta" })]
+    [InlineData("displayName", "Descending", new[] { "Delta", "Charlie", "Bravo", "Alpha" })]
+    public async Task Search_groups_sorted_by_displayName_returns_groups_in_requested_order(string sortBy, string sortOrder, string[] expected)
+    {
+        await Fixture.InitializeAsync();
+        foreach (var displayName in new[] { "Charlie", "Alpha", "Delta", "Bravo" })
+        {
+            var (created, _) = await Fixture.GroupClient.CreateGroupAsync(displayName);
+            created.StatusCode.ShouldBe(HttpStatusCode.Created);
+        }
+
+        var payload = new
+        {
+            schemas = new[] { ScimGroupHttpClient.SearchRequestSchemaUrn },
+            sortBy,
+            sortOrder
+        };
+        var response = await Fixture.GroupClient.PostAsync(SearchRoute, ScimGroupHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("Resources").EnumerateArray()
+            .Select(r => r.GetProperty("displayName").GetString())
+            .ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task Search_groups_sorted_by_unsupported_attribute_returns_400_invalidValue()
+    {
+        await Fixture.InitializeAsync();
+        var (created, _) = await Fixture.GroupClient.CreateGroupAsync("Alpha");
+        created.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        var payload = new
+        {
+            schemas = new[] { ScimGroupHttpClient.SearchRequestSchemaUrn },
+            sortBy = "externalId"
+        };
+        var response = await Fixture.GroupClient.PostAsync(SearchRoute, ScimGroupHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+    }
+
+    [Theory]
+    [InlineData("desc")]
+    [InlineData("asc")]
+    [InlineData("foo")]
+    [InlineData("descendingg")]
+    [InlineData("")]
+    public async Task Search_groups_with_unsupported_sort_order_returns_400_invalid_value(string sortOrder)
+    {
+        await Fixture.InitializeAsync();
+        var (created, _) = await Fixture.GroupClient.CreateGroupAsync("Alpha");
+        created.StatusCode.ShouldBe(HttpStatusCode.Created);
+
+        var payload = new
+        {
+            schemas = new[] { ScimGroupHttpClient.SearchRequestSchemaUrn },
+            sortOrder
+        };
+        var response = await Fixture.GroupClient.PostAsync(SearchRoute, ScimGroupHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
     }
 
     public async ValueTask DisposeAsync()

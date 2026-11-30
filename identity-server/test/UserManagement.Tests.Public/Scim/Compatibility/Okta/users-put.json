@@ -1,0 +1,81 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#update-the-user",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Update the User",
+    "requestBlock": 14,
+    "responseBlock": 15,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta updates a user with PUT, sending the full body including id, groups and meta.",
+  "request": {
+    "method": "PUT",
+    "path": "/scim/v2/Users/7e3c1b5a-9d42-4f08-a6b1-c0d5e8f21a47",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    },
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "id": "7e3c1b5a-9d42-4f08-a6b1-c0d5e8f21a47",
+      "userName": "aino.virtanen@example.test",
+      "name": {
+        "givenName": "Liisa",
+        "middleName": "Rapid",
+        "familyName": "Virtanen"
+      },
+      "emails": [
+        {
+          "primary": true,
+          "value": "aino.virtanen@example.test",
+          "type": "work",
+          "display": "aino.virtanen@example.test"
+        }
+      ],
+      "active": true,
+      "groups": [],
+      "meta": {
+        "resourceType": "User"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "id": "7e3c1b5a-9d42-4f08-a6b1-c0d5e8f21a47",
+      "userName": "aino.virtanen@example.test",
+      "name": {
+        "givenName": "Liisa",
+        "middleName": "Rapid",
+        "familyName": "Virtanen"
+      },
+      "emails": [
+        {
+          "primary": true,
+          "value": "aino.virtanen@example.test",
+          "type": "work",
+          "display": "aino.virtanen@example.test"
+        }
+      ],
+      "active": true,
+      "groups": [],
+      "meta": {
+        "resourceType": "User"
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.id": "7e3c1b5a-9d42-4f08-a6b1-c0d5e8f21a47",
+      "$.name.givenName": "Liisa",
+      "$.name.middleName": "Rapid"
+    },
+    "notes": "The request body carries read-only attributes (id, groups, meta) that the server must tolerate."
+  }
+}

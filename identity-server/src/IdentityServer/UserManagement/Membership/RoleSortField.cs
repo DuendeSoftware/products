@@ -14,5 +14,11 @@ public enum RoleSortField
     Name,
 
     /// <summary>Sort by role description.</summary>
-    Description
+    Description,
+
+    /// <summary>Sort by when the role was first saved.</summary>
+    Created,
+
+    /// <summary>Sort by the time of the last successful save of the role, whether or not any value changed.</summary>
+    LastUpdated
 }

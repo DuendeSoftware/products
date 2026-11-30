@@ -21,7 +21,7 @@ internal static class SeedData
         var selfService = services.GetRequiredService<IUserAuthenticatorsSelfService>();
 
         // Check if admin already exists
-        if (await userAdmin.Profiles.TryGetAsync(ScimSchema.UserName.Code, AdminUserName, ct) is not null)
+        if ((await userAdmin.Profiles.GetByAttributeAsync(ScimSchema.UserName.Code, AdminUserName, ct)).Item is not null)
         {
             return;
         }
@@ -38,18 +38,19 @@ internal static class SeedData
         });
         attributes.Set(ScimSchema.Active.Code, true);
 
-        var profile = await userAdmin.Profiles.TryAddAsync(UserSubjectId.New(), attributes.Validate(), ct);
-        if (profile is null)
+        var subjectId = UserSubjectId.New();
+        var createResult = await userAdmin.Profiles.CreateAsync(subjectId, attributes, ct);
+        if (!createResult.IsSuccess)
         {
             throw new InvalidOperationException("Failed to create admin user profile.");
         }
 
         var otpAddress = new OtpAddress(OtpChannel.Email, EmailAddress.Create(AdminEmail));
-        _ = await userAdmin.Authenticators.TryAddAsync(profile.SubjectId, [otpAddress], [], ct);
+        _ = await userAdmin.Authenticators.TryAddAsync(subjectId, [otpAddress], [], ct);
 
-        var password = await selfService.ValidatePasswordAsync(profile.SubjectId, AdminPassword, ct);
+        var password = await selfService.ValidatePasswordAsync(subjectId, AdminPassword, ct);
 
-        if (!await selfService.TrySetPasswordAsync(profile.SubjectId, password, ct))
+        if (!await selfService.TrySetPasswordAsync(subjectId, password, ct))
         {
             throw new InvalidOperationException("Failed to set admin password.");
         }
@@ -113,13 +114,14 @@ internal static class SeedData
         ];
         attrs.Set(ScimSchema.Addresses.Code, addressList);
 
-        var profile = await userAdmin.Profiles.TryAddAsync(UserSubjectId.New(), attrs.Validate(), ct);
-        if (profile is null)
+        var subjectId = UserSubjectId.New();
+        var createResult = await userAdmin.Profiles.CreateAsync(subjectId, attrs, ct);
+        if (!createResult.IsSuccess)
         {
             return;
         }
 
         var otpAddress = new OtpAddress(OtpChannel.Email, EmailAddress.Create("zoe@example.com"));
-        _ = await userAdmin.Authenticators.TryAddAsync(profile.SubjectId, [otpAddress], [], ct);
+        _ = await userAdmin.Authenticators.TryAddAsync(subjectId, [otpAddress], [], ct);
     }
 }

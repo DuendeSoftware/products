@@ -4,12 +4,15 @@
 using System.Security.Claims;
 using Duende.UserManagement.Scim.Internal;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging.Testing;
 
 namespace Duende.Platform.UserManagement.Scim;
 
 public sealed class ScimScopeAuthorizationHandlerTests
 {
-    private readonly ScimScopeAuthorizationHandler _sut = new();
+    private readonly ScimScopeAuthorizationHandler _sut =
+        new(NullLogger<ScimScopeAuthorizationHandler>.Instance);
 
     [Fact]
     public async Task SucceedsWhenSingleScopeClaimMatches()
@@ -163,6 +166,21 @@ public sealed class ScimScopeAuthorizationHandlerTests
         await _sut.HandleAsync(context);
 
         context.HasSucceeded.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task DoesNotLogScopeFailureWhenIdentityIsNotAuthenticated()
+    {
+        var logger = new FakeLogger<ScimScopeAuthorizationHandler>();
+        var sut = new ScimScopeAuthorizationHandler(logger);
+        var principal = new ClaimsPrincipal(new ClaimsIdentity());
+        var context = new AuthorizationHandlerContext(
+            [new ScimScopeRequirement("scim")], principal, resource: null);
+
+        await sut.HandleAsync(context);
+
+        context.HasSucceeded.ShouldBeFalse();
+        logger.Collector.GetSnapshot().ShouldBeEmpty();
     }
 
     private static AuthorizationHandlerContext CreateContext(

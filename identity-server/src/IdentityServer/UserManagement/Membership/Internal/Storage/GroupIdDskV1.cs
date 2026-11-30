@@ -14,7 +14,8 @@ internal sealed record GroupIdDskV1 : IDataStorageKey
     public static DataStorageKeyVersion DskVersion { get; } =
         new(GroupRepository.Keys.GroupId, 1);
 
+    [CaseInsensitive]
     public string Value { get; }
 
-    public static GroupIdDskV1 Create(GroupId id) => new(id.Value.ToUpperInvariant());
+    public static GroupIdDskV1 Create(GroupId id) => new(id.Value);
 }

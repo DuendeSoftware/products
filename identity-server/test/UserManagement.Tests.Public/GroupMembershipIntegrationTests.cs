@@ -28,8 +28,8 @@ public sealed class GroupMembershipIntegrationTests : IAsyncLifetime
 
     private async Task<(GroupId Id, DataVersion Version)> CreateGroup(string? nameSuffix = null)
     {
-        var name = GroupName.Create($"group-{Interlocked.Increment(ref _counter)}-{nameSuffix ?? Guid.NewGuid().ToString("N")}");
-        var result = await _groupAdmin.CreateAsync(new Group { Name = name }, _ct);
+        var name = $"group-{Interlocked.Increment(ref _counter)}-{nameSuffix ?? Guid.NewGuid().ToString("N")}";
+        var result = await _groupAdmin.CreateAsync(new CreateGroup { Name = name }, _ct);
         result.IsSuccess.ShouldBeTrue();
         return (result.Id!.Value, result.Version!.Value);
     }

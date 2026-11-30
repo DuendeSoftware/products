@@ -14,5 +14,11 @@ public enum ApiScopeSortField
     Name,
 
     /// <summary>Sort by enabled status.</summary>
-    Enabled
+    Enabled,
+
+    /// <summary>Sort by when the API scope was first saved.</summary>
+    Created,
+
+    /// <summary>Sort by the time of the last successful save of the API scope, whether or not any value changed.</summary>
+    LastUpdated
 }

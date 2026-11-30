@@ -20,6 +20,7 @@ namespace Duende.UserManagement.Internal;
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
 internal sealed class UserAdmin(
     IPartitionedStorageFactory partitionedStorageFactory,
+    UserRepository userRepository,
     ILogger<UserAdmin> logger,
     IUserProfileAdmin profileAdmin,
     IMembershipAdmin membershipAdmin,
@@ -57,6 +58,61 @@ internal sealed class UserAdmin(
         else
         {
             logger.UserDeleteFailed(LogLevel.Warning, subjectId);
+        }
+
+        return result;
+    }
+
+    public async Task<bool?> TryGetIsActiveAsync(UserSubjectId subjectId, Ct ct)
+    {
+        var record = await userRepository.TryReadAsync(subjectId, ct);
+        return record?.User.IsActive;
+    }
+
+    public async Task<bool> TrySetIsActiveAsync(UserSubjectId subjectId, bool isActive, Ct ct)
+    {
+        if (!licenseValidator.ValidateAdministration())
+        {
+            UserManagementLicenseValidator.ThrowInvalidLicenseException("Your license does not include the Administration feature.");
+        }
+
+        using var scope = logger.BeginSubjectScope(subjectId);
+
+        var userRecord = await userRepository.TryReadAsync(subjectId, ct);
+        if (userRecord is not { } existing)
+        {
+            return false;
+        }
+
+        var (user, userVersion) = existing;
+        if (user.IsActive == isActive)
+        {
+            return true;
+        }
+
+        List<IStorageOperation> operations;
+
+        if (profileRepo is not null && await profileRepo.TryReadAsync(subjectId, ct) is { } profileRecord)
+        {
+            var (profile, profileVersion, _) = profileRecord;
+            profile.IsActive = isActive;
+            var aspectRef = UserProfileRepository.GetAspectRef(profile, profileVersion + 1);
+            var updatedUser = UserRepository.AddOrUpdateAspectRef(user with { IsActive = isActive }, aspectRef);
+            operations =
+            [
+                UserRepository.UpdateBatchOperation(updatedUser, userVersion),
+                UserProfileRepository.UpdateAspectOnlyBatchOperation(profile, profileVersion)
+            ];
+        }
+        else
+        {
+            operations = [UserRepository.UpdateBatchOperation(user with { IsActive = isActive }, userVersion)];
+        }
+
+        var result = await ExecuteBatchAsync(operations, ct);
+        if (result)
+        {
+            logger.UserActiveStateChanged(LogLevel.Information, subjectId, isActive);
         }
 
         return result;

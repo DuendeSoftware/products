@@ -46,7 +46,7 @@ public sealed class StorageCategoryTests
         await using var serviceProvider = await UsersServiceProviderFactory.CreateAsync();
         var admin = serviceProvider.GetRequiredService<IRoleAdmin>();
 
-        var result = await admin.CreateAsync(new Role { Name = RoleName.Create($"role-{Guid.NewGuid():N}") }, _ct);
+        var result = await admin.CreateAsync(new CreateRole { Name = $"role-{Guid.NewGuid():N}" }, _ct);
 
         result.IsSuccess.ShouldBeTrue();
 
@@ -59,7 +59,7 @@ public sealed class StorageCategoryTests
         await using var serviceProvider = await UsersServiceProviderFactory.CreateAsync();
         var admin = serviceProvider.GetRequiredService<IGroupAdmin>();
 
-        var result = await admin.CreateAsync(new Group { Name = UniqueName() }, _ct);
+        var result = await admin.CreateAsync(new CreateGroup { Name = UniqueName() }, _ct);
 
         result.IsSuccess.ShouldBeTrue();
 
@@ -70,7 +70,7 @@ public sealed class StorageCategoryTests
     public async Task Membership_admin_uses_correct_storage_category()
     {
         await using var serviceProvider = await UsersServiceProviderFactory.CreateAsync();
-        var groupId = (await serviceProvider.GetRequiredService<IGroupAdmin>().CreateAsync(new Group { Name = UniqueName() }, _ct)).Id!.Value;
+        var groupId = (await serviceProvider.GetRequiredService<IGroupAdmin>().CreateAsync(new CreateGroup { Name = UniqueName() }, _ct)).Id!.Value;
         var membership = serviceProvider.GetRequiredService<IMembershipAdmin>();
 
         var result = await membership.AssignGroupAsync(UserSubjectId.New(), groupId, _ct);
@@ -112,9 +112,9 @@ public sealed class StorageCategoryTests
         await using var serviceProvider = await UsersServiceProviderFactory.CreateAsync();
         var admin = serviceProvider.GetRequiredService<IUserProfileAdmin>();
 
-        var result = await admin.TryAddAsync(UserSubjectId.New(), ValidatedAttributeValueCollection.Empty, _ct);
+        var result = await admin.CreateAsync(UserSubjectId.New(), new AttributeValueCollection(), _ct);
 
-        _ = result.ShouldNotBeNull();
+        result.IsSuccess.ShouldBeTrue();
 
         // Profile data lives in the UserManagement category; the profile schema is resolved via ISchemaAdmin,
         // which Duende.Storage routes through the DynamicSchemas category.
@@ -123,5 +123,5 @@ public sealed class StorageCategoryTests
 
     private readonly Ct _ct = TestContext.Current.CancellationToken;
     private int _counter;
-    private GroupName UniqueName() => GroupName.Create($"{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}");
+    private string UniqueName() => $"{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}";
 }

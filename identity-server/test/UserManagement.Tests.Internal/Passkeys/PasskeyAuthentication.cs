@@ -10,6 +10,8 @@ using Duende.UserManagement.Authentication.External;
 using Duende.UserManagement.Authentication.Passkeys;
 using Duende.UserManagement.Authentication.Passkeys.Internal;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 
 namespace Duende.Platform.UserManagement.Passkeys;
 
@@ -574,6 +576,56 @@ public sealed class PasskeyAuthentication : IAsyncLifetime
         var completeSuccess = result.ShouldBeOfType<PasskeyAuthenticationCompleteResult.Success>();
         completeSuccess.UserSubjectId.ShouldBe(userSubjectId);
         completeSuccess.SignCount.ShouldBe(1u);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_for_inactive_user_with_valid_signature_is_refused_like_an_invalid_signature()
+    {
+        await using var serviceProvider = await UsersServiceProviderFactory.CreateUsersBuilderAsync(
+            configureOptions: null,
+            addDataProtection: false,
+            configureServices: services => services.AddFakeLogging());
+        var ceremonies = serviceProvider.GetRequiredService<IPasskeyCeremonies>();
+        var userAdmin = serviceProvider.GetRequiredService<IUserAdmin>();
+        var (userSubjectId, credentialId, ecdsa) = await CreateUserWithPasskey(
+            serviceProvider.GetRequiredService<IUserAuthenticatorsSelfService>(),
+            ceremonies,
+            externalAuthenticator: serviceProvider.GetRequiredService<IExternalAuthenticator>());
+
+        async Task<PasskeyAuthenticationCompleteResult> CompleteAsync(bool validSignature, uint signCount)
+        {
+            var begin = (await ceremonies.BeginAuthenticationAsync(_ct)).ShouldBeOfType<PasskeyAuthenticationBeginResult.Success>();
+            var clientData = WebAuthnFixtures.CreateClientDataJson(PasskeyConstants.ClientDataType.Get,
+                begin.Session.Options.Challenge, "https://example.com");
+            var authenticatorData = WebAuthnFixtures.CreateAuthenticatorData("example.com", flags: 0x01, signCount: signCount);
+            var signature = validSignature
+                ? WebAuthnFixtures.CreateValidSignature(ecdsa, authenticatorData, WebAuthnFixtures.DecodeBase64Url(clientData))
+                : WebAuthnFixtures.CreateInvalidSignature();
+
+            return await ceremonies.CompleteAuthenticationAsync(
+                WebAuthnFixtures.CreateCompleteAuthenticationRequest(
+                    challengeId: begin.Session.ChallengeId,
+                    credentialId: credentialId,
+                    clientDataJson: clientData,
+                    authenticatorData: authenticatorData,
+                    signature: signature),
+                _ct);
+        }
+
+        var invalidSignatureResult = (await CompleteAsync(validSignature: false, signCount: 1)).ShouldBeOfType<PasskeyAuthenticationCompleteResult.Failure>();
+        (await userAdmin.TrySetIsActiveAsync(userSubjectId, false, _ct)).ShouldBeTrue();
+
+        var result = (await CompleteAsync(validSignature: true, signCount: 1)).ShouldBeOfType<PasskeyAuthenticationCompleteResult.Failure>();
+
+        result.ShouldBe(invalidSignatureResult);
+        serviceProvider.GetRequiredService<FakeLogCollector>().GetSnapshot().ShouldContain(record =>
+            record.Level == LogLevel.Information
+            && record.Message.Contains("because the user is inactive", StringComparison.Ordinal)
+            && record.Message.Contains(userSubjectId.Value, StringComparison.Ordinal));
+
+        (await userAdmin.TrySetIsActiveAsync(userSubjectId, true, _ct)).ShouldBeTrue();
+        var reactivated = await CompleteAsync(validSignature: true, signCount: 2);
+        reactivated.ShouldBeOfType<PasskeyAuthenticationCompleteResult.Success>().UserSubjectId.ShouldBe(userSubjectId);
     }
 
     [Fact]

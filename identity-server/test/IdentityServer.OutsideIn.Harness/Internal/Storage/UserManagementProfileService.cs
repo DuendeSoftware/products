@@ -29,12 +29,13 @@ internal sealed class UserManagementProfileService(IUserProfileAdmin profileAdmi
             return;
         }
 
-        var profile = await profileAdmin.TryGetAsync(subjectId, ct);
-        if (profile is null)
+        var result = await profileAdmin.GetAsync(subjectId, ct);
+        if (!result.Found)
         {
             return;
         }
 
+        var profile = result.Item!;
         var claims = profile.Attributes.Values.Select(attribute => new Claim(attribute.Code.ToString(), attribute.UntypedValue?.ToString() ?? ""));
         context.AddRequestedClaims(claims);
     }

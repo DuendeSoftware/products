@@ -24,4 +24,10 @@ public sealed record ApiScopeListItem
 
     /// <summary>Description.</summary>
     public string? Description { get; init; }
+
+    /// <summary>When the API scope was first saved.</summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>The time of the last successful save of the API scope, whether or not any value changed.</summary>
+    public required DateTimeOffset LastUpdated { get; init; }
 }

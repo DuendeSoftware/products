@@ -11,6 +11,8 @@ namespace Duende.IdentityServer.Stores.Storage;
 /// </summary>
 public static class SchemaIdExtensions
 {
+    internal const string IdentityProviderPrefix = "idp:";
+
     private static readonly SchemaId ClientSchemaId = SchemaId.Create("client");
     private static readonly SchemaId ApiResourceSchemaId = SchemaId.Create("api-resource");
     private static readonly SchemaId ApiScopeSchemaId = SchemaId.Create("api-scope");
@@ -49,7 +51,31 @@ public static class SchemaIdExtensions
         public static SchemaId BuildIdentityProviderId(string type)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(type);
-            return SchemaId.Create($"idp:{type}");
+            return SchemaId.Create($"{IdentityProviderPrefix}{type}");
         }
+    }
+
+    /// <summary>
+    /// Extracts the provider type from an identity provider <see cref="SchemaId"/> (one built by
+    /// <c>SchemaId.BuildIdentityProviderId</c>, e.g. <c>"idp:oidc"</c>).
+    /// </summary>
+    /// <param name="schemaId">The schema ID to parse.</param>
+    /// <param name="type">When this method returns <see langword="true"/>, the provider type extracted from <paramref name="schemaId"/>.</param>
+    /// <returns><see langword="true"/> if <paramref name="schemaId"/> is an identity provider schema with a non-empty type; otherwise, <see langword="false"/>.</returns>
+    internal static bool TryGetIdentityProviderType(SchemaId schemaId, out string type)
+    {
+        var value = schemaId.Value;
+        if (value.StartsWith(IdentityProviderPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var candidate = value[IdentityProviderPrefix.Length..];
+            if (!string.IsNullOrEmpty(candidate))
+            {
+                type = candidate;
+                return true;
+            }
+        }
+
+        type = "";
+        return false;
     }
 }

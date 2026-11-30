@@ -154,12 +154,19 @@ public class DefaultRefreshTokenService : IRefreshTokenService
     /// <summary>
     /// Callback to decide if an already consumed token should be accepted.
     /// </summary>
-    /// <param name="refreshToken"></param>
-    /// <returns></returns>
+    /// <remarks>
+    /// This method runs before the proof-of-possession binding (DPoP or mTLS) of the refresh
+    /// token is validated, so the request may not come from the holder of the bound key.
+    /// Use it only to decide whether to accept the token, for example to allow a grace period.
+    /// Do not revoke tokens or perform other side effects here. To revoke access when a consumed
+    /// refresh token is replayed, do so after the binding has been validated, for example in an
+    /// <see cref="ICustomTokenRequestValidator"/>.
+    /// </remarks>
+    /// <param name="refreshToken">The consumed refresh token.</param>
+    /// <returns><c>true</c> to accept the consumed token; otherwise, <c>false</c>.</returns>
     protected virtual Task<bool> AcceptConsumedTokenAsync(RefreshToken refreshToken) =>
         // by default we will not accept consumed tokens
         // change the behavior here to implement a time window
-        // you can also implement additional revocation logic here
         Task.FromResult(false);
 
     /// <summary>

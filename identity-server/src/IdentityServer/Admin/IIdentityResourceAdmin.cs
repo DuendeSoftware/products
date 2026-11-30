@@ -37,6 +37,16 @@ public interface IIdentityResourceAdmin
     Task<GetResult<IdentityResourceConfiguration>> GetByNameAsync(string name, Ct ct);
 
     /// <summary>
+    /// Gets the identity resource that holds <paramref name="value"/> for a unique extended attribute of the
+    /// identity resource schema.
+    /// </summary>
+    /// <param name="code">The code of an attribute the identity resource schema marks unique.</param>
+    /// <param name="value">The attribute value, of the attribute's type.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The identity resource, or not found when no identity resource holds the value or the attribute isn't unique.</returns>
+    Task<GetResult<IdentityResourceConfiguration>> GetByAttributeAsync(DataExtensions.AttributeCode code, object value, Ct ct);
+
+    /// <summary>
     /// Updates an existing identity resource.
     /// </summary>
     /// <param name="id">The storage identifier.</param>
@@ -53,9 +63,15 @@ public interface IIdentityResourceAdmin
     Task<SaveResult<IdentityResourceId>> DeleteAsync(IdentityResourceId id, Ct ct);
 
     /// <summary>
-    /// Queries identity resources with optional filtering, sorting, and pagination.
+    /// Queries identity resources with optional filtering, sorting, and pagination. The filter is either an
+    /// <see cref="IdentityResourceFilter"/> or a search expression over the fields in
+    /// <see cref="IdentityResourceQueryFields"/> and the queryable extended attributes of the identity
+    /// resource schema. The sort is one <see cref="IdentityResourceSortField"/> (including
+    /// <see cref="IdentityResourceSortField.Created"/>/<see cref="IdentityResourceSortField.LastUpdated"/>)
+    /// or one queryable, single-valued extended attribute.
     /// </summary>
     /// <param name="request">The query request with filter, sort, and pagination options.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="InvalidQueryException">The filter expression or sort can't be applied.</exception>
     Task<QueryResult<IdentityResourceListItem>> QueryAsync(QueryRequest<IdentityResourceFilter, IdentityResourceSortField> request, Ct ct);
 }

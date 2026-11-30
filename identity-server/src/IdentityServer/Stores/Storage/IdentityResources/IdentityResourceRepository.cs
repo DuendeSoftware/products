@@ -4,6 +4,8 @@
 #nullable enable
 
 using Duende.IdentityServer.Admin.IdentityResources;
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.Internal;
 using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Operations;
@@ -17,7 +19,7 @@ using Duende.Storage.Internal.Pagination;
 namespace Duende.IdentityServer.Stores.Storage.IdentityResources;
 
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
-internal sealed class IdentityResourceRepository(IPartitionedStorageFactory partitionedStorageFactory)
+internal sealed class IdentityResourceRepository(IPartitionedStorageFactory partitionedStorageFactory, ISchemaStore schemaStore)
 {
     private Task<IPartitionedStorage> GetPartitionedStorage(Ct ct) => partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.Configuration, ct);
 
@@ -26,58 +28,115 @@ internal sealed class IdentityResourceRepository(IPartitionedStorageFactory part
         Name = 1
     }
 
+    // The identity resource's id, not a public query field: no admin filter/sort can name it, but it's
+    // still written next to extended attributes, so it's reserved against schema attribute collisions.
+    internal static class InternalFieldNames
+    {
+        public const string Id = "id";
+    }
+
     internal static class Fields
     {
-        public static readonly StringField Name = new("Name");
-        public static readonly BooleanField Enabled = new("Enabled");
-        public static readonly GuidField Id = new("Id");
+        public static readonly StringField Name = new(IdentityResourceQueryFields.Name);
+        public static readonly BooleanField Enabled = new(IdentityResourceQueryFields.Enabled);
+        public static readonly GuidField Id = new(InternalFieldNames.Id);
     }
+
+    // The built-in search field names BuildSearchFields below writes, next to an identity resource's
+    // extended attributes. Read by ReservedBuiltInFieldNames so a schema attribute can't collide with one
+    // of them.
+    internal static readonly IReadOnlyCollection<string> ReservedFieldNames =
+    [
+        IdentityResourceQueryFields.Name, IdentityResourceQueryFields.Enabled, InternalFieldNames.Id,
+    ];
+
+    internal static readonly AdminQueryModel<IdentityResourceSortField> QueryModel = new(
+        "identity resource",
+        new Dictionary<string, Field>
+        {
+            [IdentityResourceQueryFields.Name] = Fields.Name,
+            [IdentityResourceQueryFields.Enabled] = Fields.Enabled,
+        },
+        field => field switch
+        {
+            IdentityResourceSortField.Name => Fields.Name,
+            IdentityResourceSortField.Enabled => Fields.Enabled,
+            IdentityResourceSortField.Created => SystemFields.CreatedAtField,
+            IdentityResourceSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+            _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown sort field")
+        });
+
+    private Task<IReadOnlyAttributeSchema> GetSchemaAsync(Ct ct) => schemaStore.GetAsync(SchemaId.IdentityResource, ct);
+
+    private static List<DataStorageKey> BuildKeys(IdentityResourceDso.V1 dso, IReadOnlyAttributeSchema schema) =>
+        [DataStorageKey.Create(IdentityResourceNameDskV1.Create(dso.Name)), .. ExtendedAttributeStorage.UniqueKeys(dso.ExtendedAttributeValues, schema)];
 
     internal async Task<ScopeNameBatchOutcome> CreateAsync(UuidV7 id, IdentityResourceDso.V1 dso, Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
             CreateOperation.For(
                 id,
                 dso,
-                [DataStorageKey.Create(IdentityResourceNameDskV1.Create(dso.Name))],
-                BuildSearchFields(dso),
+                BuildKeys(dso, schema),
+                BuildSearchFields(dso, schema),
                 Expiration.NoExpiration),
             ScopeNameRepository.CreateGuardOperation(id, dso.Name)
         };
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return ScopeNameRepository.MapBatchOutcome(operations, batchResult);
+        var outcome = ScopeNameRepository.MapBatchOutcome(operations, batchResult);
+        return await ScopeNameRepository.WithAttributeConflictAsync(outcome, partitionedStorage, IdentityResourceDso.EntityType, id.Value, dso.ExtendedAttributeValues, schema, ct);
     }
 
-    internal async Task<(IdentityResourceDso.V1 Dso, int Version)?> TryReadByIdAsync(Guid id, Ct ct)
+    internal async Task<(IdentityResourceDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByIdAsync(Guid id, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(IdentityResourceDso.EntityType, UuidV7.From(id), ct);
-        return result.Found ? (IdentityResourceDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (IdentityResourceDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
-    internal async Task<(IdentityResourceDso.V1 Dso, int Version)?> TryReadByNameAsync(string name, Ct ct)
+    internal async Task<(IdentityResourceDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByNameAsync(string name, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(
             IdentityResourceDso.EntityType,
             DataStorageKey.Create(IdentityResourceNameDskV1.Create(name)),
             ct);
-        return result.Found ? (IdentityResourceDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (IdentityResourceDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
+    }
+
+    /// <summary>
+    /// Reads the identity resource that holds <paramref name="value"/> for the unique extended attribute
+    /// <paramref name="code"/>, or <see langword="null"/> when none does or the schema doesn't define the
+    /// attribute as unique.
+    /// </summary>
+    internal async Task<(IdentityResourceDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        var schema = await GetSchemaAsync(ct);
+        if (DataExtensions.Internal.Storage.AttributeSearchFields.UniqueKey(schema, code, value) is not { } key)
+        {
+            return null;
+        }
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
+        var result = await partitionedStorage.TryReadAsync(IdentityResourceDso.EntityType, key, ct);
+        return result.Found ? (IdentityResourceDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
     internal async Task<ScopeNameBatchOutcome> UpdateAsync(UuidV7 id, IdentityResourceDso.V1 dso, int expectedVersion, string previousName, Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
             UpdateOperation.For(
                 id,
                 dso,
                 expectedVersion,
-                [DataStorageKey.Create(IdentityResourceNameDskV1.Create(dso.Name))],
-                BuildSearchFields(dso),
+                BuildKeys(dso, schema),
+                BuildSearchFields(dso, schema),
                 Expiration.NoExpiration)
         };
 
@@ -93,7 +152,8 @@ internal sealed class IdentityResourceRepository(IPartitionedStorageFactory part
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return ScopeNameRepository.MapBatchOutcome(operations, batchResult);
+        var outcome = ScopeNameRepository.MapBatchOutcome(operations, batchResult);
+        return await ScopeNameRepository.WithAttributeConflictAsync(outcome, partitionedStorage, IdentityResourceDso.EntityType, id.Value, dso.ExtendedAttributeValues, schema, ct);
     }
 
     internal async Task<DeleteResult> DeleteAsync(Guid id, Ct ct)
@@ -114,15 +174,21 @@ internal sealed class IdentityResourceRepository(IPartitionedStorageFactory part
         };
     }
 
-    internal async Task<QueryResult<IdentityResourceDso.V1>> QueryAsync(
-        QueryRequest<IdentityResourceFilter, IdentityResourceSortField> request,
+    internal async Task<QueryResult<(IdentityResourceDso.V1 Dso, EntityTimestamps Timestamps)>> QueryAsync(
+        Models.FilterBy<IdentityResourceFilter>? filterBy,
+        Models.SortBy<IdentityResourceSortField>? sortBy,
+        DataRange? range,
         Ct ct)
     {
-        var partitionedStorage = await GetPartitionedStorage(ct);
-        var filter = BuildFilter(request.Filter?.FilterValue);
-        var sort = BuildSort(request.Sort);
-        var range = request.Range ?? DataRange.FromPage(1, DataRangeSize.Default);
+        var schema = await GetSchemaAsync(ct);
+        var filter = filterBy?.SearchExpressionValue is { } expression
+            ? QueryModel.TranslateExpression(expression, schema)
+            : BuildFilter(filterBy?.FilterValue);
 
+        var sort = QueryModel.ResolveSort(sortBy, schema, new SortParameter(Fields.Name));
+        range ??= DataRange.FromPage(1, DataRangeSize.Default);
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.QueryAsync(
             IdentityResourceDso.EntityType,
             filter,
@@ -130,7 +196,7 @@ internal sealed class IdentityResourceRepository(IPartitionedStorageFactory part
             range,
             ct);
 
-        return result.ConvertTo(e => IdentityResourceDso.ToCurrent(e.Value));
+        return result.ConvertTo(e => (IdentityResourceDso.ToCurrent(e.Value), EntityTimestamps.From(e)));
     }
 
     internal async Task<Dictionary<string, IdentityResourceDso.V1>> FindByExactNamesAsync(IEnumerable<string> names, Ct ct)
@@ -178,11 +244,14 @@ internal sealed class IdentityResourceRepository(IPartitionedStorageFactory part
         return found;
     }
 
-    private static SearchFieldCollection BuildSearchFields(IdentityResourceDso.V1 dso) =>
+    // Internal (not private) so ReservedBuiltInFieldNamesTests can walk every path this writes and assert
+    // ReservedBuiltInFieldNames.IdentityResource covers it.
+    internal static SearchFieldCollection BuildSearchFields(IdentityResourceDso.V1 dso, IReadOnlyAttributeSchema schema) =>
         new SearchFieldsBuilder()
-            .Add(Fields.Name.Path, dso.Name)
-            .Add(Fields.Enabled.Path, dso.Enabled)
-            .Add(Fields.Id.Path, dso.Id)
+            .Add(Fields.Name, dso.Name)
+            .Add(Fields.Enabled, dso.Enabled)
+            .Add(Fields.Id, dso.Id)
+            .AddExtendedAttributes(SchemaId.IdentityResource, dso.ExtendedAttributeValues, schema)
             .Build();
 
     private static IQueryExpression BuildFilter(IdentityResourceFilter? filter)
@@ -221,29 +290,5 @@ internal sealed class IdentityResourceRepository(IPartitionedStorageFactory part
         }
 
         return result;
-    }
-
-    private static SortParameter BuildSort(SortBy.SortByField<IdentityResourceSortField>? sort)
-    {
-        if (sort is null)
-        {
-            return new SortParameter(Fields.Name);
-        }
-
-        Field field = sort.Field switch
-        {
-            IdentityResourceSortField.Name => Fields.Name,
-            IdentityResourceSortField.Enabled => Fields.Enabled,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Field, "Unknown sort field")
-        };
-
-        var direction = sort.Direction switch
-        {
-            SortDirection.Ascending => StorageSortDirection.Ascending,
-            SortDirection.Descending => StorageSortDirection.Descending,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Direction, "Unknown sort direction")
-        };
-
-        return new SortParameter(field, direction);
     }
 }

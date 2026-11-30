@@ -198,7 +198,7 @@ public abstract class ServerSideSessionStoreContractTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task QuerySessionsAsync_ReturnsFirstPage()
+    public async Task QuerySessionsAsync_ReportsPreviousResultsAcrossPages()
     {
         await using var handle = CreateStore();
         for (var i = 0; i < 5; i++)
@@ -212,6 +212,15 @@ public abstract class ServerSideSessionStoreContractTests : IAsyncLifetime
         result.Results.ShouldNotBeNull();
         result.Results.Count.ShouldBeInRange(1, 2);
         result.HasNextResults.ShouldBeTrue();
+        result.HasPreviousResults.ShouldBeFalse();
+
+        var next = await handle.Store.QuerySessionsAsync(_ct, new SessionQuery
+        {
+            CountRequested = 2,
+            ResultsToken = result.ResultsToken
+        });
+
+        next.HasPreviousResults.ShouldBeTrue();
     }
 
     [Fact]

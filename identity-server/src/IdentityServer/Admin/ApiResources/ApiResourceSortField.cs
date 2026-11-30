@@ -14,5 +14,11 @@ public enum ApiResourceSortField
     Name,
 
     /// <summary>Sort by enabled status.</summary>
-    Enabled
+    Enabled,
+
+    /// <summary>Sort by when the API resource was first saved.</summary>
+    Created,
+
+    /// <summary>Sort by the time of the last successful save of the API resource, whether or not any value changed.</summary>
+    LastUpdated
 }

@@ -11,6 +11,7 @@ using Duende.IdentityServer.Admin.IdentityResources;
 using Duende.IdentityServer.Admin.SamlServiceProviders;
 using Duende.IdentityServer.Models;
 using Duende.IdentityServer.DataExtensions;
+using Duende.UserManagement.Membership;
 
 namespace IdentityServer.UnitTests.Admin;
 
@@ -82,6 +83,20 @@ public class AdminApiContractTests
             typeof(UpdateSamlServiceProvider),
             typeof(SamlServiceProviderListItem),
             typeof(SamlServiceProviderId)),
+        new EntityShape(
+            "Group",
+            typeof(GroupConfiguration),
+            typeof(CreateGroup),
+            typeof(UpdateGroup),
+            typeof(GroupListItem),
+            typeof(GroupId)),
+        new EntityShape(
+            "Role",
+            typeof(RoleConfiguration),
+            typeof(CreateRole),
+            typeof(UpdateRole),
+            typeof(RoleListItem),
+            typeof(RoleId)),
     };
 
     // === 1. Configuration sealing / setter shape ===
@@ -243,6 +258,8 @@ public class AdminApiContractTests
         var config = new ApiScopeConfiguration
         {
             Name = "scope1",
+            Created = DateTimeOffset.UnixEpoch,
+            LastUpdated = DateTimeOffset.UnixEpoch,
             ExtendedProperties = [AttributeValue.Load(code, "original")]
         };
 
@@ -263,6 +280,8 @@ public class AdminApiContractTests
         var config = new ClientConfiguration
         {
             ClientId = "client1",
+            Created = DateTimeOffset.UnixEpoch,
+            LastUpdated = DateTimeOffset.UnixEpoch,
             ExtendedProperties = extended
         };
 
@@ -300,7 +319,9 @@ public class AdminApiContractTests
             Scopes = ["scope1", "scope2"],
             AllowedAccessTokenSigningAlgorithms = ["RS256"],
             ApiSecrets = [new ApiResourceSecretConfiguration { Id = ApiResourceSecretId.New(), Type = "SharedSecret" }],
-            ExtendedProperties = [AttributeValue.Load(code, "v1")]
+            ExtendedProperties = [AttributeValue.Load(code, "v1")],
+            Created = DateTimeOffset.UnixEpoch,
+            LastUpdated = DateTimeOffset.UnixEpoch
         };
 
         var update = config.ToUpdate();
@@ -393,7 +414,9 @@ public class AdminApiContractTests
             EmailNameIdClaimType = "email",
             SigningBehavior = SamlSigningBehavior.SignBoth,
             AllowedSignatureAlgorithms = ["RSA-SHA256"],
-            ExtendedProperties = [AttributeValue.Load(code, "v1")]
+            ExtendedProperties = [AttributeValue.Load(code, "v1")],
+            Created = DateTimeOffset.UnixEpoch,
+            LastUpdated = DateTimeOffset.UnixEpoch
         };
 
         var update = config.ToUpdate();
@@ -470,6 +493,8 @@ public class AdminApiContractTests
         var config = new ClientConfiguration
         {
             ClientId = "client1",
+            Created = DateTimeOffset.UnixEpoch,
+            LastUpdated = DateTimeOffset.UnixEpoch,
             Enabled = false,
             ClientName = "Client Name",
             Description = "Client Desc",

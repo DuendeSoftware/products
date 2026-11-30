@@ -116,7 +116,7 @@ public sealed class SpacesInMemoryRefreshTokenTests(WebServerFixture webServerFi
     private async Task<SpaceId> CreateSpaceAsync(ISpaceAdmin spaceAdmin, string name, string path)
     {
         var result = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = name, MatchPatterns = [new SpaceMatchPattern { Path = path }] },
+            new CreateSpace { Name = name, MatchPatterns = [new SpaceMatchPattern { Path = path }] },
             _ct);
         result.IsSuccess.ShouldBeTrue($"Create {name} failed: {result}");
         return result.Id!.Value;

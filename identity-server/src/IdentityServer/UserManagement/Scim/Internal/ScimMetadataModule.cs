@@ -41,6 +41,7 @@ internal sealed class ScimMetadataModule : IHttpModule
 
         var group = app.MapGroup(options.MetadataRoute);
         _ = group.AllowAnonymous();
+        ScimDiagnosticsFilter.Apply(group);
 
         // GET /scim/ServiceProviderConfig
         _ = group.MapGet("ServiceProviderConfig", (

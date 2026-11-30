@@ -165,7 +165,7 @@ public sealed class ScimSpacesAuthenticationTests
     {
         var spaceAdmin = app.Services.GetRequiredService<ISpaceAdmin>();
         var result = await spaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = name, MatchPatterns = [new SpaceMatchPattern { Path = path }] },
+            new CreateSpace { Name = name, MatchPatterns = [new SpaceMatchPattern { Path = path }] },
             Ct);
         result.IsSuccess.ShouldBeTrue($"Create {name} failed: {result}");
         return result.Id!.Value;

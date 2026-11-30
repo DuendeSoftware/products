@@ -246,7 +246,7 @@ public sealed class SpacesExternalOidcCookieTests(WebServerFixture webServerFixt
             nameof(external_login_completes_under_space_path_and_scopes_idsrv_cookies_while_leaving_oidc_cookies_at_framework_default));
 
         await fixture.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
 
         using var mainClient = CreateBrowserClient(fixture.MainServer);
         using var idpClient = CreateBrowserClient(fixture.IdpServer);
@@ -301,9 +301,9 @@ public sealed class SpacesExternalOidcCookieTests(WebServerFixture webServerFixt
             nameof(external_login_and_temporary_external_cookie_are_isolated_between_two_spaces));
 
         await fixture.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
+            new CreateSpace { Name = "Space A", MatchPatterns = [new SpaceMatchPattern { Path = "/space-a" }] }, _ct);
         await fixture.SpaceAdmin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
+            new CreateSpace { Name = "Space B", MatchPatterns = [new SpaceMatchPattern { Path = "/space-b" }] }, _ct);
 
         using var mainClient = CreateBrowserClient(fixture.MainServer);
         using var idpClient = CreateBrowserClient(fixture.IdpServer);

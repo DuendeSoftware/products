@@ -24,15 +24,6 @@ internal static class StorageMapping
         Range = request.Range.ToStorage()
     };
 
-    internal static StorageQuerying.QueryRequest<TFilter, TSort> ToStorage<TFilter, TSort>(
-        this Models.QueryRequest<TFilter, TSort> request)
-        where TSort : struct, Enum => new()
-        {
-            Filter = request.Filter?.ToStorage(),
-            Sort = request.Sort?.ToStorageField(),
-            Range = request.Range.ToStorage()
-        };
-
     internal static StorageFilterBy? ToStorage(this Models.FilterBy? filter) => filter switch
     {
         null => null,
@@ -103,7 +94,7 @@ internal static class StorageMapping
         ResultsToken = result.NextToken?.Value!,
         PreviousToken = result.PreviousToken?.Value,
         HasNextResults = result.HasMoreData,
-        HasPrevResults = result.HasPreviousData,
+        HasPreviousResults = result.HasPreviousData,
         TotalCount = result.TotalCount,
         TotalPages = result.TotalPages
     };

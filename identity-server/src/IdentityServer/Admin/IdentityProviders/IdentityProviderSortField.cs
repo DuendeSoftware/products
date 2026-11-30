@@ -21,4 +21,10 @@ public enum IdentityProviderSortField
 
     /// <summary>Sort by protocol type.</summary>
     Type,
+
+    /// <summary>Sort by when the provider was first saved.</summary>
+    Created,
+
+    /// <summary>Sort by the time of the last successful save of the provider, whether or not any value changed.</summary>
+    LastUpdated
 }

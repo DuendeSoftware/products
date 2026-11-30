@@ -4,6 +4,9 @@
 #nullable enable
 
 using Duende.IdentityServer.Admin.SamlServiceProviders;
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.DataExtensions.Internal.Storage;
+using Duende.IdentityServer.Internal;
 using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Operations;
@@ -33,20 +36,28 @@ internal enum SamlServiceProviderBatchOutcomeKind
     KeyConflict,
     DoesNotExist,
     UnexpectedVersion,
-    ScopeDoesNotExist
+    ScopeDoesNotExist,
+
+    /// <summary>
+    /// Create or update failed: a unique extended attribute value is already held by another SAML service
+    /// provider. Reported instead of <see cref="AlreadyExists"/> or <see cref="KeyConflict"/> when both
+    /// could apply. See <see cref="SamlServiceProviderBatchOutcome.Error"/>.
+    /// </summary>
+    AttributeConflict
 }
 
 /// <summary>
 /// The outcome of a batch operation, naming the scope when <see cref="Kind"/> is
-/// <see cref="SamlServiceProviderBatchOutcomeKind.ScopeDoesNotExist"/>.
+/// <see cref="SamlServiceProviderBatchOutcomeKind.ScopeDoesNotExist"/>, or carrying the error when
+/// <see cref="Kind"/> is <see cref="SamlServiceProviderBatchOutcomeKind.AttributeConflict"/>.
 /// </summary>
-internal readonly record struct SamlServiceProviderBatchOutcome(SamlServiceProviderBatchOutcomeKind Kind, string? ScopeName = null)
+internal readonly record struct SamlServiceProviderBatchOutcome(SamlServiceProviderBatchOutcomeKind Kind, string? ScopeName = null, Models.StorageError? Error = null)
 {
     public static readonly SamlServiceProviderBatchOutcome Success = new(SamlServiceProviderBatchOutcomeKind.Success);
 }
 
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
-internal sealed class SamlServiceProviderRepository(IPartitionedStorageFactory partitionedStorageFactory)
+internal sealed class SamlServiceProviderRepository(IPartitionedStorageFactory partitionedStorageFactory, ISchemaStore schemaStore)
 {
     private const int LinkPageSize = 200;
 
@@ -59,16 +70,48 @@ internal sealed class SamlServiceProviderRepository(IPartitionedStorageFactory p
 
     private static class Fields
     {
-        public static readonly StringField EntityId = new("EntityId");
-        public static readonly StringField DisplayName = new("DisplayName");
-        public static readonly BooleanField Enabled = new("Enabled");
+        public static readonly StringField EntityId = new(SamlServiceProviderQueryFields.EntityId);
+        public static readonly StringField DisplayName = new(SamlServiceProviderQueryFields.DisplayName);
+        public static readonly BooleanField Enabled = new(SamlServiceProviderQueryFields.Enabled);
     }
+
+    // The built-in search field names BuildSearchFields below writes, next to a SAML service provider's
+    // extended attributes. Read by ReservedBuiltInFieldNames so a schema attribute can't collide with one
+    // of them.
+    internal static readonly IReadOnlyCollection<string> ReservedFieldNames =
+    [
+        SamlServiceProviderQueryFields.EntityId, SamlServiceProviderQueryFields.DisplayName, SamlServiceProviderQueryFields.Enabled,
+    ];
+
+    internal static readonly AdminQueryModel<SamlServiceProviderSortField> QueryModel = new(
+        "saml service provider",
+        new Dictionary<string, Field>
+        {
+            [SamlServiceProviderQueryFields.EntityId] = Fields.EntityId,
+            [SamlServiceProviderQueryFields.DisplayName] = Fields.DisplayName,
+            [SamlServiceProviderQueryFields.Enabled] = Fields.Enabled,
+        },
+        field => field switch
+        {
+            SamlServiceProviderSortField.EntityId => Fields.EntityId,
+            SamlServiceProviderSortField.DisplayName => Fields.DisplayName,
+            SamlServiceProviderSortField.Enabled => Fields.Enabled,
+            SamlServiceProviderSortField.Created => SystemFields.CreatedAtField,
+            SamlServiceProviderSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+            _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown sort field")
+        });
+
+    private Task<IReadOnlyAttributeSchema> GetSchemaAsync(Ct ct) => schemaStore.GetAsync(SchemaId.SamlServiceProvider, ct);
+
+    private static List<DataStorageKey> BuildKeys(SamlServiceProviderDso.V1 dso, IReadOnlyAttributeSchema schema) =>
+        [DataStorageKey.Create(SamlServiceProviderEntityIdDskV1.Create(dso.EntityId)), .. ExtendedAttributeStorage.UniqueKeys(dso.ExtendedAttributeValues, schema)];
 
     internal async Task<SamlServiceProviderBatchOutcome> CreateAsync(UuidV7 id, SamlServiceProviderDso.V1 dso, IReadOnlyList<SamlAllowedScopeLink> scopes, Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
-            CreateOperation.For(id, dso, [DataStorageKey.Create(SamlServiceProviderEntityIdDskV1.Create(dso.EntityId))], BuildSearchFields(dso), Expiration.NoExpiration)
+            CreateOperation.For(id, dso, BuildKeys(dso, schema), BuildSearchFields(dso, schema), Expiration.NoExpiration)
         };
 
         foreach (var scope in scopes)
@@ -78,24 +121,43 @@ internal sealed class SamlServiceProviderRepository(IPartitionedStorageFactory p
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return MapBatchToCreateOutcome(batchResult, scopes);
+        var outcome = MapBatchToCreateOutcome(batchResult, scopes);
+        return await WithAttributeConflictAsync(outcome, partitionedStorage, id.Value, dso.ExtendedAttributeValues, schema, ct);
     }
 
-    internal async Task<(SamlServiceProviderDso.V1 Dso, int Version)?> TryReadByIdAsync(Guid id, Ct ct)
+    internal async Task<(SamlServiceProviderDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByIdAsync(Guid id, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(SamlServiceProviderDso.EntityType, UuidV7.From(id), ct);
-        return result.Found ? (SamlServiceProviderDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (SamlServiceProviderDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
-    internal async Task<(SamlServiceProviderDso.V1 Dso, int Version)?> TryReadByEntityIdAsync(string entityId, Ct ct)
+    internal async Task<(SamlServiceProviderDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByEntityIdAsync(string entityId, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(
             SamlServiceProviderDso.EntityType,
             DataStorageKey.Create(SamlServiceProviderEntityIdDskV1.Create(entityId)),
             ct);
-        return result.Found ? (SamlServiceProviderDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (SamlServiceProviderDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
+    }
+
+    /// <summary>
+    /// Reads the SAML service provider that holds <paramref name="value"/> for the unique extended attribute
+    /// <paramref name="code"/>, or <see langword="null"/> when none does or the schema doesn't define the
+    /// attribute as unique.
+    /// </summary>
+    internal async Task<(SamlServiceProviderDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        var schema = await GetSchemaAsync(ct);
+        if (DataExtensions.Internal.Storage.AttributeSearchFields.UniqueKey(schema, code, value) is not { } key)
+        {
+            return null;
+        }
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
+        var result = await partitionedStorage.TryReadAsync(SamlServiceProviderDso.EntityType, key, ct);
+        return result.Found ? (SamlServiceProviderDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
     internal async Task<SamlServiceProviderBatchOutcome> UpdateAsync(
@@ -106,9 +168,10 @@ internal sealed class SamlServiceProviderRepository(IPartitionedStorageFactory p
         IReadOnlyList<SamlAllowedScopeLink> scopesToUnlink,
         Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
-            UpdateOperation.For(id, dso, expectedVersion, [DataStorageKey.Create(SamlServiceProviderEntityIdDskV1.Create(dso.EntityId))], BuildSearchFields(dso), Expiration.NoExpiration)
+            UpdateOperation.For(id, dso, expectedVersion, BuildKeys(dso, schema), BuildSearchFields(dso, schema), Expiration.NoExpiration)
         };
 
         // index 0 is the UpdateOperation above; everything after it is a scope link operation.
@@ -128,21 +191,28 @@ internal sealed class SamlServiceProviderRepository(IPartitionedStorageFactory p
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return MapBatchToUpdateOutcome(batchResult, scopeOperationNames);
+        var outcome = MapBatchToUpdateOutcome(batchResult, scopeOperationNames);
+        return await WithAttributeConflictAsync(outcome, partitionedStorage, id.Value, dso.ExtendedAttributeValues, schema, ct);
     }
 
     internal async Task<DeleteResult> DeleteAsync(Guid id, Ct ct) =>
         await (await GetPartitionedStorage(ct)).DeleteAsync(SamlServiceProviderDso.EntityType, UuidV7.From(id), [], ct);
 
-    internal async Task<QueryResult<SamlServiceProviderDso.V1>> QueryAsync(
-        QueryRequest<SamlServiceProviderFilter, SamlServiceProviderSortField> request,
+    internal async Task<QueryResult<(SamlServiceProviderDso.V1 Dso, EntityTimestamps Timestamps)>> QueryAsync(
+        Models.FilterBy<SamlServiceProviderFilter>? filterBy,
+        Models.SortBy<SamlServiceProviderSortField>? sortBy,
+        DataRange? range,
         Ct ct)
     {
-        var partitionedStorage = await GetPartitionedStorage(ct);
-        var filter = BuildFilter(request.Filter?.FilterValue);
-        var sort = BuildSort(request.Sort);
-        var range = request.Range ?? DataRange.FromPage(1, DataRangeSize.Default);
+        var schema = await GetSchemaAsync(ct);
+        var filter = filterBy?.SearchExpressionValue is { } expression
+            ? QueryModel.TranslateExpression(expression, schema)
+            : BuildFilter(filterBy?.FilterValue);
 
+        var sort = QueryModel.ResolveSort(sortBy, schema, new SortParameter(Fields.EntityId));
+        range ??= DataRange.FromPage(1, DataRangeSize.Default);
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.QueryAsync(
             SamlServiceProviderDso.EntityType,
             filter,
@@ -150,7 +220,7 @@ internal sealed class SamlServiceProviderRepository(IPartitionedStorageFactory p
             range,
             ct);
 
-        return result.ConvertTo(e => SamlServiceProviderDso.ToCurrent(e.Value));
+        return result.ConvertTo(e => (SamlServiceProviderDso.ToCurrent(e.Value), EntityTimestamps.From(e)));
     }
 
     /// <summary>
@@ -356,18 +426,45 @@ internal sealed class SamlServiceProviderRepository(IPartitionedStorageFactory p
     private static OperationResult FirstFailure(BatchResult batchResult) =>
         batchResult.Results.First(r => r.Outcome is not (OperationOutcome.Success or OperationOutcome.AlreadyLinked));
 
-    private static SearchFieldCollection BuildSearchFields(SamlServiceProviderDso.V1 dso)
+    // Internal (not private) so ReservedBuiltInFieldNamesTests can walk every path this writes and assert
+    // ReservedBuiltInFieldNames.SamlServiceProvider covers it.
+    internal static SearchFieldCollection BuildSearchFields(SamlServiceProviderDso.V1 dso, IReadOnlyAttributeSchema schema)
     {
         var builder = new SearchFieldsBuilder()
-            .Add(Fields.EntityId.Path, dso.EntityId)
-            .Add(Fields.Enabled.Path, dso.Enabled);
+            .Add(Fields.EntityId, dso.EntityId)
+            .Add(Fields.Enabled, dso.Enabled);
 
         if (dso.DisplayName is not null)
         {
-            _ = builder.Add(Fields.DisplayName.Path, dso.DisplayName);
+            _ = builder.Add(Fields.DisplayName, dso.DisplayName);
         }
 
-        return builder.Build();
+        return builder.AddExtendedAttributes(SchemaId.SamlServiceProvider, dso.ExtendedAttributeValues, schema).Build();
+    }
+
+    /// <summary>
+    /// When <paramref name="outcome"/> is <see cref="SamlServiceProviderBatchOutcomeKind.AlreadyExists"/> or
+    /// <see cref="SamlServiceProviderBatchOutcomeKind.KeyConflict"/> (the service provider's own key, e.g.
+    /// its entity ID, already indexes a key held by another service provider), checks whether the conflict
+    /// is actually on one of the service provider's unique extended attributes, and if so, reports that
+    /// conflict instead: it names the attribute, which the generic "already exists" error doesn't.
+    /// </summary>
+    private static async Task<SamlServiceProviderBatchOutcome> WithAttributeConflictAsync(
+        SamlServiceProviderBatchOutcome outcome,
+        IPartitionedStorage partitionedStorage,
+        Guid ownId,
+        IReadOnlyList<AttributeValueDso.V1>? extendedAttributeValues,
+        IReadOnlyAttributeSchema schema,
+        Ct ct)
+    {
+        if (outcome.Kind is not (SamlServiceProviderBatchOutcomeKind.AlreadyExists or SamlServiceProviderBatchOutcomeKind.KeyConflict))
+        {
+            return outcome;
+        }
+
+        var conflict = await ExtendedAttributeStorage.FindUniqueConflictAsync(
+            partitionedStorage, SamlServiceProviderDso.EntityType, ownId, extendedAttributeValues, schema, ct);
+        return conflict is null ? outcome : new SamlServiceProviderBatchOutcome(SamlServiceProviderBatchOutcomeKind.AttributeConflict, Error: conflict);
     }
 
     private static IQueryExpression BuildFilter(SamlServiceProviderFilter? filter)
@@ -411,30 +508,5 @@ internal sealed class SamlServiceProviderRepository(IPartitionedStorageFactory p
         }
 
         return result;
-    }
-
-    private static SortParameter BuildSort(SortBy.SortByField<SamlServiceProviderSortField>? sort)
-    {
-        if (sort is null)
-        {
-            return new SortParameter(Fields.EntityId);
-        }
-
-        Field field = sort.Field switch
-        {
-            SamlServiceProviderSortField.EntityId => Fields.EntityId,
-            SamlServiceProviderSortField.DisplayName => Fields.DisplayName,
-            SamlServiceProviderSortField.Enabled => Fields.Enabled,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Field, "Unknown sort field")
-        };
-
-        var direction = sort.Direction switch
-        {
-            SortDirection.Ascending => StorageSortDirection.Ascending,
-            SortDirection.Descending => StorageSortDirection.Descending,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Direction, "Unknown sort direction")
-        };
-
-        return new SortParameter(field, direction);
     }
 }

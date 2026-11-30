@@ -41,6 +41,17 @@ internal sealed class ScimCapabilityResolver
     /// <summary>Maximum number of resources returned in a single list response.</summary>
     public int MaxResults => _options.MaxResults;
 
+    /// <summary>Maximum page size used by both pagination methods.</summary>
+    public int MaxPageSize => Math.Min(_options.MaxResults, 200);
+
+    /// <summary>Default page size used by both pagination methods.</summary>
+    public int DefaultPageSize => Math.Min(20, MaxPageSize);
+
+    /// <summary>Cursor lifetime in whole seconds for discovery metadata.</summary>
+    public int CursorTimeoutSeconds => GetCursorTimeoutSeconds(_options.CursorTimeout);
+
+    internal static int GetCursorTimeoutSeconds(TimeSpan timeout) => (int)Math.Ceiling(timeout.TotalSeconds);
+
     /// <summary>Maximum number of operations allowed in a single bulk request.</summary>
     public int MaxBulkOperations => _options.MaxBulkOperations;
 

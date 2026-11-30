@@ -328,7 +328,7 @@ public abstract class ServerSideSessionTestsBase
         sessions.TotalCount.ShouldBe(2);
 
         tickets.ResultsToken.ShouldBe(sessions.ResultsToken);
-        tickets.HasPrevResults.ShouldBe(sessions.HasPrevResults);
+        tickets.HasPreviousResults.ShouldBe(sessions.HasPreviousResults);
         tickets.HasNextResults.ShouldBe(sessions.HasNextResults);
         tickets.TotalCount.ShouldBe(sessions.TotalCount);
         tickets.TotalPages.ShouldBe(sessions.TotalPages);
@@ -352,7 +352,7 @@ public abstract class ServerSideSessionTestsBase
         var tickets = await _ticketService.QuerySessionsAsync(new SessionQuery { SubjectId = "alice" }, _ct);
 
         tickets.ResultsToken.ShouldBe(sessions.ResultsToken);
-        tickets.HasPrevResults.ShouldBe(sessions.HasPrevResults);
+        tickets.HasPreviousResults.ShouldBe(sessions.HasPreviousResults);
         tickets.HasNextResults.ShouldBe(sessions.HasNextResults);
         tickets.TotalCount.ShouldBe(sessions.TotalCount);
         tickets.TotalPages.ShouldBe(sessions.TotalPages);

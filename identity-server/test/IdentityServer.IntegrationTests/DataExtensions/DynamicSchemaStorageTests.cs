@@ -279,7 +279,10 @@ public sealed class DynamicSchemaStorageTests(WebServerFixture webApp) : IAsyncL
             read.Item!.SchemaId.Value.ShouldBe("pre-release");
             read.Version!.Value.ShouldBe(1);
             var readOnlyFactory = readOnlyProvider.GetRequiredService<IPartitionedStorageFactory>();
-            (await ReadStoredDsoAsync(readOnlyFactory, rowId, _ct)).SchemaId.ShouldBeNull();
+            var storage = await readOnlyFactory.GetPartitionedStorageAsync(DataCategoryName.DynamicSchemas, _ct);
+            var stored = await storage.TryReadAsync(Duende.IdentityServer.DataExtensions.Internal.Storage.AttributeSchemaDso.EntityType, rowId, _ct);
+            stored.Found.ShouldBeTrue();
+            stored.Dso.ShouldBeOfType<Duende.IdentityServer.DataExtensions.Internal.Storage.AttributeSchemaDso.V1>().SchemaId.ShouldBeNull();
             var warning = logs.GetSnapshot().Where(r => r.Id.Name == "SchemaUpconversionFailed").ShouldHaveSingleItem();
             warning.Level.ShouldBe(LogLevel.Warning);
             _ = warning.Exception.ShouldNotBeNull();
@@ -338,7 +341,10 @@ public sealed class DynamicSchemaStorageTests(WebServerFixture webApp) : IAsyncL
         var read = await admin.GetAsync(Duende.IdentityServer.DataExtensions.SchemaId.Create("user-profile"), _ct);
 
         read.Item!.DisplayName.ShouldBe("Newer");
-        (await ReadStoredDsoAsync(factory, UserManagement1ProfileSchemaRowId, _ct)).SchemaId.ShouldBeNull();
+        var storage = await factory.GetPartitionedStorageAsync(DataCategoryName.DynamicSchemas, _ct);
+        var stored = await storage.TryReadAsync(Duende.IdentityServer.DataExtensions.Internal.Storage.AttributeSchemaDso.EntityType, UserManagement1ProfileSchemaRowId, _ct);
+        stored.Found.ShouldBeTrue();
+        stored.Dso.ShouldBeOfType<Duende.IdentityServer.DataExtensions.Internal.Storage.AttributeSchemaDso.V1>().SchemaId.ShouldBeNull();
         (await admin.QueryAsync(_ct)).Results
             .Select(i => (i.SchemaId.Value, i.DisplayName))
             .ShouldBe([("user-profile", (string?)"Newer")]);

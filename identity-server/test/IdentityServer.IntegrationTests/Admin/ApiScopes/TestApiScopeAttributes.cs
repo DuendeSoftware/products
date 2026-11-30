@@ -19,11 +19,19 @@ internal static class TestApiScopeAttributes
     public static readonly TypedAttributeDefinition<int> Version =
         new(AttributeCode.Create("version"), new ScalarAttributeType(ScalarDataType.Integer));
 
+    public static readonly TypedAttributeDefinition<IReadOnlyDictionary<string, object>> Item =
+        new(AttributeCode.Create("item"), new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("count")] = ComplexAttributeProperty.Of(ScalarDataType.Integer),
+            [AttributeCode.Create("on")] = ComplexAttributeProperty.Of(ScalarDataType.Date),
+            [AttributeCode.Create("at")] = ComplexAttributeProperty.Of(ScalarDataType.DateTime)
+        }));
+
     public static readonly SchemaConfiguration Schema = new()
     {
         SchemaId = SchemaId.Create("api-scope"),
         DisplayName = "API Scope",
         Description = "Extended attributes for API scopes.",
-        AttributeDefinitions = [Owner, Version]
+        AttributeDefinitions = [Owner, Version, Item]
     };
 }

@@ -1,0 +1,50 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#create-group",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Create Group",
+    "licence": "MIT"
+  },
+  "scenario": "Entra creates a group with an empty member list and a Microsoft ADSCIM schema URN.",
+  "request": {
+    "method": "POST",
+    "path": "/Groups",
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group",
+        "http://schemas.microsoft.com/2006/11/ResourceManagement/ADSCIM/2.0/Group"
+      ],
+      "externalId": "8aa1a0c0-c4c3-4bc0-b4a5-2ef676900159",
+      "displayName": "displayName",
+      "meta": {
+        "resourceType": "Group"
+      }
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group"
+      ],
+      "id": "927fa2c08dcb4a7fae9e",
+      "externalId": "8aa1a0c0-c4c3-4bc0-b4a5-2ef676900159",
+      "meta": {
+        "resourceType": "Group",
+        "created": "2018-03-27T19:59:26.000Z",
+        "lastModified": "2018-03-27T19:59:26.000Z"
+      },
+      "displayName": "displayName",
+      "members": []
+    }
+  },
+  "expect": {
+    "status": 201,
+    "fields": {
+      "$.id": "<present>",
+      "$.externalId": "<present>",
+      "$.displayName": "displayName",
+      "$.members": []
+    }
+  }
+}

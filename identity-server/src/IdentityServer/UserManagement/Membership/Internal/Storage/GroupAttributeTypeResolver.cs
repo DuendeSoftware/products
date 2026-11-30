@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using Duende.IdentityServer.Models;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Querying;
 using Duende.Storage.Internal.Querying.Fields;
@@ -11,14 +12,16 @@ namespace Duende.UserManagement.Membership.Internal.Storage;
 
 /// <summary>
 /// Resolves query attribute paths to storage Field types for Group entities.
-/// Maps well-known group attribute names (e.g., "displayName") to their
-/// corresponding search fields used in <see cref="GroupRepository"/>.
+/// Maps well-known group attribute names (e.g., "displayName") to the same
+/// <see cref="GroupRepository.SearchFieldDefinitions"/> field objects <see cref="GroupRepository"/> writes with,
+/// so a field's path and <see cref="StringCasing"/> can never diverge between writing and querying.
 /// </summary>
 internal sealed class GroupAttributeTypeResolver : IQueryAttributeTypeResolver
 {
     private static readonly Dictionary<string, Field> Fields = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["displayName"] = new StringField("Name"),
+        ["displayName"] = GroupRepository.SearchFieldDefinitions.Name,
+        ["externalId"] = GroupRepository.SearchFieldDefinitions.ExternalId,
     };
 
     /// <inheritdoc />
@@ -41,7 +44,7 @@ internal sealed class GroupAttributeTypeResolver : IQueryAttributeTypeResolver
         }
 
         var supported = Fields.Keys.Concat([SystemFields.CreatedAttributeName, SystemFields.LastUpdatedAttributeName]);
-        throw new NotSupportedException(
+        throw new InvalidQueryException(InvalidQueryReason.UnknownAttribute, attributePath,
             $"Unknown group attribute: {attributePath}. Supported attributes: {string.Join(", ", supported)}");
     }
 }

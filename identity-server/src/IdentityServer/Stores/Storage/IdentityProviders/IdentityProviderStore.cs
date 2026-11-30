@@ -3,7 +3,6 @@
 
 #nullable enable
 
-using Duende.IdentityServer.Admin.IdentityProviders;
 using Duende.IdentityServer.Models;
 using Microsoft.Extensions.Logging;
 
@@ -28,16 +27,15 @@ internal sealed class IdentityProviderStore(
         while (true)
         {
             var range = StorageDataRange.FromPage(pageNumber, PageSize);
-            var request = StorageQueryRequest.Create<IdentityProviderFilter, IdentityProviderSortField>(range);
-            var result = await repository.QueryAsync(request, ct);
+            var result = await repository.QueryAsync(null, null, null, range, ct);
 
-            foreach (var dso in result.Items)
+            foreach (var item in result.Items)
             {
                 names.Add(new IdentityProviderName
                 {
-                    Scheme = dso.Scheme,
-                    DisplayName = dso.DisplayName,
-                    Enabled = dso.Enabled
+                    Scheme = item.Dso.Scheme,
+                    DisplayName = item.Dso.DisplayName,
+                    Enabled = item.Dso.Enabled
                 });
             }
 

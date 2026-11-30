@@ -133,6 +133,32 @@ public class ClientMappersTests
                 out var unmappedMembers)
             .ShouldBeTrue($"{string.Join(',', unmappedMembers)} should be mapped");
 
+    [Fact]
+    public void Max_private_key_jwt_lifetime_maps_both_ways()
+    {
+        var model = new Models.Client
+        {
+            MaxPrivateKeyJwtLifetime = 120
+        };
+
+        var entity = model.ToEntity();
+        entity.MaxPrivateKeyJwtLifetime.ShouldBe(120);
+
+        var mappedBackModel = entity.ToModel();
+        mappedBackModel.MaxPrivateKeyJwtLifetime.ShouldBe(120);
+
+        var nullModel = new Models.Client
+        {
+            MaxPrivateKeyJwtLifetime = null
+        };
+
+        var nullEntity = nullModel.ToEntity();
+        nullEntity.MaxPrivateKeyJwtLifetime.ShouldBeNull();
+
+        var mappedBackNullModel = nullEntity.ToModel();
+        mappedBackNullModel.MaxPrivateKeyJwtLifetime.ShouldBeNull();
+    }
+
     private enum TestEnum
     {
         Foo, Bar

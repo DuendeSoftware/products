@@ -78,13 +78,12 @@ internal sealed class ScimOAuthModule
             options.TokenValidationParameters.ValidateLifetime = true;
             options.TokenValidationParameters.RequireExpirationTime = true;
 
-            // Only when SCIM validates in-process (ConfigurationManager is the local-issuer manager,
+            // When SCIM validates in-process (ConfigurationManager is the local-issuer manager,
             // set by ScimLocalIssuerJwtBearerConfigureOptions, another Configure step that already ran)
-            // does an audience alone let an id_token from the same space pass: an id_token's audience
-            // is its client id, so it only carries the SCIM audience if a client happens to be named
-            // "urn:duende:scim", which the type check below rules out. With an explicit Authority (an
-            // external IdP), leave ValidTypes alone: that IdP's token-type conventions are none of
-            // SCIM's business.
+            // an id_token from the same space can also match the issuer and signing keys. Its audience
+            // is its client id, so it only carries the configured SCIM audience if those values match.
+            // A distinct access-token type rules it out. With an explicit Authority (an external IdP),
+            // leave ValidTypes alone: that IdP's token-type conventions are none of SCIM's business.
             if (options.ConfigurationManager is not ScimLocalIssuerConfigurationManager)
             {
                 return;
@@ -99,9 +98,9 @@ internal sealed class ScimOAuthModule
                 return;
             }
 
-            // An empty AccessTokenJwtType means those tokens carry no "typ" header at all: a type
-            // check would reject every access token, not just id_tokens. "JWT" (the default "typ" for
-            // id_tokens too) is set as-is: it still runs, it just gives no protection in that case.
+            // A blank AccessTokenJwtType leaves "typ" out of the extra headers, so the JWT handler
+            // emits "JWT", the same type as id_tokens. "JWT" set explicitly still enables the type
+            // check, but gives no protection against id_tokens.
             if (identityServerOptions.AccessTokenJwtType.IsPresent())
             {
                 options.TokenValidationParameters.ValidTypes = [identityServerOptions.AccessTokenJwtType];

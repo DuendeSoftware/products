@@ -26,5 +26,9 @@ internal sealed class ScimAuthorizationPolicyProvider
                 .AddAuthenticationSchemes(ScimConstants.AuthenticationScheme)
                 .RequireAuthenticatedUser()
                 .AddRequirements(new ScimScopeRequirement("scim", "scim.read")));
+
+        // AddAuthorization registers the default result handler, so there is always one to wrap
+        _ = services.AddAuthorization();
+        services.AddTransientDecorator<IAuthorizationMiddlewareResultHandler, ScimAuthorizationMiddlewareResultHandler>();
     }
 }

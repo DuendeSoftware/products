@@ -10,10 +10,13 @@ using System.Text.Json;
 using Duende.IdentityServer.Admin;
 using Duende.IdentityServer.Admin.ApiResources;
 using Duende.IdentityServer.Admin.ApiScopes;
+using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.IntegrationTests.Common;
 using Duende.IdentityServer.Stores.Storage;
 using Duende.IdentityServer.Stores.Storage.ApiResources;
 using Duende.Storage;
+using Duende.Storage.Internal;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 
 using Duende.IdentityServer.Models;
@@ -625,7 +628,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
 
         const string plaintext = "my-api-secret";
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, plaintext, SecretHashAlgorithm.Sha256, null, null, null, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = plaintext, HashAlgorithm = SecretHashAlgorithm.Sha256 }, _ct);
 
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
 
@@ -649,7 +652,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
 
         const string plaintext = "sha512-api-secret";
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, plaintext, SecretHashAlgorithm.Sha512, "sha512 test", null, null, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = plaintext, HashAlgorithm = SecretHashAlgorithm.Sha512, Description = "sha512 test" }, _ct);
 
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret (SHA512) failed: {secretResult}");
         secretResult.Id!.Value.ShouldNotBe(Guid.Empty);
@@ -677,7 +680,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
         plaintext.ShouldNotBeNullOrEmpty();
 
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, plaintext!, null, null, null, IdentityServerConstants.SecretTypes.X509CertificateThumbprint, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = plaintext!, Type = IdentityServerConstants.SecretTypes.X509CertificateThumbprint }, _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
 
         var dso = await ReadResourceDsoAsync(resourceId);
@@ -699,7 +702,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
         plaintext.ShouldNotBeNullOrEmpty();
 
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, plaintext, null, null, null, IdentityServerConstants.SecretTypes.X509CertificateName, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = plaintext, Type = IdentityServerConstants.SecretTypes.X509CertificateName }, _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
 
         var dso = await ReadResourceDsoAsync(resourceId);
@@ -719,7 +722,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
         var plaintext = CreateBase64Certificate();
 
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, plaintext, null, null, null, IdentityServerConstants.SecretTypes.X509CertificateBase64, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = plaintext, Type = IdentityServerConstants.SecretTypes.X509CertificateBase64 }, _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
 
         var dso = await ReadResourceDsoAsync(resourceId);
@@ -739,7 +742,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
         var plaintext = CreatePublicJwkJson();
 
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, plaintext, null, null, null, IdentityServerConstants.SecretTypes.JsonWebKey, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = plaintext, Type = IdentityServerConstants.SecretTypes.JsonWebKey }, _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
 
         var dso = await ReadResourceDsoAsync(resourceId);
@@ -758,7 +761,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
 
         const string plaintext = "shared-secret-value";
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, plaintext, null, null, null, IdentityServerConstants.SecretTypes.SharedSecret, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = plaintext, Type = IdentityServerConstants.SecretTypes.SharedSecret }, _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
 
         var expectedHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(plaintext)));
@@ -781,7 +784,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
 
         const string plaintext = "null-type-secret-value";
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, plaintext, null, null, null, null, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = plaintext }, _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
 
         var expectedHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(plaintext)));
@@ -804,7 +807,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
 
         const string plaintext = "custom-type-secret-value";
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, plaintext, null, null, null, "my-custom-type", _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = plaintext, Type = "my-custom-type" }, _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
 
         var expectedHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(plaintext)));
@@ -820,12 +823,89 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task create_secret_persists_values_captured_before_pending_read_resolves_even_if_caller_mutates_model()
+    {
+        // ApiResourceAdmin.CreateSecretAsync snapshots PlaintextValue, Type, HashAlgorithm, Description
+        // and Expiration before awaiting the repository read. Pause that read deterministically, mutate
+        // every one of those properties (including switching from a hashed type to a verbatim one) while
+        // it's pending, then resume: validation and persistence must use the values from before the
+        // mutation, not whatever the caller's model holds once the read completes.
+        await using var provider = await StorageTestFixture.CreateProviderAsync(builder =>
+            builder.Services.AddScoped<IPartitionedStorageFactory>(sp =>
+                new PausingPartitionedStorageFactory(ActivatorUtilities.CreateInstance<DefaultPartitionedStorageFactory>(sp))),
+            _ct);
+        using var scope = provider.CreateScope();
+        var pausing = (PausingPartitionedStorageFactory)scope.ServiceProvider.GetRequiredService<IPartitionedStorageFactory>();
+        var admin = scope.ServiceProvider.GetRequiredService<IApiResourceAdmin>();
+
+        var resourceId = await CreateResourceAsync(admin, ct: _ct);
+
+        const string originalPlaintext = "original-secret-value";
+        var originalExpiration = DateTime.UtcNow.AddDays(30);
+        var secret = new CreateApiResourceSecret
+        {
+            PlaintextValue = originalPlaintext,
+            Type = IdentityServerConstants.SecretTypes.SharedSecret,
+            HashAlgorithm = SecretHashAlgorithm.Sha256,
+            Description = "original description",
+            Expiration = originalExpiration
+        };
+
+        var gate = pausing.ArmNextCall();
+        var createSecretTask = admin.CreateSecretAsync(resourceId, secret, _ct);
+        try
+        {
+            var reachedOrDone = await Task.WhenAny(gate.Reached, createSecretTask, Task.Delay(TimeSpan.FromSeconds(30), _ct));
+            if (reachedOrDone == createSecretTask)
+            {
+                var result = await createSecretTask;
+                throw new InvalidOperationException($"CreateSecretAsync completed before the paused read was reached: {result}");
+            }
+
+            if (reachedOrDone != gate.Reached)
+            {
+                throw new TimeoutException("Timed out waiting for the paused read to be reached.");
+            }
+
+            // Mutate every property while the read is paused, switching from a hashed type to a verbatim one.
+            secret.PlaintextValue = "";
+            secret.Type = IdentityServerConstants.SecretTypes.JsonWebKey;
+            secret.HashAlgorithm = SecretHashAlgorithm.Sha512;
+            secret.Description = "mutated description";
+            secret.Expiration = DateTime.UtcNow.AddDays(999);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        var secretResult = await createSecretTask;
+        secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
+
+        var expectedHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(originalPlaintext)));
+
+        var partitionedStorage = await scope.ServiceProvider.GetRequiredService<IPartitionedStorageFactory>()
+            .GetPartitionedStorageAsync(DataCategoryName.Configuration, _ct);
+        var readResult = await partitionedStorage.TryReadAsync(ApiResourceDso.EntityType, UuidV7.From(resourceId.Value), _ct);
+        readResult.Found.ShouldBeTrue();
+        var dso = ApiResourceDso.ToCurrent(readResult.Dso);
+        dso.ApiSecrets.ShouldHaveSingleItem();
+        var storedSecret = dso.ApiSecrets[0];
+
+        storedSecret.Value.ShouldBe(expectedHash);
+        storedSecret.Type.ShouldBe(IdentityServerConstants.SecretTypes.SharedSecret);
+        storedSecret.HashAlgorithm.ShouldBe("SHA256");
+        storedSecret.Description.ShouldBe("original description");
+        storedSecret.Expiration.ShouldBe(originalExpiration);
+    }
+
+    [Fact]
     public async Task get_does_not_expose_secret_value()
     {
         var admin = _fixture.ApiResourceAdmin;
         var resourceId = await CreateResourceAsync(admin);
 
-        await admin.CreateSecretAsync(resourceId, "super-secret", SecretHashAlgorithm.Sha256, null, null, null, _ct);
+        await admin.CreateSecretAsync(resourceId, new CreateApiResourceSecret { PlaintextValue = "super-secret", HashAlgorithm = SecretHashAlgorithm.Sha256 }, _ct);
 
         var getResult = await admin.GetAsync(resourceId, _ct);
         getResult.Found.ShouldBeTrue();
@@ -845,7 +925,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
         var admin = _fixture.ApiResourceAdmin;
         var resourceId = await CreateResourceAsync(admin);
 
-        var result = await admin.CreateSecretAsync(resourceId, "", null, null, null, null, _ct);
+        var result = await admin.CreateSecretAsync(resourceId, new CreateApiResourceSecret { PlaintextValue = "" }, _ct);
 
         result.IsSuccess.ShouldBeFalse();
         result.Errors.ShouldNotBeNull();
@@ -858,7 +938,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
         var admin = _fixture.ApiResourceAdmin;
         var resourceId = await CreateResourceAsync(admin);
 
-        var secretResult = await admin.CreateSecretAsync(resourceId, "delete-me", SecretHashAlgorithm.Sha256, null, null, null, _ct);
+        var secretResult = await admin.CreateSecretAsync(resourceId, new CreateApiResourceSecret { PlaintextValue = "delete-me", HashAlgorithm = SecretHashAlgorithm.Sha256 }, _ct);
         secretResult.IsSuccess.ShouldBeTrue();
 
         var deleteResult = await admin.DeleteSecretAsync(resourceId, secretResult.Id!, _ct);
@@ -884,6 +964,104 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
         result.Errors!.ShouldContain(e => e.Code == "not_found");
     }
 
+    [Fact]
+    public async Task secret_add_after_schema_made_an_existing_value_non_indexable_returns_failed_save_result()
+    {
+        var code = AttributeCode.Create("note");
+        var notQueryable = new SchemaConfiguration
+        {
+            SchemaId = SchemaId.ApiResource,
+            AttributeDefinitions = [new AttributeDefinition { Code = code, AttributeType = new ScalarAttributeType(ScalarDataType.String), IsQueryable = false }]
+        };
+        var queryable = new SchemaConfiguration
+        {
+            SchemaId = SchemaId.ApiResource,
+            AttributeDefinitions = [new AttributeDefinition { Code = code, AttributeType = new ScalarAttributeType(ScalarDataType.String), IsQueryable = true }]
+        };
+
+        var schemaStore = new MutableSchemaStore(notQueryable);
+        await using var provider = await StorageTestFixture.CreateProviderAsync(
+            builder => builder.Services.AddSingleton<ISchemaStore>(schemaStore),
+            _ct);
+        using var scope = provider.CreateScope();
+        var admin = scope.ServiceProvider.GetRequiredService<IApiResourceAdmin>();
+
+        // Stored while Note isn't queryable, so a value too long to index is accepted.
+        var resource = new CreateApiResource { Name = $"api_{Guid.NewGuid():N}" };
+        resource.ExtendedProperties.Set(code, new string('x', 501));
+        var createResult = await admin.CreateAsync(resource, _ct);
+        createResult.IsSuccess.ShouldBeTrue($"Create failed: {createResult}");
+
+        // A schema change makes the stored value indexable-but-invalid (too long) going forward.
+        schemaStore.Use(queryable);
+
+        var secretResult = await admin.CreateSecretAsync(
+            createResult.Id!, new CreateApiResourceSecret { PlaintextValue = "s3cr3t", HashAlgorithm = SecretHashAlgorithm.Sha256 }, _ct);
+
+        secretResult.IsSuccess.ShouldBeFalse();
+        secretResult.Errors.ShouldNotBeNull();
+        secretResult.Errors!.ShouldContain(e => e.Code == "validation_failed");
+    }
+
+    [Fact]
+    public async Task secret_add_when_another_entity_holds_the_same_now_unique_value_returns_duplicate_value()
+    {
+        var code = AttributeCode.Create("note");
+        var notUnique = new SchemaConfiguration
+        {
+            SchemaId = SchemaId.ApiResource,
+            AttributeDefinitions = [new AttributeDefinition { Code = code, AttributeType = new ScalarAttributeType(ScalarDataType.String), IsUnique = false }]
+        };
+        var unique = new SchemaConfiguration
+        {
+            SchemaId = SchemaId.ApiResource,
+            AttributeDefinitions = [new AttributeDefinition { Code = code, AttributeType = new ScalarAttributeType(ScalarDataType.String), IsUnique = true }]
+        };
+
+        var schemaStore = new MutableSchemaStore(notUnique);
+        await using var provider = await StorageTestFixture.CreateProviderAsync(
+            builder => builder.Services.AddSingleton<ISchemaStore>(schemaStore),
+            _ct);
+        using var scope = provider.CreateScope();
+        var admin = scope.ServiceProvider.GetRequiredService<IApiResourceAdmin>();
+
+        // Both resources share the same value while Note isn't unique.
+        var resourceA = new CreateApiResource { Name = $"api_{Guid.NewGuid():N}" };
+        resourceA.ExtendedProperties.Set(code, "dup");
+        var createA = await admin.CreateAsync(resourceA, _ct);
+        createA.IsSuccess.ShouldBeTrue($"Create A failed: {createA}");
+
+        var resourceB = new CreateApiResource { Name = $"api_{Guid.NewGuid():N}" };
+        resourceB.ExtendedProperties.Set(code, "dup");
+        var createB = await admin.CreateAsync(resourceB, _ct);
+        createB.IsSuccess.ShouldBeTrue($"Create B failed: {createB}");
+
+        // A schema change makes Note unique going forward.
+        schemaStore.Use(unique);
+
+        // B claims the unique key for "dup" first, by writing any secret.
+        var secretB = await admin.CreateSecretAsync(
+            createB.Id!, new CreateApiResourceSecret { PlaintextValue = "s3cr3t-b", HashAlgorithm = SecretHashAlgorithm.Sha256 }, _ct);
+        secretB.IsSuccess.ShouldBeTrue($"Secret add on B failed: {secretB}");
+
+        // A still holds "dup" too, but B already owns the unique key.
+        var secretA = await admin.CreateSecretAsync(
+            createA.Id!, new CreateApiResourceSecret { PlaintextValue = "s3cr3t-a", HashAlgorithm = SecretHashAlgorithm.Sha256 }, _ct);
+
+        secretA.IsSuccess.ShouldBeFalse();
+        secretA.Errors.ShouldNotBeNull();
+        secretA.Errors!.ShouldContain(e => e.Code == "duplicate_value");
+    }
+
+    private sealed class MutableSchemaStore(SchemaConfiguration current) : ISchemaStore
+    {
+        private ISchemaStore _inner = new InMemorySchemaStore([current]);
+
+        internal void Use(SchemaConfiguration schema) => _inner = new InMemorySchemaStore([schema]);
+
+        public Task<IReadOnlyAttributeSchema> GetAsync(SchemaId schemaId, Ct ct) => _inner.GetAsync(schemaId, ct);
+    }
+
     // UpdateApiResource no longer carries ApiSecrets; secrets are managed exclusively via
     // CreateSecretAsync/DeleteSecretAsync, and UpdateAsync is expected to preserve them.
     // The preservation is implemented server-side by re-attaching existingDso.ApiSecrets in
@@ -897,7 +1075,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
         var resourceId = await CreateResourceAsync(admin);
 
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, "preserved-secret", SecretHashAlgorithm.Sha256, null, null, null, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = "preserved-secret", HashAlgorithm = SecretHashAlgorithm.Sha256 }, _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
         var secretId = secretResult.Id!;
 
@@ -927,7 +1105,7 @@ public sealed class ApiResourceAdminTests : IAsyncLifetime
         var resourceId = await CreateResourceAsync(admin, originalName);
 
         var secretResult = await admin.CreateSecretAsync(
-            resourceId, "preserved-across-rename", SecretHashAlgorithm.Sha256, null, null, null, _ct);
+            resourceId, new CreateApiResourceSecret { PlaintextValue = "preserved-across-rename", HashAlgorithm = SecretHashAlgorithm.Sha256 }, _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
         var secretId = secretResult.Id!;
 

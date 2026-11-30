@@ -3,9 +3,19 @@
 
 using System.Net;
 using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Duende.UserManagement;
 using Duende.UserManagement.Scim;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Policy;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Duende.Platform.UserManagement.Scim;
 
@@ -13,6 +23,20 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
     : IAsyncDisposable
 {
     private readonly ScimFixture Fixture = new(output, serverFixture);
+
+    internal static async Task ShouldBeScimError(HttpResponseMessage response, HttpStatusCode status)
+    {
+        response.StatusCode.ShouldBe(status);
+        response.Content.Headers.ContentType.ShouldNotBeNull().MediaType.ShouldBe("application/scim+json");
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var root = doc.RootElement;
+        root.GetProperty("schemas").EnumerateArray().Select(x => x.GetString())
+            .ShouldContain("urn:ietf:params:scim:api:messages:2.0:Error");
+        root.GetProperty("status").GetString().ShouldBe(((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        root.GetProperty("detail").GetString().ShouldBe(status == HttpStatusCode.Unauthorized
+            ? "Authentication is required to access this resource."
+            : "The request is not authorized to perform this operation.");
+    }
 
     [Fact]
     public async Task ShouldReturn401WhenNoToken()
@@ -22,7 +46,8 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
 
         var response = await client.GetAsync("/scim/Users");
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await ShouldBeScimError(response, HttpStatusCode.Unauthorized);
+        response.Headers.WwwAuthenticate.Single().Scheme.ShouldBe("Bearer");
     }
 
     [Fact]
@@ -34,7 +59,8 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
 
         var response = await client.GetAsync("/scim/Users");
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await ShouldBeScimError(response, HttpStatusCode.Unauthorized);
+        response.Headers.WwwAuthenticate.Single().ToString().ShouldContain("error=\"invalid_token\"");
     }
 
     [Fact]
@@ -46,7 +72,7 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
 
         var response = await client.GetAsync("/scim/Users");
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await ShouldBeScimError(response, HttpStatusCode.Unauthorized);
     }
 
     [Fact]
@@ -58,7 +84,22 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
 
         var response = await client.GetAsync("/scim/Users");
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await ShouldBeScimError(response, HttpStatusCode.Unauthorized);
+    }
+
+    [Theory]
+    [InlineData("non-token")]
+    [InlineData("Bearer garbage")]
+    public async Task ShouldReturnScimErrorOn401ForMalformedCredentials(string authorization)
+    {
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", authorization);
+
+        var response = await client.GetAsync("/scim/Users");
+
+        await ShouldBeScimError(response, HttpStatusCode.Unauthorized);
+        response.Headers.WwwAuthenticate.First().Scheme.ShouldBe("Bearer");
     }
 
     [Fact]
@@ -71,7 +112,8 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         var payload = new { schemas = new[] { ScimHttpClient.UserSchemaUrn }, userName = "forbidden-user" };
         var response = await client.PostAsync("/scim/Users", ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.Single().ToString().ShouldBe("Bearer error=\"insufficient_scope\"");
     }
 
     [Fact]
@@ -126,20 +168,6 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
     }
 
     [Fact]
-    public async Task ShouldIncludeWwwAuthenticateHeaderOn401()
-    {
-        await Fixture.InitializeAsync();
-        var client = Fixture.BuildScimClient(null);
-
-        var response = await client.GetAsync("/scim/Users");
-
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-        response.Headers.WwwAuthenticate.ShouldNotBeEmpty();
-        var scheme = response.Headers.WwwAuthenticate.First();
-        scheme.Scheme.ShouldBe("Bearer");
-    }
-
-    [Fact]
     public async Task ShouldReturn403OnGroupWriteEndpointWithOnlyReadScope()
     {
         await Fixture.InitializeAsync();
@@ -149,7 +177,7 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         var payload = new { schemas = new[] { ScimHttpClient.GroupSchemaUrn }, displayName = "forbidden-group" };
         var response = await groupClient.PostAsync("/scim/Groups", ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
     }
 
     [Fact]
@@ -179,7 +207,7 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         };
         var response = await client.PostAsync(ScimHttpClient.BulkRoute, ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await ShouldBeScimError(response, HttpStatusCode.Unauthorized);
     }
 
     [Fact]
@@ -196,7 +224,7 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         };
         var response = await client.PostAsync(ScimHttpClient.BulkRoute, ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
     }
 
     // Gap 3: Groups read with scim.read scope
@@ -224,7 +252,7 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         var payload = new { schemas = new[] { ScimHttpClient.SearchRequestSchemaUrn } };
         var response = await client.PostAsync("/scim/Users/.search", ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await ShouldBeScimError(response, HttpStatusCode.Unauthorized);
     }
 
     [Fact]
@@ -251,7 +279,7 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         var unauthClient = Fixture.BuildScimClient(null);
         var response = await unauthClient.GetAsync($"/scim/Users/{userId}");
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await ShouldBeScimError(response, HttpStatusCode.Unauthorized);
     }
 
     [Fact]
@@ -266,7 +294,7 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         var payload = new { schemas = new[] { ScimHttpClient.UserSchemaUrn }, userName = "updated-name" };
         var response = await readOnlyClient.PutAsync($"/scim/Users/{userId}", ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
     }
 
     [Fact]
@@ -278,7 +306,7 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         var unauthClient = Fixture.BuildScimClient(null);
         var response = await unauthClient.DeleteAsync($"/scim/Users/{userId}");
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await ShouldBeScimError(response, HttpStatusCode.Unauthorized);
     }
 
     // Gap 7: Metadata by-ID anonymous access
@@ -305,7 +333,273 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
+    [Fact]
+    public async Task ShouldReturnScimErrorsOn401And403WhenPolicyUsesHostAuthenticationScheme()
+    {
+        Fixture.ConfigureScimAuthOptions = opts => opts.AuthorizationPolicyName = HostSchemePolicyName;
+        Fixture.ConfigureServices = services =>
+        {
+            _ = services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, HostSchemeHandler>(HostSchemeName, null);
+            _ = services.AddAuthorizationBuilder()
+                .AddPolicy(HostSchemePolicyName, policy => policy
+                    .AddAuthenticationSchemes(HostSchemeName)
+                    .RequireClaim("allowed"));
+        };
+        await Fixture.InitializeAsync();
+
+        var anonymous = Fixture.BuildScimClient(null);
+        var unauthorized = await anonymous.GetAsync("/scim/Users");
+        await ShouldBeScimError(unauthorized, HttpStatusCode.Unauthorized);
+
+        var wrongUser = Fixture.BuildScimClient(null);
+        _ = wrongUser.DefaultRequestHeaders.TryAddWithoutValidation("X-Host-User", "other");
+        _ = wrongUser.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer unrelated");
+        var forbidden = await wrongUser.GetAsync("/scim/Users");
+        await ShouldBeScimError(forbidden, HttpStatusCode.Forbidden);
+        forbidden.Headers.WwwAuthenticate.ShouldBeEmpty("the host scheme ignores the bearer header, so no bearer challenge applies");
+
+        var allowed = Fixture.BuildScimClient(null);
+        _ = allowed.DefaultRequestHeaders.TryAddWithoutValidation("X-Host-User", "allowed");
+        (await allowed.GetAsync("/scim/Users")).StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task ShouldKeepBareStatusCodesOnHostEndpointsOutsideScim()
+    {
+        Fixture.ConfigureServices = services => _ = services.AddAuthorizationBuilder()
+            .AddPolicy("HostAuthenticated", p => p.AddAuthenticationSchemes("DuendeScimBearer").RequireAuthenticatedUser())
+            .AddPolicy("HostNever", p => p.AddAuthenticationSchemes("DuendeScimBearer").RequireClaim("never"));
+        Fixture.ConfigureEndpoints = endpoints =>
+        {
+            _ = endpoints.MapGet("/host/authenticated", () => "ok").RequireAuthorization("HostAuthenticated");
+            _ = endpoints.MapGet("/host/never", () => "ok").RequireAuthorization("HostNever");
+        };
+        await Fixture.InitializeAsync();
+
+        var anonymous = Fixture.BuildScimClient(null);
+        var unauthorized = await anonymous.GetAsync("/host/authenticated");
+        unauthorized.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        unauthorized.Content.Headers.ContentType.ShouldBeNull();
+        (await unauthorized.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBeEmpty();
+
+        var authenticated = Fixture.BuildScimClient(null);
+        authenticated.SetBearerToken(ScimFixture.CreateAccessToken("scim"));
+        var forbidden = await authenticated.GetAsync("/host/never");
+        forbidden.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        forbidden.Content.Headers.ContentType.ShouldBeNull();
+        (await forbidden.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ShouldRunScopedHostResultHandlerRegisteredBeforeUserManagementAndStillReturnScimError()
+    {
+        Fixture.ConfigureServices = services =>
+            _ = services.AddScoped<IAuthorizationMiddlewareResultHandler, StampingResultHandler>();
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+
+        var first = await client.GetAsync("/scim/Users");
+        var second = await client.GetAsync("/scim/Users");
+
+        await ShouldBeScimError(first, HttpStatusCode.Unauthorized);
+        await ShouldBeScimError(second, HttpStatusCode.Unauthorized);
+        var firstStamp = first.Headers.GetValues(StampingResultHandler.HeaderName).Single();
+        var secondStamp = second.Headers.GetValues(StampingResultHandler.HeaderName).Single();
+        firstStamp.ShouldNotBe(secondStamp);
+    }
+
+    [Fact]
+    public async Task ShouldAddInsufficientScopeChallengeOn403WhenPolicySchemeForwardsToJwtBearer()
+    {
+        Fixture.ConfigureScimAuthOptions = opts => opts.AuthorizationPolicyName = "ForwardedPolicy";
+        Fixture.ConfigureServices = services =>
+        {
+            _ = services.AddAuthentication()
+                .AddPolicyScheme("HostPolicyScheme", null, o => o.ForwardDefault = "DuendeScimBearer");
+            _ = services.AddAuthorizationBuilder()
+                .AddPolicy("ForwardedPolicy", policy => policy
+                    .AddAuthenticationSchemes("HostPolicyScheme")
+                    .RequireClaim("scope", "scim"));
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        client.SetBearerToken(ScimFixture.CreateAccessToken("scim.read"));
+
+        var response = await client.GetAsync("/scim/Users");
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.Single().ToString().ShouldBe("Bearer error=\"insufficient_scope\"");
+    }
+
+    [Fact]
+    public async Task ShouldNotAddInsufficientScopeChallengeOn403WhenJwtBearerForbidForwardsToAnotherScheme()
+    {
+        Fixture.ConfigureServices = services =>
+        {
+            _ = services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, HostSchemeHandler>(HostSchemeName, null);
+            _ = services.PostConfigure<JwtBearerOptions>("DuendeScimBearer", o => o.ForwardForbid = HostSchemeName);
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        client.SetBearerToken(ScimFixture.CreateAccessToken("scim.read"));
+
+        var payload = new { schemas = new[] { ScimHttpClient.UserSchemaUrn }, userName = "forbidden-user" };
+        var response = await client.PostAsync("/scim/Users", ScimHttpClient.ScimJsonContent(payload));
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Host_result_handler_body_under_response_buffering_is_left_unchanged()
+    {
+        Fixture.ConfigureServices = services =>
+            _ = services.AddSingleton<IAuthorizationMiddlewareResultHandler>(new BodyWritingResultHandler());
+        Fixture.ConfigureBeforeAuthorization = app => app.Use(async (context, next) =>
+        {
+            var original = context.Response.Body;
+            using var buffer = new MemoryStream();
+            context.Response.Body = buffer;
+            try
+            {
+                await next();
+            }
+            finally
+            {
+                context.Response.Body = original;
+                buffer.Position = 0;
+                await buffer.CopyToAsync(original);
+            }
+        });
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+
+        var response = await client.GetAsync("/scim/Users");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        response.Content.Headers.ContentType.ShouldNotBeNull().MediaType.ShouldBe("text/plain");
+        (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBe(BodyWritingResultHandler.Body);
+    }
+
+    [Fact]
+    public async Task Invalid_bearer_token_next_to_host_scheme_sign_in_gets_no_insufficient_scope_on_403()
+    {
+        Fixture.ConfigureScimAuthOptions = opts => opts.AuthorizationPolicyName = HostSchemePolicyName;
+        Fixture.ConfigureServices = services =>
+        {
+            _ = services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, HostSchemeHandler>(HostSchemeName, null);
+            _ = services.AddAuthorizationBuilder()
+                .AddPolicy(HostSchemePolicyName, policy => policy
+                    .AddAuthenticationSchemes(HostSchemeName, "DuendeScimBearer")
+                    .RequireClaim("allowed"));
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("X-Host-User", "other");
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer garbage");
+
+        var response = await client.GetAsync("/scim/Users");
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.ShouldBeEmpty("the bearer token was invalid, so its scope is not the reason for the 403");
+    }
+
+    [Fact]
+    public async Task Forward_default_selector_is_not_called_after_the_forbid()
+    {
+        Fixture.ConfigureScimAuthOptions = opts => opts.AuthorizationPolicyName = "SelectorPolicy";
+        Fixture.ConfigureServices = services =>
+        {
+            _ = services.AddAuthentication()
+                .AddPolicyScheme("HostSelectorScheme", null, o => o.ForwardDefaultSelector = ctx =>
+                    ctx.Response.StatusCode == StatusCodes.Status403Forbidden
+                        ? throw new InvalidOperationException("selector called after the forbid")
+                        : "DuendeScimBearer");
+            _ = services.AddAuthorizationBuilder()
+                .AddPolicy("SelectorPolicy", policy => policy
+                    .AddAuthenticationSchemes("HostSelectorScheme")
+                    .RequireClaim("scope", "scim"));
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        client.SetBearerToken(ScimFixture.CreateAccessToken("scim.read"));
+
+        var response = await client.GetAsync("/scim/Users");
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+    }
+
     public async ValueTask DisposeAsync() => await Fixture.DisposeAsync();
+
+    private sealed class BodyWritingResultHandler : IAuthorizationMiddlewareResultHandler
+    {
+        internal const string Body = "host-body";
+
+        public async Task HandleAsync(
+            RequestDelegate next,
+            HttpContext context,
+            AuthorizationPolicy policy,
+            PolicyAuthorizationResult authorizeResult)
+        {
+            if (authorizeResult.Succeeded)
+            {
+                await next(context);
+                return;
+            }
+
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            context.Response.ContentType = "text/plain";
+            await context.Response.WriteAsync(Body);
+        }
+    }
+
+    private const string HostSchemePolicyName = "CustomSchemePolicy";
+    private const string HostSchemeName = "HostScheme";
+
+    private sealed class HostSchemeHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            if (!Request.Headers.TryGetValue("X-Host-User", out var user))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+
+            var claims = user == "allowed" ? [new Claim("allowed", "yes")] : Array.Empty<Claim>();
+            var identity = new ClaimsIdentity(claims, HostSchemeName);
+            return Task.FromResult(AuthenticateResult.Success(
+                new AuthenticationTicket(new ClaimsPrincipal(identity), HostSchemeName)));
+        }
+    }
+
+    private sealed class StampingResultHandler : IAuthorizationMiddlewareResultHandler
+    {
+        internal const string HeaderName = "X-Host-Handler";
+
+        private readonly string _instanceId = Guid.NewGuid().ToString();
+        private readonly AuthorizationMiddlewareResultHandler _default = new();
+
+        public Task HandleAsync(
+            RequestDelegate next,
+            HttpContext context,
+            AuthorizationPolicy policy,
+            PolicyAuthorizationResult authorizeResult)
+        {
+            context.Response.OnStarting(() =>
+            {
+                context.Response.Headers[HeaderName] = _instanceId;
+                return Task.CompletedTask;
+            });
+            return _default.HandleAsync(next, context, policy, authorizeResult);
+        }
+    }
 }
 
 // Gap 2: Custom AuthorizationPolicyName end-to-end
@@ -325,7 +619,7 @@ public sealed class ScimCustomPolicyAuthorizationTests(ITestOutputHelper output,
 
         var response = await client.GetAsync("/scim/Users");
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await ScimAuthorizationTests.ShouldBeScimError(response, HttpStatusCode.Unauthorized);
     }
 
     [Fact]
@@ -340,7 +634,8 @@ public sealed class ScimCustomPolicyAuthorizationTests(ITestOutputHelper output,
 
         var response = await client.GetAsync("/scim/Users");
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        await ScimAuthorizationTests.ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.Single().ToString().ShouldBe("Bearer error=\"insufficient_scope\"");
     }
 
     [Fact]

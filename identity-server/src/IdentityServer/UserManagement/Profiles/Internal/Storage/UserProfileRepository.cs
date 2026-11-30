@@ -3,17 +3,18 @@
 
 #nullable enable
 
-using Duende.Storage;
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.DataExtensions.Internal.Storage;
+using Duende.IdentityServer.Internal;
+using Duende.IdentityServer.Models;
+using Duende.Storage;
 using Duende.Storage.Internal;
-using Duende.Storage.Internal.Filtering;
 using Duende.Storage.Internal.Operations;
 using Duende.Storage.Internal.Querying;
 using Duende.Storage.Internal.Querying.Expressions;
+using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Internal.Querying.Sorting;
-using Duende.Storage.Internal.Pagination;
 using Duende.UserManagement.Internal.Storage;
 
 namespace Duende.UserManagement.Profiles.Internal.Storage;
@@ -27,6 +28,9 @@ internal sealed class UserProfileRepository(
     {
         SubjectId = 1,
     }
+
+    private const string NoSchemaReason =
+        "User profiles always have a schema (possibly empty), so this is never reported.";
 
     private Task<IReadOnlyAttributeSchema> GetSchemaAsync(Ct ct) => schemaStore.GetAsync(SchemaId.UserProfile, ct);
 
@@ -49,58 +53,32 @@ internal sealed class UserProfileRepository(
         };
     }
 
-    internal async Task<(UserProfile UserProfile, int Version)?> TryReadAsync(UserSubjectId subjectId, Ct ct)
+    internal async Task<(UserProfile UserProfile, int Version, EntityTimestamps Timestamps)?> TryReadAsync(UserSubjectId subjectId, Ct ct)
     {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
         var result = await partitionedStorage.TryReadAsync(UserProfileDso.EntityType, DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId)), ct);
         return result.Found
-            ? (ToEntity(result.Dso, await GetSchemaAsync(ct)), result.Version.Value)
+            ? (ToEntity(result.Dso, await GetSchemaAsync(ct), EntityTimestamps.From(result)), result.Version.Value, EntityTimestamps.From(result))
             : null;
     }
 
-    /// <summary>
-    /// Resolves a list of <see cref="UserSubjectId"/> values to their primary store UUIDs.
-    /// Returns a dictionary of successfully resolved mappings and a list of subject IDs
-    /// that could not be found.
-    /// </summary>
-    internal async Task<(Dictionary<UserSubjectId, UuidV7> Resolved, List<UserSubjectId> NotFound)>
-        ResolveProfileUuidsAsync(IReadOnlyList<UserSubjectId> subjectIds, Ct ct)
+    internal async Task<(UserProfile UserProfile, int Version, EntityTimestamps Timestamps)?> TryReadAsync(AttributeCode code, object value, Ct ct)
     {
-        var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
-        var resolved = new Dictionary<UserSubjectId, UuidV7>(subjectIds.Count);
-        var notFound = new List<UserSubjectId>();
-
-        foreach (var subjectId in subjectIds)
+        var schema = await GetSchemaAsync(ct);
+        if (AttributeSearchFields.UniqueKey(schema, code, value) is not { } key)
         {
-            var result = await partitionedStorage.TryReadAsync(
-                UserProfileDso.EntityType,
-                DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId)),
-                ct);
-
-            if (result.Found)
-            {
-                resolved[subjectId] = UuidV7.From(result.Id.Value);
-            }
-            else
-            {
-                notFound.Add(subjectId);
-            }
+            return null;
         }
 
-        return (resolved, notFound);
-    }
-
-    internal async Task<(UserProfile UserProfile, int Version)?> TryReadAsync(AttributeCode code, object value, Ct ct)
-    {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
-        var result = await partitionedStorage.TryReadAsync(UserProfileDso.EntityType, DataStorageKey.Create(AttributeValueDskV1.Create(code, value)), ct);
+        var result = await partitionedStorage.TryReadAsync(UserProfileDso.EntityType, key, ct);
         return result.Found
-            ? (ToEntity(result.Dso, await GetSchemaAsync(ct)), result.Version.Value)
+            ? (ToEntity(result.Dso, schema, EntityTimestamps.From(result)), result.Version.Value, EntityTimestamps.From(result))
             : null;
     }
 
-    private static UserProfile ToEntity(IDataStorageObject value, IReadOnlyAttributeSchema schema) =>
-        ToEntity(UserProfileDso.ToCurrent(value), schema);
+    private static UserProfile ToEntity(IDataStorageObject value, IReadOnlyAttributeSchema schema, EntityTimestamps timestamps) =>
+        ToEntity(UserProfileDso.ToCurrent(value), schema, timestamps);
 
     internal async Task<UpdateResult> UpdateAsync(UserProfile profile, int expectedVersion, Ct ct)
     {
@@ -161,16 +139,15 @@ internal sealed class UserProfileRepository(
     internal static DeleteOperation DeleteBatchOperation(UserSubjectId subjectId) =>
         DeleteOperation.ByKey(UserProfileDso.EntityType, DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId)));
 
-    internal async Task<QueryResult<UserProfile>> QueryAsync(
-        FilterBy? filter, SortBy? sort, DataRange? range, Ct ct)
+    internal async Task<Duende.Storage.Internal.Querying.QueryResult<(UserProfile UserProfile, EntityTimestamps Timestamps)>> QueryAsync(
+        Duende.IdentityServer.Models.FilterBy<UserProfileFilter>? filter, Duende.IdentityServer.Models.SortBy<UserProfileSortField>? sort, Duende.Storage.Internal.Pagination.DataRange? range, Ct ct)
     {
         var queryPartitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
         var schema = await GetSchemaAsync(ct);
-        var attributeDefinitions = schema.AttributeDefinitions;
 
-        var queryFilter = BuildFilter(filter, attributeDefinitions);
-        var sortParam = BuildSort(sort, attributeDefinitions);
-        var dataRange = range ?? DataRange.FromPage(1, DataRangeSize.Default);
+        var queryFilter = BuildFilter(filter, schema);
+        var sortParam = ResolveSort(sort, schema);
+        var dataRange = range ?? Duende.Storage.Internal.Pagination.DataRange.FromPage(1, Duende.Storage.Internal.Pagination.DataRangeSize.Default);
         if (dataRange.TokenValue is not null && sortParam.IsEmpty)
         {
             throw new NotSupportedException("User profile continuation-token pagination requires a valid sort.");
@@ -183,12 +160,120 @@ internal sealed class UserProfileRepository(
             dataRange,
             ct);
 
-        return result.ConvertTo(envelope => ToEntity(envelope.Value, schema));
+        return result.ConvertTo(envelope => (ToEntity(envelope.Value, schema, EntityTimestamps.From(envelope)), EntityTimestamps.From(envelope)));
+    }
+
+    /// <summary>
+    /// The query model for one request: user profiles have no fixed built-in fields of their own, so every
+    /// name (including the system fields <c>created_at</c> / <c>last_updated_at</c>) resolves through
+    /// <see cref="AttributeTypeResolver"/>, which indexes extended attributes under their bare attribute
+    /// code, exactly like every other admin entity.
+    /// </summary>
+    private static AdminQueryModel<UserProfileSortField> BuildQueryModel(IReadOnlyAttributeSchema schema) =>
+        new(
+            "user profile",
+            new Dictionary<string, Field>(),
+            field => field switch
+            {
+                UserProfileSortField.Active => new BooleanField(IsActiveFieldPath),
+                UserProfileSortField.Created => SystemFields.CreatedAtField,
+                UserProfileSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+                _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown sort field")
+            },
+            builtInResolver: new AttributeTypeResolver(schema.AttributeDefinitions));
+
+    private static IQueryExpression BuildFilter(Duende.IdentityServer.Models.FilterBy<UserProfileFilter>? filter, IReadOnlyAttributeSchema schema)
+    {
+        if (filter?.SearchExpressionValue is { } expression)
+        {
+            var translated = BuildQueryModel(schema).TranslateExpression(expression, schema: null, NoSchemaReason);
+            return Query.Where(AttributeTypeResolver.RewriteActiveComparisons(translated));
+        }
+
+        if (filter?.FilterValue?.Active is { } active)
+        {
+            return Query.Where(AttributeTypeResolver.RewriteActiveComparisons(
+                new BooleanField(IsActiveFieldPath).Equals(active)));
+        }
+
+        return AllExpression.Instance;
+    }
+
+    /// <summary>
+    /// Resolves a user profile sort. Doesn't reuse <see cref="AdminQueryModel{TSort}.ResolveSort"/>: that
+    /// method only lets through the typed sort fields its <c>TSort</c> enum defines and whatever the schema
+    /// resolves as an extended attribute, but user profiles must also allow sorting on
+    /// <c>created_at</c>/<c>last_updated_at</c> by name even though <see cref="UserProfileSortField"/> has no
+    /// member for them, so a schema attribute is instead recognized by actually being one, and the system
+    /// fields are allowed explicitly.
+    /// </summary>
+    private static SortParameter ResolveSort(Duende.IdentityServer.Models.SortBy<UserProfileSortField>? sort, IReadOnlyAttributeSchema schema)
+    {
+        if (sort is null)
+        {
+            return SortParameter.Empty;
+        }
+
+        if (!Enum.IsDefined(sort.Direction))
+        {
+            var invalidDirectionField = sort.Field is { } sortField ? sortField.ToString() : sort.Attribute?.Value;
+            throw new InvalidQueryException(InvalidQueryReason.NotSupported, invalidDirectionField, $"'{sort.Direction}' is not a supported sort direction.");
+        }
+
+        var direction = sort.Direction.ToStorageDirection();
+
+        if (sort.Field is { } typedField)
+        {
+            if (!Enum.IsDefined(typedField))
+            {
+                throw new InvalidQueryException(InvalidQueryReason.NotSupported, typedField.ToString(), $"'{typedField}' is not a user profile sort field.");
+            }
+
+            return new SortParameter(typedField switch
+            {
+                UserProfileSortField.Active => new BooleanField(IsActiveFieldPath),
+                UserProfileSortField.Created => SystemFields.CreatedAtField,
+                UserProfileSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+                _ => throw new ArgumentOutOfRangeException(nameof(sort), typedField, "Unknown sort field")
+            }, direction);
+        }
+
+        var name = sort.Attribute!.Value;
+        var resolver = new AttributeTypeResolver(schema.AttributeDefinitions);
+        var field = resolver.ResolveField(name.Trim());
+
+        var isSchemaAttribute =
+            AttributeCode.TryCreate(name.Trim().Split('.')[0], out var rootCode) &&
+            schema.AttributeDefinitions.ContainsKey(rootCode);
+
+        var isSortableSystemField =
+            field.Path == new BooleanField(IsActiveFieldPath).Path ||
+            field.Path == SystemFields.CreatedAtField.Path ||
+            field.Path == SystemFields.LastUpdatedAtField.Path;
+
+        if (!isSchemaAttribute && !isSortableSystemField)
+        {
+            throw new InvalidQueryException(InvalidQueryReason.AttributeNotSortable, name,
+                $"'{name}' is a built-in user profile field that can't be sorted on. Sortable fields: {string.Join(", ", Enum.GetNames<UserProfileSortField>())}.");
+        }
+
+        if (field.IsMultiValued)
+        {
+            throw new InvalidQueryException(InvalidQueryReason.AttributeNotSortable, name,
+                $"'{name}' can't be used to sort user profile queries: it can hold more than one value.");
+        }
+
+        return new SortParameter(field, direction);
     }
 
     private async Task<List<IStorageOperation>> BuildCreateOperationsAsync(UserProfile profile, Ct ct)
     {
         var existingUser = await userRepository.TryReadAsync(profile.SubjectId, ct);
+
+        // The profile's active copy always follows the user record, not whatever the in-memory
+        // UserProfile happened to default to. A brand-new user is active.
+        profile.IsActive = existingUser?.User.IsActive ?? true;
+
         var (aspectOp, aspectRef) = CreateAspectBatchOperation(profile);
 
         IStorageOperation userOp = existingUser is var (user, userVersion)
@@ -200,10 +285,14 @@ internal sealed class UserProfileRepository(
 
     private async Task<List<IStorageOperation>> BuildUpdateOperationsAsync(UserProfile profile, int expectedVersion, Ct ct)
     {
+        var existingUser = await userRepository.TryReadAsync(profile.SubjectId, ct);
+
+        // Keep the profile's active copy in step with the user record on every write.
+        profile.IsActive = existingUser?.User.IsActive ?? true;
+
         var aspectOp = UpdateAspectOnlyBatchOperation(profile, expectedVersion);
 
         var aspectRef = GetAspectRef(profile, expectedVersion + 1);
-        var existingUser = await userRepository.TryReadAsync(profile.SubjectId, ct);
 
         IStorageOperation userOp = existingUser is var (user, userVersion)
             ? UserRepository.UpdateBatchOperation(UserRepository.AddOrUpdateAspectRef(user, aspectRef), userVersion)
@@ -212,62 +301,27 @@ internal sealed class UserProfileRepository(
         return [userOp, aspectOp];
     }
 
-    private static IQueryExpression BuildFilter(
-        FilterBy? filter,
-        IReadOnlyDictionary<AttributeCode, AttributeDefinition> attributeDefinitions)
-    {
-        if (filter?.SearchExpressionValue is not { } searchExpression)
-        {
-            return AllExpression.Instance;
-        }
+    /// <summary>
+    /// The reserved search field path that carries a copy of the user's active state on the
+    /// profile record, so SCIM can filter and sort by it alongside profile attributes.
+    /// A missing value means active (the profile was written before this field existed).
+    /// </summary>
+    internal const string IsActiveFieldPath = AttributeTypeResolver.ActiveFieldPath;
 
-        var filterText = searchExpression.Value;
-        if (string.IsNullOrWhiteSpace(filterText))
-        {
-            return AllExpression.Instance;
-        }
-
-        var resolver = new AttributeTypeResolver(attributeDefinitions);
-        var translator = new FilterTranslator(resolver);
-        var translated = translator.Translate(filterText);
-
-        return translated is not null
-            ? Query.Where(translated)
-            : AllExpression.Instance;
-    }
-
-    private static SortParameter BuildSort(
-        SortBy? sort,
-        IReadOnlyDictionary<AttributeCode, AttributeDefinition> attributeDefinitions)
-    {
-        if (sort is not SortBy.SortByAttributeCode attributeSort)
-        {
-            return SortParameter.Empty;
-        }
-
-        var resolver = new AttributeTypeResolver(attributeDefinitions);
-        try
-        {
-            var field = resolver.ResolveField(attributeSort.Code);
-            return new SortParameter(field, attributeSort.Direction);
-        }
-        catch (NotSupportedException)
-        {
-            return SortParameter.Empty;
-        }
-    }
-
-    private static UserProfileDso.V1 ToDso(UserProfile entity) => new(
+    private static UserProfileDso.V2 ToDso(UserProfile entity) => new(
         entity.Id.Uuid.Value,
         entity.SubjectId.Value,
-        EavMapper.ToDsoList(entity.Attributes.Values));
+        EavMapper.ToDsoList(entity.Attributes.Values),
+        entity.IsActive);
 
-    private static UserProfile ToEntity(UserProfileDso.V1 dso, IReadOnlyAttributeSchema schema) =>
+    private static UserProfile ToEntity(UserProfileDso.V2 dso, IReadOnlyAttributeSchema schema, EntityTimestamps timestamps) =>
         UserProfile.Load(
             UserProfileId.Load(dso.Id),
             UserSubjectId.Load(dso.SubjectId),
             schema,
-            EavMapper.ToAttributeValues(dso.Attributes, schema));
+            EavMapper.ToAttributeValues(dso.Attributes, schema),
+            dso.IsActive,
+            timestamps);
 
     private static List<DataStorageKey> GetJsonKeys(UserProfile profile)
     {
@@ -285,85 +339,116 @@ internal sealed class UserProfileRepository(
                 continue;
             }
 
-            keys.Add(DataStorageKey.Create(AttributeValueDskV1.Create(attribute)));
+            var caseExact = definition.AttributeType is ScalarAttributeType { Casing: AttributeCasing.Sensitive };
+            keys.Add(DataStorageKey.Create(AttributeValueDskV2.Create(definition.Code, attribute.UntypedValue, caseExact)));
         }
 
         return keys;
     }
 
-    private static SearchFieldCollection GetSearchFields(UserProfile profile)
+    /// <summary>
+    /// Returns the first error that prevents storing <paramref name="attributes"/> in a profile:
+    /// a name not spelled exactly as in the schema, or a queryable value the search index can't hold.
+    /// </summary>
+    internal static string? ValidateAttributes(IReadOnlyAttributeSchema schema, IEnumerable<AttributeValue> attributes)
     {
-        var builder = new SearchFieldsBuilder();
-
-        foreach (var attribute in profile.Attributes.Values)
+        var attributeList = attributes as IReadOnlyCollection<AttributeValue> ?? [.. attributes];
+        if (ValidateNames(schema, attributeList) is { } nameError)
         {
-            if (!profile.Schema.AttributeDefinitions.TryGetValue(attribute.Code, out var definition))
-            {
-                continue;
-            }
-
-            if (!definition.IsQueryable)
-            {
-                continue;
-            }
-
-            AddSearchFieldsForType(builder, attribute.Code.Value, definition.AttributeType, attribute.UntypedValue, itemIndex: null);
+            return nameError;
         }
 
-        return builder.Build();
+        _ = TryBuildSearchFields(schema, attributeList, isActive: true, out _, out var error);
+        return error;
     }
 
-    private static void AddSearchFieldsForType(
-        SearchFieldsBuilder builder, string fieldPath, AttributeType type, object value, int? itemIndex)
+    private static string? ValidateNames(IReadOnlyAttributeSchema schema, IEnumerable<AttributeValue> attributes)
+    {
+        foreach (var attribute in attributes)
+        {
+            if (!schema.AttributeDefinitions.TryGetValue(attribute.Code, out var definition))
+            {
+                continue;
+            }
+
+            if (!string.Equals(attribute.Code.Value, definition.Code.Value, StringComparison.Ordinal))
+            {
+                return $"Attribute '{attribute.Code.Value}' must be named '{definition.Code.Value}', as in the schema.";
+            }
+
+            if (ValidatePropertyNames(definition.AttributeType, attribute.UntypedValue, $"Attribute '{definition.Code.Value}'") is { } error)
+            {
+                return error;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ValidatePropertyNames(AttributeType type, object? value, string location)
     {
         switch (type)
         {
-            case ScalarAttributeType scalar:
-                AddScalarSearchField(builder, fieldPath, scalar.DataType, value, itemIndex);
-                break;
             case ComplexAttributeType complex when value is IReadOnlyDictionary<string, object> dict:
-                foreach (var (propCode, prop) in complex.Properties)
+                foreach (var (name, propertyValue) in dict)
                 {
-                    if (dict.TryGetValue(propCode.Value, out var propValue))
+                    if (!complex.TryGetProperty(name, out var canonicalKey, out var property))
                     {
-                        AddSearchFieldsForType(builder, $"{fieldPath}.{propCode.Value}", prop.Type, propValue, itemIndex);
+                        continue;
+                    }
+
+                    if (!string.Equals(name, canonicalKey.Value, StringComparison.Ordinal))
+                    {
+                        return $"{location}: property '{name}' must be named '{canonicalKey.Value}', as in the schema.";
+                    }
+
+                    if (ValidatePropertyNames(property.Type, propertyValue, $"{location}, property '{name}'") is { } error)
+                    {
+                        return error;
                     }
                 }
                 break;
             case ListAttributeType list when value is IReadOnlyList<object> items:
                 for (var i = 0; i < items.Count; i++)
                 {
-                    AddSearchFieldsForType(builder, fieldPath, list.ElementType, items[i], itemIndex: i);
+                    if (ValidatePropertyNames(list.ElementType, items[i], $"{location}, entry {i}") is { } error)
+                    {
+                        return error;
+                    }
                 }
                 break;
         }
+
+        return null;
     }
 
-    private static void AddScalarSearchField(
-        SearchFieldsBuilder builder, string fieldPath, ScalarDataType dataType, object value, int? itemIndex)
+    private static SearchFieldCollection GetSearchFields(UserProfile profile)
     {
-        switch (dataType)
+        var error = ValidateNames(profile.Schema, profile.Attributes.Values);
+        if (error is not null || !TryBuildSearchFields(profile.Schema, profile.Attributes.Values, profile.IsActive, out var fields, out error))
         {
-            case ScalarDataType.Boolean when value is bool boolValue:
-                _ = itemIndex.HasValue ? builder.Add(fieldPath, itemIndex.Value, boolValue) : builder.Add(fieldPath, boolValue);
-                break;
-            case ScalarDataType.Date when value is DateOnly dateValue:
-                var dto = new DateTimeOffset(dateValue.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-                _ = itemIndex.HasValue ? builder.Add(fieldPath, itemIndex.Value, dto) : builder.Add(fieldPath, dto);
-                break;
-            case ScalarDataType.DateTime when value is DateTimeOffset dateTimeValue:
-                _ = itemIndex.HasValue ? builder.Add(fieldPath, itemIndex.Value, dateTimeValue) : builder.Add(fieldPath, dateTimeValue);
-                break;
-            case ScalarDataType.Decimal when value is decimal decimalValue:
-                _ = itemIndex.HasValue ? builder.Add(fieldPath, itemIndex.Value, decimalValue) : builder.Add(fieldPath, decimalValue);
-                break;
-            case ScalarDataType.Integer when value is int intValue:
-                _ = itemIndex.HasValue ? builder.Add(fieldPath, itemIndex.Value, intValue) : builder.Add(fieldPath, intValue);
-                break;
-            case ScalarDataType.String when value is string stringValue:
-                _ = itemIndex.HasValue ? builder.Add(fieldPath, itemIndex.Value, stringValue) : builder.Add(fieldPath, stringValue);
-                break;
+            throw new ArgumentException(error, nameof(profile));
         }
+
+        return fields!;
     }
 
+    private static bool TryBuildSearchFields(
+        IReadOnlyAttributeSchema schema, IEnumerable<AttributeValue> attributes, bool isActive,
+        out SearchFieldCollection? fields, out string? error)
+    {
+        var materialized = attributes as IReadOnlyCollection<AttributeValue> ?? attributes.ToList();
+
+        var builder = new SearchFieldsBuilder();
+        builder.Add(new BooleanField(IsActiveFieldPath), isActive);
+
+        if (!AttributeSearchFields.TryAdd(builder, pathPrefix: "", SchemaId.UserProfile, schema, materialized, out error))
+        {
+            fields = null;
+            return false;
+        }
+
+        fields = builder.Build();
+        return true;
+    }
 }

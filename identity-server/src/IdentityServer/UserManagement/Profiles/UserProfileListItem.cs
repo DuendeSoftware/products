@@ -10,10 +10,13 @@ namespace Duende.UserManagement.Profiles;
 /// </summary>
 public sealed record UserProfileListItem
 {
-    internal UserProfileListItem(UserSubjectId subjectId, IReadOnlyDictionary<string, object> attributes)
+    internal UserProfileListItem(UserSubjectId subjectId, IReadOnlyDictionary<string, object> attributes, bool isActive, DateTimeOffset created, DateTimeOffset lastUpdated)
     {
         SubjectId = subjectId;
         Attributes = attributes;
+        IsActive = isActive;
+        Created = created;
+        LastUpdated = lastUpdated;
     }
 
     /// <summary>
@@ -25,4 +28,19 @@ public sealed record UserProfileListItem
     /// The schema attribute values, keyed by attribute name.
     /// </summary>
     public IReadOnlyDictionary<string, object> Attributes { get; }
+
+    /// <summary>
+    /// Whether the user is active. An inactive user cannot sign in and is not issued new tokens.
+    /// </summary>
+    public bool IsActive { get; }
+
+    /// <summary>
+    /// When the profile was first saved.
+    /// </summary>
+    public DateTimeOffset Created { get; }
+
+    /// <summary>
+    /// The time of the last successful save of the profile, whether or not any value changed.
+    /// </summary>
+    public DateTimeOffset LastUpdated { get; }
 }

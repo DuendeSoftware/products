@@ -12,6 +12,8 @@ namespace Duende.UserManagement.Internal.Storage;
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
 internal sealed class UserRepository(IPartitionedStorageFactory partitionedStorageFactory)
 {
+    private const int BulkReadChunkSize = 1_000;
+
     internal enum Keys
     {
         SubjectId = 1
@@ -23,7 +25,7 @@ internal sealed class UserRepository(IPartitionedStorageFactory partitionedStora
         var id = UuidV7.New();
         return await partitionedStorage.CreateAsync(
             id,
-            new UserDso.V1(id.Value, subjectId.Value, []),
+            new UserDso.V2(id.Value, subjectId.Value, [], IsActive: true),
             [DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId))],
             [],
             Expiration.NoExpiration,
@@ -31,14 +33,14 @@ internal sealed class UserRepository(IPartitionedStorageFactory partitionedStora
             ct);
     }
 
-    internal async Task<(UserDso.V1 User, int Version)?> TryReadAsync(UserSubjectId subjectId, Ct ct)
+    internal async Task<(UserDso.V2 User, int Version)?> TryReadAsync(UserSubjectId subjectId, Ct ct)
     {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
         var result = await partitionedStorage.TryReadAsync(UserDso.EntityType, DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId)), ct);
         return result.Found ? (UserDso.ToCurrent(result.Dso), result.Version.Value) : null;
     }
 
-    internal async Task<UpdateResult> UpdateAsync(UserDso.V1 user, int expectedVersion, Ct ct) =>
+    internal async Task<UpdateResult> UpdateAsync(UserDso.V2 user, int expectedVersion, Ct ct) =>
         await (await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct)).UpdateAsync(
             UuidV7.From(user.Id),
             user,
@@ -49,21 +51,21 @@ internal sealed class UserRepository(IPartitionedStorageFactory partitionedStora
             [],
             ct);
 
-    internal static CreateOperation CreateBatchOperation(UserSubjectId subjectId, IReadOnlyList<UserDso.AspectRef> aspects)
+    internal static CreateOperation CreateBatchOperation(UserSubjectId subjectId, IReadOnlyList<UserDso.AspectRef> aspects, bool isActive = true)
     {
         var id = UuidV7.New();
-        return CreateBatchOperation(id, subjectId, aspects);
+        return CreateBatchOperation(id, subjectId, aspects, isActive);
     }
 
-    internal static CreateOperation CreateBatchOperation(UuidV7 id, UserSubjectId subjectId, IReadOnlyList<UserDso.AspectRef> aspects) =>
+    internal static CreateOperation CreateBatchOperation(UuidV7 id, UserSubjectId subjectId, IReadOnlyList<UserDso.AspectRef> aspects, bool isActive = true) =>
         CreateOperation.For(
             id,
-            new UserDso.V1(id.Value, subjectId.Value, aspects),
+            new UserDso.V2(id.Value, subjectId.Value, aspects, isActive),
             [DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId))],
             [],
             Expiration.NoExpiration);
 
-    internal static UpdateOperation UpdateBatchOperation(UserDso.V1 user, int expectedVersion) =>
+    internal static UpdateOperation UpdateBatchOperation(UserDso.V2 user, int expectedVersion) =>
         UpdateOperation.For(
             UuidV7.From(user.Id),
             user,
@@ -90,30 +92,37 @@ internal sealed class UserRepository(IPartitionedStorageFactory partitionedStora
         ResolveUserUuidsAsync(IReadOnlyList<UserSubjectId> subjectIds, Ct ct)
     {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
-        var resolved = new Dictionary<UserSubjectId, UuidV7>(subjectIds.Count);
+        var subjectIdByKey = subjectIds
+            .Distinct()
+            .ToDictionary(subjectId => DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId)));
+        var resolved = new Dictionary<UserSubjectId, UuidV7>(subjectIdByKey.Count);
         var notFound = new List<UserSubjectId>();
 
-        foreach (var subjectId in subjectIds)
+        foreach (var keys in subjectIdByKey.Keys.Chunk(BulkReadChunkSize))
         {
-            var result = await partitionedStorage.TryReadAsync(
+            var found = await partitionedStorage.TryReadManyAsync(
                 UserDso.EntityType,
-                DataStorageKey.Create(UserSubjectIdDskV1.Create(subjectId)),
+                keys.ToHashSet(),
+                maximum: BulkReadChunkSize,
                 ct);
 
-            if (result.Found)
+            foreach (var key in keys)
             {
-                resolved[subjectId] = UuidV7.From(result.Id.Value);
-            }
-            else
-            {
-                notFound.Add(subjectId);
+                if (found.TryGetValue(key, out var result))
+                {
+                    resolved[subjectIdByKey[key]] = UuidV7.From(result.Id!.Value);
+                }
+                else
+                {
+                    notFound.Add(subjectIdByKey[key]);
+                }
             }
         }
 
         return (resolved, notFound);
     }
 
-    internal static UserDso.V1 AddOrUpdateAspectRef(UserDso.V1 user, UserDso.AspectRef aspectRef)
+    internal static UserDso.V2 AddOrUpdateAspectRef(UserDso.V2 user, UserDso.AspectRef aspectRef)
     {
         var aspects = new List<UserDso.AspectRef>(user.Aspects.Count + 1);
         var updated = false;

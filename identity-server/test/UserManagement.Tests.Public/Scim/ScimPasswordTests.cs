@@ -4,6 +4,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Duende.IdentityServer.DataExtensions;
 using Duende.UserManagement;
 
 namespace Duende.Platform.UserManagement.Scim;
@@ -15,6 +16,7 @@ public sealed class ScimPasswordTests(ITestOutputHelper output, WebServerFixture
     private const string ValidPassword = "ABcd12!@long-password";
     private const string AltPassword = "XYzw34#$other-password";
     private const string WeakPassword = "short";
+    private const string PasswordAttribute = "password";
 
     private readonly ScimFixture Fixture = new(output, serverFixture);
 
@@ -284,6 +286,54 @@ public sealed class ScimPasswordTests(ITestOutputHelper output, WebServerFixture
         afterAuth!.HasPassword.ShouldBe(false);
     }
 
+    [Theory]
+    [InlineData("""{"op":"add","path":"password","value":null}""")]
+    [InlineData("""{"op":"replace","path":"password","value":null}""")]
+    [InlineData("""{"op":"add","value":{"password":null}}""")]
+    [InlineData("""{"op":"replace","value":{"password":null}}""")]
+    public async Task PatchUserSettingPasswordToNull_ClearsPassword(string operation)
+    {
+        await Fixture.InitializeAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var (createResponse, createBody) = await Fixture.Client.CreateUserWithPasswordAsync("carol-null-pw", ValidPassword);
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimHttpClient.GetUserId(createBody);
+        var subjectId = UserSubjectId.Create(id);
+
+        var json = $$"""{"schemas":["{{ScimHttpClient.PatchOpSchemaUrn}}"],"Operations":[{{operation}}]}""";
+        var response = await Fixture.Client.PatchAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", new StringContent(json, Encoding.UTF8, ScimHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var afterAuth = await Fixture.AuthenticatorsAdmin.TryGetAsync(subjectId, ct);
+        _ = afterAuth.ShouldNotBeNull();
+        afterAuth!.HasPassword.ShouldBe(false);
+    }
+
+    [Theory]
+    [InlineData("""{"password":"ABcd12!@long-password","urn:ietf:params:scim:schemas:core:2.0:User:password":null}""", false)]
+    [InlineData("""{"urn:ietf:params:scim:schemas:core:2.0:User:password":null,"password":"ABcd12!@long-password"}""", true)]
+    [InlineData("""{"password":null,"urn:ietf:params:scim:schemas:core:2.0:User:password":"ABcd12!@long-password"}""", true)]
+    [InlineData("""{"urn:ietf:params:scim:schemas:core:2.0:User:password":"ABcd12!@long-password","password":null}""", false)]
+    public async Task Patch_without_path_with_short_and_full_schema_password_keys_applies_the_later_one(string valueJson, bool expectedHasPassword)
+    {
+        await Fixture.InitializeAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var (createResponse, createBody) = await Fixture.Client.CreateUserWithPasswordAsync("carol-both-pw", ValidPassword);
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimHttpClient.GetUserId(createBody);
+        var subjectId = UserSubjectId.Create(id);
+
+        var json = $$"""{"schemas":["{{ScimHttpClient.PatchOpSchemaUrn}}"],"Operations":[{"op":"replace","value":{{valueJson}}}]}""";
+        var response = await Fixture.Client.PatchAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", new StringContent(json, Encoding.UTF8, ScimHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var afterAuth = await Fixture.AuthenticatorsAdmin.TryGetAsync(subjectId, ct);
+        _ = afterAuth.ShouldNotBeNull();
+        afterAuth!.HasPassword.ShouldBe(expectedHasPassword);
+    }
+
     [Fact]
     public async Task PatchUserPasswordViaValueObjectWithoutPath_SetsPassword()
     {
@@ -371,6 +421,29 @@ public sealed class ScimPasswordTests(ITestOutputHelper output, WebServerFixture
         using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
         body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
         ShouldlyExtensions.ShouldContain(body.RootElement.GetProperty("detail").GetString()!, "at least 15 characters");
+    }
+
+    [Theory]
+    [InlineData($$"""{"op":"replace","path":" password","value":"{{ValidPassword}}"}""")]
+    [InlineData($$$"""{"op":"replace","value":{" password":"{{{ValidPassword}}}"}}""")]
+    public async Task when_patching_a_password_under_a_whitespace_padded_name_expect_it_not_stored_or_returned_as_a_profile_attribute(string operation)
+    {
+        await Fixture.InitializeAsync();
+        var ct = TestContext.Current.CancellationToken;
+        await Fixture.RegisterAttributeDefinitionAsync(PasswordAttribute, ScalarDataType.String, "Profile attribute named like the SCIM password");
+        var userId = await Fixture.CreateUserAsync("padded-patch-pw");
+        var patchBody = $$"""{"schemas":["{{ScimHttpClient.PatchOpSchemaUrn}}"],"Operations":[{{operation}}]}""";
+
+        using var response = await Fixture.Client.PatchAsync(
+            $"{ScimHttpClient.UsersRoute}/{userId}", new StringContent(patchBody, Encoding.UTF8, ScimHttpClient.ScimContentType));
+
+        var responseText = await response.Content.ReadAsStringAsync(ct);
+        response.StatusCode.ShouldBeOneOf([HttpStatusCode.OK, HttpStatusCode.BadRequest], "a padded password name is handled or rejected, never a server error");
+        responseText.ShouldNotContain(ValidPassword, Case.Sensitive, "a password sent under a padded name must never be echoed in the PATCH response");
+        var storedProfile = (await Fixture.UserProfileAdmin.GetAsync(UserSubjectId.Create(userId), ct)).Item;
+        storedProfile.ShouldNotBeNull("the patched user still exists");
+        storedProfile.Attributes.ContainsKey(AttributeCode.Create(PasswordAttribute)).ShouldBeFalse(
+            "a password sent under a padded name must never be stored as plaintext in the profile");
     }
 
     public async ValueTask DisposeAsync()

@@ -18,6 +18,8 @@ internal sealed class ScimModule : IDuendeModule
         _ = services.AddHttpContextAccessor();
         _ = services.AddTransient<IServerUrls, DefaultServerUrls>();
         services.TryAddSingleton<TimeProvider>(_ => TimeProvider.System);
+        _ = services.AddDataProtection();
+        services.TryAddSingleton<ScimCursorProtector>();
 
         // Authentication and authorization — always active for SCIM endpoints
         ScimOAuthModule.Register(services);

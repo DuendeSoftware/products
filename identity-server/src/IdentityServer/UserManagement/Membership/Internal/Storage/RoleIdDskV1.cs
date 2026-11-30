@@ -14,7 +14,8 @@ internal sealed record RoleIdDskV1 : IDataStorageKey
     public static DataStorageKeyVersion DskVersion { get; } =
         new(RoleRepository.Keys.RoleId, 1);
 
+    [CaseInsensitive]
     public string Value { get; }
 
-    public static RoleIdDskV1 Create(RoleId id) => new(id.Value.ToUpperInvariant());
+    public static RoleIdDskV1 Create(RoleId id) => new(id.Value);
 }

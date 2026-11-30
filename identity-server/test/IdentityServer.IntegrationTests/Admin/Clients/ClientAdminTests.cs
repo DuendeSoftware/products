@@ -14,8 +14,10 @@ using Duende.IdentityServer.IntegrationTests.Common;
 using Duende.IdentityServer.IntegrationTests.TestFramework;
 using Duende.IdentityServer.Models;
 using DataVersion = Duende.IdentityServer.Models.DataVersion;
+using Duende.IdentityServer.Stores.Storage;
 using Duende.IdentityServer.Validation;
 using Duende.Storage;
+using Duende.Storage.Internal;
 using Duende.IdentityServer.DataExtensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -928,6 +930,85 @@ public sealed class ClientAdminTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task create_secret_persists_values_captured_before_pending_read_resolves_even_if_caller_mutates_model()
+    {
+        // ClientAdmin.CreateSecretAsync snapshots a new CreateClientSecret from the caller's input before
+        // awaiting the repository read. Pause that read deterministically, mutate every property of the
+        // caller's original model (including switching from a hashed type to a verbatim one) while it's
+        // pending, then resume: validation and persistence must use the values from before the mutation.
+        await using var provider = await StorageTestFixture.CreateProviderAsync(builder =>
+        {
+            builder.AddClientConfigurationValidator<NopClientConfigurationValidator>();
+            builder.Services.AddScoped<IPartitionedStorageFactory>(sp =>
+                new PausingPartitionedStorageFactory(ActivatorUtilities.CreateInstance<DefaultPartitionedStorageFactory>(sp)));
+        },
+            _ct);
+        using var scope = provider.CreateScope();
+        var pausing = (PausingPartitionedStorageFactory)scope.ServiceProvider.GetRequiredService<IPartitionedStorageFactory>();
+        var admin = scope.ServiceProvider.GetRequiredService<IClientAdmin>();
+
+        var clientId = await CreateClientAsync(admin, _ct);
+
+        const string originalPlaintext = "original-client-secret-value";
+        var originalExpiration = DateTime.UtcNow.AddDays(30);
+        var secret = new CreateClientSecret
+        {
+            PlaintextValue = originalPlaintext,
+            Type = IdentityServerConstants.SecretTypes.SharedSecret,
+            HashAlgorithm = SecretHashAlgorithm.Sha256,
+            Description = "original description",
+            Expiration = originalExpiration
+        };
+
+        var gate = pausing.ArmNextCall();
+        var createSecretTask = admin.CreateSecretAsync(clientId, secret, _ct);
+        try
+        {
+            var reachedOrDone = await Task.WhenAny(gate.Reached, createSecretTask, Task.Delay(TimeSpan.FromSeconds(30), _ct));
+            if (reachedOrDone == createSecretTask)
+            {
+                var result = await createSecretTask;
+                throw new InvalidOperationException($"CreateSecretAsync completed before the paused read was reached: {result}");
+            }
+
+            if (reachedOrDone != gate.Reached)
+            {
+                throw new TimeoutException("Timed out waiting for the paused read to be reached.");
+            }
+
+            // Mutate every property while the read is paused, switching from a hashed type to a verbatim one.
+            secret.PlaintextValue = "";
+            secret.Type = IdentityServerConstants.SecretTypes.JsonWebKey;
+            secret.HashAlgorithm = SecretHashAlgorithm.Sha512;
+            secret.Description = "mutated description";
+            secret.Expiration = DateTime.UtcNow.AddDays(999);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        var secretResult = await createSecretTask;
+        secretResult.IsSuccess.ShouldBeTrue($"CreateSecret failed: {secretResult}");
+
+        var expectedHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(originalPlaintext)));
+
+        var partitionedStorage = await scope.ServiceProvider.GetRequiredService<IPartitionedStorageFactory>()
+            .GetPartitionedStorageAsync(DataCategoryName.Configuration, _ct);
+        var readResult = await partitionedStorage.TryReadAsync(ClientDso.EntityType, UuidV7.From(clientId.Value), _ct);
+        readResult.Found.ShouldBeTrue();
+        var dso = ClientDso.ToCurrent(readResult.Dso);
+        dso.ClientSecrets.ShouldHaveSingleItem();
+        var storedSecret = dso.ClientSecrets[0];
+
+        storedSecret.Value.ShouldBe(expectedHash);
+        storedSecret.Type.ShouldBe(IdentityServerConstants.SecretTypes.SharedSecret);
+        storedSecret.HashAlgorithm.ShouldBe("SHA256");
+        storedSecret.Description.ShouldBe("original description");
+        storedSecret.Expiration.ShouldBe(originalExpiration);
+    }
+
+    [Fact]
     public async Task create_client_with_x509_thumbprint_secret_stores_raw_value()
     {
         var admin = _fixture.ClientAdmin;
@@ -1638,6 +1719,101 @@ public sealed class ClientAdminTests : IAsyncLifetime
         var page1Ids = page1.Results.Select(c => c.Id!).ToHashSet();
         var page2Ids = page2.Results.Select(c => c.Id!).ToHashSet();
         page1Ids.Intersect(page2Ids).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Create_and_get_round_trips_max_private_key_jwt_lifetime()
+    {
+        var admin = _fixture.ClientAdmin;
+        var client = new CreateClient
+        {
+            ClientId = $"client_{Guid.NewGuid():N}",
+            MaxPrivateKeyJwtLifetime = 90
+        };
+
+        var createResult = await admin.CreateAsync(client, _ct);
+        createResult.IsSuccess.ShouldBeTrue($"Create failed: {createResult}");
+
+        var getResult = await admin.GetAsync(createResult.Id!, _ct);
+        getResult.Found.ShouldBeTrue();
+        getResult.Item!.MaxPrivateKeyJwtLifetime.ShouldBe(90);
+    }
+
+    [Fact]
+    public async Task Update_changes_max_private_key_jwt_lifetime()
+    {
+        var admin = _fixture.ClientAdmin;
+        var client = new CreateClient
+        {
+            ClientId = $"client_{Guid.NewGuid():N}",
+            MaxPrivateKeyJwtLifetime = 90
+        };
+
+        var createResult = await admin.CreateAsync(client, _ct);
+        createResult.IsSuccess.ShouldBeTrue($"Create failed: {createResult}");
+
+        var getResult = await admin.GetAsync(createResult.Id!, _ct);
+        getResult.Found.ShouldBeTrue();
+
+        var toUpdate = getResult.Item!.ToUpdate();
+        toUpdate.MaxPrivateKeyJwtLifetime = 180;
+
+        var updateResult = await admin.UpdateAsync(createResult.Id!, toUpdate, getResult.Version!, _ct);
+        updateResult.IsSuccess.ShouldBeTrue($"Update failed: {updateResult}");
+
+        var afterUpdate = await admin.GetAsync(createResult.Id!, _ct);
+        afterUpdate.Found.ShouldBeTrue();
+        afterUpdate.Item!.MaxPrivateKeyJwtLifetime.ShouldBe(180);
+    }
+
+    [Fact]
+    public async Task Create_with_zero_max_private_key_jwt_lifetime_returns_validation_error()
+    {
+        await using var provider = await StorageTestFixture.CreateProviderAsync(_ => { }, _ct);
+        using var scope = provider.CreateScope();
+        var admin = scope.ServiceProvider.GetRequiredService<IClientAdmin>();
+        var client = new CreateClient
+        {
+            ClientId = $"client_{Guid.NewGuid():N}",
+            AllowedGrantTypes = [GrantType.ClientCredentials],
+            ClientSecrets = [new CreateClientSecret { PlaintextValue = "secret" }],
+            MaxPrivateKeyJwtLifetime = 0
+        };
+
+        var result = await admin.CreateAsync(client, _ct);
+
+        result.IsSuccess.ShouldBeFalse();
+        result.Errors.ShouldNotBeNull();
+        result.Errors.ShouldContain(e => e.Code == "validation_failed" && e.Message.Contains("max private key JWT lifetime"));
+    }
+
+    [Fact]
+    public async Task Update_with_negative_max_private_key_jwt_lifetime_returns_validation_error()
+    {
+        await using var provider = await StorageTestFixture.CreateProviderAsync(_ => { }, _ct);
+        using var scope = provider.CreateScope();
+        var admin = scope.ServiceProvider.GetRequiredService<IClientAdmin>();
+        var client = new CreateClient
+        {
+            ClientId = $"client_{Guid.NewGuid():N}",
+            AllowedGrantTypes = [GrantType.ClientCredentials],
+            ClientSecrets = [new CreateClientSecret { PlaintextValue = "secret" }]
+        };
+
+        var createResult = await admin.CreateAsync(client, _ct);
+        createResult.IsSuccess.ShouldBeTrue($"Create failed: {createResult}");
+
+        var getResult = await admin.GetAsync(createResult.Id!, _ct);
+        getResult.Found.ShouldBeTrue();
+
+        var toUpdate = getResult.Item!.ToUpdate();
+        toUpdate.MaxPrivateKeyJwtLifetime = -1;
+
+        var updateResult = await admin.UpdateAsync(createResult.Id!, toUpdate, getResult.Version!, _ct);
+
+        updateResult.IsSuccess.ShouldBeFalse();
+        updateResult.Errors.ShouldNotBeNull();
+        updateResult.Errors.ShouldContain(e => e.Code == "validation_failed" && e.Message.Contains("max private key JWT lifetime"));
     }
 
     private async Task<ClientId> CreateQueryClient(

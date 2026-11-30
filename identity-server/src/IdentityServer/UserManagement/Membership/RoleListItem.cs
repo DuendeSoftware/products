@@ -24,4 +24,10 @@ public sealed record RoleListItem
     /// An optional description of the role.
     /// </summary>
     public RoleDescription? Description { get; init; }
+
+    /// <summary>When the role was first saved.</summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>The time of the last successful save of the role, whether or not any value changed.</summary>
+    public required DateTimeOffset LastUpdated { get; init; }
 }

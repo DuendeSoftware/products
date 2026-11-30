@@ -19,9 +19,9 @@ public interface IGroupAdmin
     /// <param name="ct">The cancellation token.</param>
     /// <returns>
     /// A result containing the created group ID with its version on success,
-    /// or an error if creation failed (e.g., group name already exists).
+    /// or an error if creation failed (e.g., group name already exists, or validation failed).
     /// </returns>
-    Task<SaveResult<GroupId>> CreateAsync(Group group, Ct ct);
+    Task<SaveResult<GroupId>> CreateAsync(CreateGroup group, Ct ct);
 
     /// <summary>
     /// Gets a group by its unique identifier.
@@ -31,10 +31,11 @@ public interface IGroupAdmin
     /// <returns>
     /// A result containing the group if found, or a not found result.
     /// </returns>
-    Task<GetResult<Group>> GetAsync(GroupId id, Ct ct);
+    Task<GetResult<GroupConfiguration>> GetAsync(GroupId id, Ct ct);
 
     /// <summary>
-    /// Updates an existing group.
+    /// Updates an existing group. This is a full replacement: a <see langword="null"/> description or
+    /// external ID on <paramref name="group"/> clears the stored value.
     /// </summary>
     /// <param name="id">The unique identifier of the group to update.</param>
     /// <param name="group">The group with updated values.</param>
@@ -42,9 +43,9 @@ public interface IGroupAdmin
     /// <param name="ct">The cancellation token.</param>
     /// <returns>
     /// A result containing the updated group ID with its new version on success,
-    /// or an error if update failed (e.g., version conflict, not found).
+    /// or an error if update failed (e.g., version conflict, not found, or validation failed).
     /// </returns>
-    Task<SaveResult<GroupId>> UpdateAsync(GroupId id, Group group, DataVersion expectedVersion, Ct ct);
+    Task<SaveResult<GroupId>> UpdateAsync(GroupId id, UpdateGroup group, DataVersion expectedVersion, Ct ct);
 
     /// <summary>
     /// Deletes a group by its unique identifier.
@@ -57,13 +58,17 @@ public interface IGroupAdmin
     Task<SaveResult<GroupId>> DeleteAsync(GroupId id, Ct ct);
 
     /// <summary>
-    /// Queries groups with optional filtering, sorting, and pagination.
+    /// Queries groups with optional filtering, sorting, and pagination. The filter is either a
+    /// <see cref="GroupFilter"/> or a search expression over the fields in <see cref="GroupQueryFields"/>.
+    /// Groups have no extended attributes, so the sort is one <see cref="GroupSortField"/> (including
+    /// <see cref="GroupSortField.Created"/>/<see cref="GroupSortField.LastUpdated"/>).
     /// </summary>
     /// <param name="request">The query request.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>
     /// A paged list of group summaries matching the criteria.
     /// </returns>
+    /// <exception cref="Duende.IdentityServer.Models.InvalidQueryException">The filter expression or sort can't be applied.</exception>
     Task<QueryResult<GroupListItem>> QueryAsync(
         QueryRequest<GroupFilter, GroupSortField> request,
         Ct ct);

@@ -37,6 +37,16 @@ public interface IApiScopeAdmin
     Task<GetResult<ApiScopeConfiguration>> GetByNameAsync(string name, Ct ct);
 
     /// <summary>
+    /// Gets the API scope that holds <paramref name="value"/> for a unique extended attribute of the API
+    /// scope schema.
+    /// </summary>
+    /// <param name="code">The code of an attribute the API scope schema marks unique.</param>
+    /// <param name="value">The attribute value, of the attribute's type.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The API scope, or not found when no API scope holds the value or the attribute isn't unique.</returns>
+    Task<GetResult<ApiScopeConfiguration>> GetByAttributeAsync(DataExtensions.AttributeCode code, object value, Ct ct);
+
+    /// <summary>
     /// Updates an existing API scope.
     /// </summary>
     /// <param name="id">The storage identifier.</param>
@@ -53,9 +63,14 @@ public interface IApiScopeAdmin
     Task<SaveResult<ApiScopeId>> DeleteAsync(ApiScopeId id, Ct ct);
 
     /// <summary>
-    /// Queries API scopes with optional filtering, sorting, and pagination.
+    /// Queries API scopes with optional filtering, sorting, and pagination. The filter is either an
+    /// <see cref="ApiScopeFilter"/> or a search expression over the fields in <see cref="ApiScopeQueryFields"/>
+    /// and the queryable extended attributes of the API scope schema. The sort is one
+    /// <see cref="ApiScopeSortField"/> (including <see cref="ApiScopeSortField.Created"/>/
+    /// <see cref="ApiScopeSortField.LastUpdated"/>) or one queryable, single-valued extended attribute.
     /// </summary>
     /// <param name="request">The query request with filter, sort, and pagination options.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="InvalidQueryException">The filter expression or sort can't be applied.</exception>
     Task<QueryResult<ApiScopeListItem>> QueryAsync(QueryRequest<ApiScopeFilter, ApiScopeSortField> request, Ct ct);
 }

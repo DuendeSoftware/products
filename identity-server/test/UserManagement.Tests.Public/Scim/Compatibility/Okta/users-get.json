@@ -1,0 +1,59 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#retrieve-a-specific-user",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Retrieve a specific User",
+    "requestBlock": 10,
+    "responseBlock": 11,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta checks that a user still exists by reading it by id.",
+  "request": {
+    "method": "GET",
+    "path": "/scim/v2/Users/7e3c1b5a-9d42-4f08-a6b1-c0d5e8f21a47",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "id": "7e3c1b5a-9d42-4f08-a6b1-c0d5e8f21a47",
+      "userName": "aino.virtanen@example.test",
+      "name": {
+        "givenName": "Aino",
+        "middleName": "",
+        "familyName": "Virtanen"
+      },
+      "emails": [
+        {
+          "primary": true,
+          "value": "aino.virtanen@example.test",
+          "type": "work",
+          "display": "aino.virtanen@example.test"
+        }
+      ],
+      "active": true,
+      "groups": [],
+      "meta": {
+        "resourceType": "User"
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.id": "7e3c1b5a-9d42-4f08-a6b1-c0d5e8f21a47",
+      "$.userName": "aino.virtanen@example.test",
+      "$.active": true,
+      "$.name.familyName": "Virtanen",
+      "$.name.givenName": "Aino",
+      "$.emails[0].value": "aino.virtanen@example.test"
+    },
+    "notes": "name and emails are checked because Okta's required tests check them on GET /Users/{id} (as ported in python-scim/scim2-server tests/integration/test_okta.py, \"Required Test: Get Users/{{id}}\")."
+  }
+}

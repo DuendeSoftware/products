@@ -30,33 +30,33 @@ public sealed class RolesAndGroupsHowToTests : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _serviceProvider.DisposeAsync();
 
-    private RoleName UniqueRoleName() => RoleName.Create($"role-{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}");
+    private string UniqueRoleName() => $"role-{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}";
 
-    private GroupName UniqueGroupName() => GroupName.Create($"group-{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}");
+    private string UniqueGroupName() => $"group-{Interlocked.Increment(ref _counter)}-{Guid.NewGuid():N}";
 
     private async Task<RoleId> CreateRoleAsync()
     {
-        var result = await _roleAdmin.CreateAsync(new Role { Name = UniqueRoleName() }, _ct);
+        var result = await _roleAdmin.CreateAsync(new CreateRole { Name = UniqueRoleName() }, _ct);
         result.IsSuccess.ShouldBeTrue();
         return result.Id!.Value;
     }
 
     private async Task<GroupId> CreateGroupAsync()
     {
-        var result = await _groupAdmin.CreateAsync(new Group { Name = UniqueGroupName() }, _ct);
+        var result = await _groupAdmin.CreateAsync(new CreateGroup { Name = UniqueGroupName() }, _ct);
         result.IsSuccess.ShouldBeTrue();
         return result.Id!.Value;
     }
 
 #pragma warning disable IDE0022 // Use expression body for method: a block body is required so a begin-snippet/end-snippet pair can wrap only the statements, not the signature.
-    private static async Task<RoleId> CreateRole(IRoleAdmin roleAdmin, RoleName name, Ct ct)
+    private static async Task<RoleId> CreateRole(IRoleAdmin roleAdmin, string name, Ct ct)
     {
         // begin-snippet: roles-create
         var created = await roleAdmin.CreateAsync(
-            new Role
+            new CreateRole
             {
                 Name = name,
-                Description = RoleDescription.Create("Can manage billing for a tenant")
+                Description = "Can manage billing for a tenant"
             },
             ct);
 
@@ -65,22 +65,22 @@ public sealed class RolesAndGroupsHowToTests : IAsyncLifetime
             throw new InvalidOperationException($"Failed to create role: {created}");
         }
 
-        var roleId = created.Id!.Value;
-        var roleVersion = created.Version!.Value;
+        var roleId = created.Id.Value;
+        var roleVersion = created.Version.Value;
         // end-snippet
 
         _ = roleVersion;
         return roleId;
     }
 
-    private static async Task<GroupId> CreateGroup(IGroupAdmin groupAdmin, GroupName name, Ct ct)
+    private static async Task<GroupId> CreateGroup(IGroupAdmin groupAdmin, string name, Ct ct)
     {
         // begin-snippet: groups-create
         var created = await groupAdmin.CreateAsync(
-            new Group
+            new CreateGroup
             {
                 Name = name,
-                Description = GroupDescription.Create("Everyone in the billing department")
+                Description = "Everyone in the billing department"
             },
             ct);
 
@@ -89,7 +89,7 @@ public sealed class RolesAndGroupsHowToTests : IAsyncLifetime
             throw new InvalidOperationException($"Failed to create group: {created}");
         }
 
-        var groupId = created.Id!.Value;
+        var groupId = created.Id.Value;
         // end-snippet
 
         return groupId;
@@ -137,11 +137,10 @@ public sealed class RolesAndGroupsHowToTests : IAsyncLifetime
             throw new InvalidOperationException($"Role {roleId} not found.");
         }
 
-        var updated = await roleAdmin.UpdateAsync(
-            roleId,
-            new Role { Name = current.Item!.Name, Description = RoleDescription.Create("Updated description") },
-            expectedVersion,
-            ct);
+        var update = current.Item.ToUpdate();
+        update.Description = "Updated description";
+
+        var updated = await roleAdmin.UpdateAsync(roleId, update, expectedVersion, ct);
 
         if (!updated.IsSuccess)
         {
@@ -151,7 +150,7 @@ public sealed class RolesAndGroupsHowToTests : IAsyncLifetime
         }
         // end-snippet
 
-        return updated.Version!.Value;
+        return updated.Version.Value;
     }
 
     private static async Task<IReadOnlyList<RoleListItem>> QueryRoles(IRoleAdmin roleAdmin, string namePrefix, Ct ct)
@@ -183,7 +182,46 @@ public sealed class RolesAndGroupsHowToTests : IAsyncLifetime
 
         return removed;
     }
+
+    private static async Task<IReadOnlyList<GroupListItem>> ManageGroupExternalId(IGroupAdmin groupAdmin, string name, Ct ct)
+    {
+        // begin-snippet: groups-external-id
+        // Set an externalId when creating the group.
+        var created = await groupAdmin.CreateAsync(
+            new CreateGroup { Name = name, ExternalId = "billing-team-42" },
+            ct);
+
+        // Change it, or remove it by omitting it, with an update that carries the current version.
+        var updated = await groupAdmin.UpdateAsync(
+            created.Id!.Value,
+            new UpdateGroup { Name = name, ExternalId = "billing-team-43" },
+            created.Version!.Value,
+            ct);
+
+        // Find groups by externalId with a search expression. Comparisons ignore case.
+        var page = await groupAdmin.QueryAsync(
+            QueryRequest.Create<GroupFilter, GroupSortField>(
+                SearchExpression.Create("externalId eq \"billing-team-43\"")),
+            ct);
+
+        var matches = page.Results.ToList();
+        // end-snippet
+
+        _ = updated;
+        return matches;
+    }
 #pragma warning restore IDE0022
+
+    [Fact]
+    public async Task group_externalId_can_be_set_changed_and_searched()
+    {
+        var name = UniqueGroupName();
+
+        var matches = await ManageGroupExternalId(_groupAdmin, name, _ct);
+
+        matches.Single().Name.ShouldBe((GroupName)name);
+        matches.Single().ExternalId.ShouldBe((GroupExternalId)"billing-team-43");
+    }
 
     [Fact]
     public async Task membership_shows_direct_role_and_transitive_only_role()
@@ -230,7 +268,7 @@ public sealed class RolesAndGroupsHowToTests : IAsyncLifetime
         // Someone else updates the role first, advancing its version.
         var firstUpdate = await _roleAdmin.UpdateAsync(
             roleId,
-            new Role { Name = UniqueRoleName(), Description = RoleDescription.Create("First update") },
+            new UpdateRole { Name = UniqueRoleName(), Description = "First update" },
             staleVersion,
             _ct);
         firstUpdate.IsSuccess.ShouldBeTrue();
@@ -257,12 +295,12 @@ public sealed class RolesAndGroupsHowToTests : IAsyncLifetime
     public async Task query_with_name_filter_returns_matching_roles()
     {
         var uniquePrefix = $"query-{Guid.NewGuid():N}";
-        var name = RoleName.Create($"{uniquePrefix}-role");
+        var name = $"{uniquePrefix}-role";
         _ = await CreateRole(_roleAdmin, name, _ct);
 
         var results = await QueryRoles(_roleAdmin, uniquePrefix, _ct);
 
-        results.ShouldContain(r => r.Name == name);
+        results.ShouldContain(r => r.Name == (RoleName)name);
     }
 
     [Fact]

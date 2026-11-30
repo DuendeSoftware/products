@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Duende.UserManagement.Scim.Internal.Endpoints.Groups;
@@ -12,6 +13,9 @@ internal sealed record ScimGroupRequest
 {
     [JsonPropertyName(ScimConstants.Attributes.Schemas)]
     public string[]? Schemas { get; init; }
+
+    [JsonPropertyName(ScimConstants.Attributes.ExternalId)]
+    public JsonElement? ExternalId { get; init; }
 
     [JsonPropertyName(ScimConstants.Attributes.DisplayName)]
     public string? DisplayName { get; init; }

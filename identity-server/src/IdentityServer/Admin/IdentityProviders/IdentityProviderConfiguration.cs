@@ -42,6 +42,18 @@ public sealed class IdentityProviderConfiguration
     public IReadOnlyCollection<AttributeValue> ExtendedProperties { get; init; } = [];
 
     /// <summary>
+    /// When the provider was first saved. System-maintained; not settable through <see cref="ToUpdate"/> or
+    /// <see cref="ToCreate"/>.
+    /// </summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>
+    /// The time of the last successful save of the provider, whether or not any value changed.
+    /// System-maintained; not settable through <see cref="ToUpdate"/> or <see cref="ToCreate"/>.
+    /// </summary>
+    public required DateTimeOffset LastUpdated { get; init; }
+
+    /// <summary>
     /// Creates an update model from this configuration.
     /// </summary>
     public UpdateIdentityProvider ToUpdate() => new()

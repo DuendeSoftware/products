@@ -213,6 +213,60 @@ public sealed class UserProfileSchemaAdministration : IAsyncLifetime
     }
 
     [Fact]
+    public async Task cannot_add_unique_list_attribute_definition()
+    {
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("tags"),
+            AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String)),
+            Description = AttributeDescription.Create("Tags"),
+            IsUnique = true
+        };
+
+        var schema = new SchemaConfiguration { SchemaId = SchemaId.UserProfile, AttributeDefinitions = [definition] };
+        var createResult = await _admin.CreateAsync(schema, _ct);
+
+        createResult.IsSuccess.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task cannot_add_unique_complex_attribute_definition()
+    {
+        var definition = new AttributeDefinition
+        {
+            Code = AttributeCode.Create("address"),
+            AttributeType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+            {
+                [AttributeCode.Create("city")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+            }),
+            Description = AttributeDescription.Create("Address"),
+            IsUnique = true
+        };
+
+        var schema = new SchemaConfiguration { SchemaId = SchemaId.UserProfile, AttributeDefinitions = [definition] };
+        var createResult = await _admin.CreateAsync(schema, _ct);
+
+        createResult.IsSuccess.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task cannot_update_schema_to_unique_list_attribute_definition()
+    {
+        var (schema, version) = await GetOrCreateSchemaAsync();
+        schema.AttributeDefinitions.Add(new AttributeDefinition
+        {
+            Code = AttributeCode.Create("tags"),
+            AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String)),
+            Description = AttributeDescription.Create("Tags"),
+            IsUnique = true
+        });
+
+        var updateResult = await _admin.UpdateAsync(SchemaId.UserProfile, schema, version, _ct);
+
+        updateResult.IsSuccess.ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task can_remove_attribute_definitions()
     {
         var definition = TestData.CreateAttributeDefinitions().First();

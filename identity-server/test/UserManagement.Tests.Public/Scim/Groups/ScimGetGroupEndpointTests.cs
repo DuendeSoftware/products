@@ -114,6 +114,24 @@ public sealed class ScimGetGroupEndpointTests(ITestOutputHelper output, WebServe
     }
 
     [Fact]
+    public async Task GetGroupWithMembersRequestedByFullSchemaNameReturnsMemberArray()
+    {
+        await Fixture.InitializeAsync();
+
+        var userId = await Fixture.CreateUserAsync("urn-member");
+        var (createResponse, createBody) = await Fixture.GroupClient.CreateGroupAsync("UrnMembers", new[] { userId });
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimGroupHttpClient.GetGroupId(createBody);
+
+        var response = await Fixture.GroupClient.GetAsync(
+            $"{ScimGroupHttpClient.GroupsRoute}/{id}?attributes={ScimGroupHttpClient.GroupSchemaUrn}:members");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("members")[0].GetProperty("value").GetString().ShouldBe(userId);
+    }
+
+    [Fact]
     public async Task GetGroupWithExcludedMembersOmitsMembers()
     {
         await Fixture.InitializeAsync();
@@ -129,6 +147,27 @@ public sealed class ScimGetGroupEndpointTests(ITestOutputHelper output, WebServe
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
         body.RootElement.TryGetProperty("members", out _).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("attributes=urn:ietf:params:scim:schemas:core:2.0:Group:displayName", true)]
+    [InlineData("excludedAttributes=urn:ietf:params:scim:schemas:core:2.0:Group:displayName", false)]
+    [InlineData("attributes=URN:IETF:PARAMS:SCIM:SCHEMAS:CORE:2.0:GROUP:displayName", true)]
+    [InlineData("excludedAttributes=URN:IETF:PARAMS:SCIM:SCHEMAS:CORE:2.0:GROUP:displayName", false)]
+    [InlineData("attributes=urn:ietf:params:scim:schemas:core:2.0:User:displayName", false)]
+    [InlineData("excludedAttributes=urn:ietf:params:scim:schemas:core:2.0:User:displayName", true)]
+    public async Task GetGroupProjectionAcceptsNamesWithTheGroupSchemaUrnOnly(string query, bool displayNameReturned)
+    {
+        await Fixture.InitializeAsync();
+        var (createResponse, createBody) = await Fixture.GroupClient.CreateGroupAsync("UrnProjection");
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimGroupHttpClient.GetGroupId(createBody);
+
+        var response = await Fixture.GroupClient.GetAsync($"{ScimGroupHttpClient.GroupsRoute}/{id}?{query}");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.TryGetProperty("displayName", out _).ShouldBe(displayNameReturned);
     }
 
     public async ValueTask DisposeAsync()

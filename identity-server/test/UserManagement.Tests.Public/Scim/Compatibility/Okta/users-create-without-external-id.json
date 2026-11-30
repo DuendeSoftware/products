@@ -1,0 +1,78 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#create-the-user",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Create the User",
+    "requestBlock": 6,
+    "responseBlock": 7,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta creates a user without externalId and the server returns the created user. The response example also shows externalId and userType, which are not asserted.",
+  "request": {
+    "method": "POST",
+    "path": "/scim/v2/Users",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    },
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "userName": "aino.virtanen@example.test",
+      "name": {
+        "givenName": "Aino",
+        "familyName": "Virtanen"
+      },
+      "emails": [
+        {
+          "primary": true,
+          "value": "aino.virtanen@example.test",
+          "type": "work"
+        }
+      ],
+      "displayName": "Aino Virtanen",
+      "locale": "fi-FI",
+      "groups": [],
+      "password": "t3st-Pw!",
+      "active": true
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:User"
+      ],
+      "id": "7e3c1b5a-9d42-4f08-a6b1-c0d5e8f21a47",
+      "userName": "aino.virtanen@example.test",
+      "name": {
+        "givenName": "Aino",
+        "familyName": "Virtanen"
+      },
+      "emails": [
+        {
+          "primary": true,
+          "value": "aino.virtanen@example.test",
+          "type": "work"
+        }
+      ],
+      "displayName": "Aino Virtanen",
+      "locale": "fi-FI",
+      "externalId": "00uZZ9k2mqHn7Ds4Xe51",
+      "active": true,
+      "userType": "Employee",
+      "groups": [],
+      "meta": {
+        "resourceType": "User"
+      }
+    }
+  },
+  "expect": {
+    "status": 201,
+    "fields": {
+      "$.id": "<present>"
+    },
+    "notes": "The source response example has a missing comma before groups; fixed in our copy. The externalId and userType in the response are an example only, not asserted: the Okta reference says they are generated and returned in the SCIM server response as an example."
+  }
+}

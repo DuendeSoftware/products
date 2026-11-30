@@ -234,6 +234,30 @@ internal class Clients
 
             new Client
             {
+                ClientName = "Client with Base64 encoded X509 Certificate and a tight max private_key_jwt lifetime",
+                ClientId = "certificate_base64_valid_max_lifetime",
+                Enabled = true,
+
+                ClientSecrets =
+                {
+                    new Secret
+                    {
+                        Type = IdentityServerConstants.SecretTypes.X509CertificateBase64,
+                        Value = Convert.ToBase64String(TestCert.Load().Export(X509ContentType.Cert))
+                    }
+                },
+
+                AllowedGrantTypes = GrantTypes.ClientCredentials,
+                MaxPrivateKeyJwtLifetime = 60,
+
+                AllowedScopes = new List<string>
+                {
+                    "api1", "api2"
+                }
+            },
+
+            new Client
+            {
                 ClientId = "implicit",
                 AllowedGrantTypes = GrantTypes.Implicit,
                 AllowedScopes = {"api1"},

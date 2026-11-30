@@ -132,7 +132,7 @@ internal sealed class AttributeSchema : IReadOnlyAttributeSchema
             return false;
         }
 
-        if (definition.IsUnique && definition.AttributeType is ComplexAttributeType or ListAttributeType)
+        if (AttributeSchemaValidation.FindInvalidUniqueNonScalar([definition]) != null)
         {
             return false;
         }

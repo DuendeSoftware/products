@@ -96,4 +96,47 @@ public static class InMemorySchemaStoreTests
 
         result.AttributeDefinitions.ShouldBeEmpty();
     }
+
+    [Fact]
+    public static void constructor_throws_for_unique_list_attribute()
+    {
+        var config = new SchemaConfiguration
+        {
+            SchemaId = SchemaId.Create("client"),
+            AttributeDefinitions =
+            [
+                new AttributeDefinition
+                {
+                    Code = AttributeCode.Create("tags"),
+                    AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String)),
+                    IsUnique = true
+                }
+            ]
+        };
+
+        _ = Should.Throw<InvalidOperationException>(() => new InMemorySchemaStore([config]));
+    }
+
+    [Fact]
+    public static void constructor_throws_for_unique_complex_attribute()
+    {
+        var config = new SchemaConfiguration
+        {
+            SchemaId = SchemaId.Create("client"),
+            AttributeDefinitions =
+            [
+                new AttributeDefinition
+                {
+                    Code = AttributeCode.Create("address"),
+                    AttributeType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+                    {
+                        [AttributeCode.Create("city")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+                    }),
+                    IsUnique = true
+                }
+            ]
+        };
+
+        _ = Should.Throw<InvalidOperationException>(() => new InMemorySchemaStore([config]));
+    }
 }

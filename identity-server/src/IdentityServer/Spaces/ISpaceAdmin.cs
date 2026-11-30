@@ -15,10 +15,10 @@ public interface ISpaceAdmin
     /// <summary>
     /// Creates a new space.
     /// </summary>
-    /// <param name="configuration">The space configuration.</param>
+    /// <param name="space">The space to create.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The space ID and version on success, or validation/conflict errors.</returns>
-    Task<SaveResult<SpaceId>> CreateAsync(CreateSpaceConfiguration configuration, Ct ct);
+    Task<SaveResult<SpaceId>> CreateAsync(CreateSpace space, Ct ct);
 
     /// <summary>
     /// Gets a space by its storage identifier.
@@ -28,14 +28,14 @@ public interface ISpaceAdmin
     Task<GetResult<SpaceConfiguration>> GetAsync(SpaceId id, Ct ct);
 
     /// <summary>
-    /// Updates an existing space. The model is mutable: callers can Get, modify, and Update.
-    /// Note: <see cref="SpaceConfiguration.PoolId"/> cannot be changed after creation.
+    /// Updates an existing space. Use <see cref="SpaceConfiguration.ToUpdate"/> on a space obtained
+    /// from <see cref="GetAsync"/> to get a mutable model, modify it, and pass it here.
     /// </summary>
     /// <param name="id">The storage identifier.</param>
     /// <param name="space">The updated space configuration.</param>
     /// <param name="expectedVersion">Expected version for optimistic concurrency.</param>
     /// <param name="ct">Cancellation token.</param>
-    Task<SaveResult<SpaceId>> UpdateAsync(SpaceId id, SpaceConfiguration space, DataVersion expectedVersion, Ct ct);
+    Task<SaveResult<SpaceId>> UpdateAsync(SpaceId id, UpdateSpace space, DataVersion expectedVersion, Ct ct);
 
     /// <summary>
     /// Logically deletes the space with the specified ID.
@@ -74,9 +74,24 @@ public interface ISpaceAdmin
     Task<SaveResult<SpaceId>> PurgeAsync(SpaceId id, Ct ct);
 
     /// <summary>
-    /// Queries spaces with optional filtering, sorting, and pagination.
+    /// Queries spaces with optional filtering, sorting, and pagination. The filter is either a
+    /// <see cref="SpaceFilter"/> or a search expression over the fields in <see cref="SpaceQueryFields"/>
+    /// and the queryable extended attributes of the space schema. The sort is one
+    /// <see cref="SpaceSortField"/> (including <see cref="SpaceSortField.Created"/>/<see cref="SpaceSortField.LastUpdated"/>)
+    /// or one queryable, single-valued extended attribute.
     /// </summary>
     /// <param name="request">The query request with filter, sort, and pagination options.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="Duende.IdentityServer.Models.InvalidQueryException">The filter expression or sort can't be applied.</exception>
     Task<QueryResult<SpaceListItem>> QueryAsync(QueryRequest<SpaceFilter, SpaceSortField> request, Ct ct);
+
+    /// <summary>
+    /// Gets the space that holds <paramref name="value"/> for a unique extended attribute of the space
+    /// schema.
+    /// </summary>
+    /// <param name="code">The code of an attribute the space schema marks unique.</param>
+    /// <param name="value">The attribute value, of the attribute's type.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The space, or not found when no space holds the value or the attribute isn't unique.</returns>
+    Task<GetResult<SpaceConfiguration>> GetByAttributeAsync(Duende.IdentityServer.DataExtensions.AttributeCode code, object value, Ct ct);
 }

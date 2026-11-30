@@ -47,6 +47,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
         return outcome.Kind switch
         {
             ApiResourceBatchOutcomeKind.Success => SaveResult.Success<ApiResourceId>(id.Value, (DataVersion)(1)),
+            ApiResourceBatchOutcomeKind.AttributeConflict => SaveResult.Failure<ApiResourceId>(outcome.Error!),
             ApiResourceBatchOutcomeKind.AlreadyExists or ApiResourceBatchOutcomeKind.KeyConflict =>
                 SaveResult.Failure<ApiResourceId>(StorageError.AlreadyExists("api_resource", resource.Name)),
             ApiResourceBatchOutcomeKind.ScopeDoesNotExist =>
@@ -63,10 +64,10 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             return GetResult.NotFound<ApiResourceConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var scopeNames = await GetScopeNamesAsync(dso.Id, ct);
         var schema = await schemaStore.GetAsync(SchemaId.ApiResource, ct);
-        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<GetResult<ApiResourceConfiguration>> GetByNameAsync(string name, Ct ct)
@@ -77,10 +78,27 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             return GetResult.NotFound<ApiResourceConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var scopeNames = await GetScopeNamesAsync(dso.Id, ct);
         var schema = await schemaStore.GetAsync(SchemaId.ApiResource, ct);
-        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema, timestamps), (DataVersion)(version));
+    }
+
+    public async Task<GetResult<ApiResourceConfiguration>> GetByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        ArgumentNullException.ThrowIfNull(value);
+
+        var result = await repository.TryReadByAttributeAsync(code, value, ct);
+        if (result is null)
+        {
+            return GetResult.NotFound<ApiResourceConfiguration>();
+        }
+
+        var (dso, version, timestamps) = result.Value;
+        var scopeNames = await GetScopeNamesAsync(dso.Id, ct);
+        var schema = await schemaStore.GetAsync(SchemaId.ApiResource, ct);
+        return GetResult.Found(MapToConfiguration(dso, scopeNames, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<SaveResult<ApiResourceId>> UpdateAsync(ApiResourceId id, UpdateApiResource resource, DataVersion expectedVersion, Ct ct)
@@ -98,7 +116,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             return SaveResult.Failure<ApiResourceId>(StorageError.NotFound("api_resource", idValue.ToString()));
         }
 
-        var (existingDso, _) = existing.Value;
+        var (existingDso, _, _) = existing.Value;
 
         var extendedPropertiesError = await ValidateExtendedPropertiesAsync(resource.ExtendedProperties, ct);
         if (extendedPropertiesError is not null)
@@ -128,6 +146,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             ApiResourceBatchOutcomeKind.Success => SaveResult.Success<ApiResourceId>(idValue, (DataVersion)(expectedVersion.Value + 1)),
             ApiResourceBatchOutcomeKind.UnexpectedVersion => SaveResult.Failure<ApiResourceId>(StorageError.VersionConflict()),
             ApiResourceBatchOutcomeKind.ResourceDoesNotExist => SaveResult.Failure<ApiResourceId>(StorageError.NotFound("api_resource", idValue.ToString())),
+            ApiResourceBatchOutcomeKind.AttributeConflict => SaveResult.Failure<ApiResourceId>(outcome.Error!),
             ApiResourceBatchOutcomeKind.KeyConflict => SaveResult.Failure<ApiResourceId>(StorageError.AlreadyExists("api_resource", resource.Name)),
             ApiResourceBatchOutcomeKind.ScopeDoesNotExist =>
                 SaveResult.Failure<ApiResourceId>(StorageError.InvalidValue("Scopes", $"Scope '{outcome.ScopeName}' does not exist.")),
@@ -155,22 +174,23 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
 
     public async Task<QueryResult<ApiResourceListItem>> QueryAsync(QueryRequest<ApiResourceFilter, ApiResourceSortField> request, Ct ct)
     {
-        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.ToStorage(), ct));
+        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.Filter, request.Sort, request.Range.ToStorage(), ct));
 
-        var scopeCounts = await repository.CountScopesByResourceAsync(result.Items.Select(dso => dso.Id), ct);
+        var scopeCounts = await repository.CountScopesByResourceAsync(result.Items.Select(item => item.Dso.Id), ct);
 
-        return result.ConvertTo(dso => MapToListItem(dso, scopeCounts[dso.Id])).ToModel(request.Range);
+        return result.ConvertTo(item => MapToListItem(item.Dso, scopeCounts[item.Dso.Id], item.Timestamps)).ToModel(request.Range);
     }
 
-    public async Task<SaveResult<ApiResourceSecretId>> CreateSecretAsync(
-        ApiResourceId apiResourceId,
-        string plaintextValue,
-        SecretHashAlgorithm? hashAlgorithm,
-        string? description,
-        DateTime? expiration,
-        string? type,
-        Ct ct)
+    public async Task<SaveResult<ApiResourceSecretId>> CreateSecretAsync(ApiResourceId apiResourceId, CreateApiResourceSecret secret, Ct ct)
     {
+        // Snapshot the mutable model so the values validated are the values persisted,
+        // even if the caller changes the object while the read below is pending.
+        var plaintextValue = secret.PlaintextValue;
+        var hashAlgorithm = secret.HashAlgorithm;
+        var description = secret.Description;
+        var expiration = secret.Expiration;
+        var type = secret.Type;
+
         if (string.IsNullOrWhiteSpace(plaintextValue))
         {
             return SaveResult.Failure<ApiResourceSecretId>(StorageError.Required("plaintextValue"));
@@ -183,7 +203,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             return SaveResult.Failure<ApiResourceSecretId>(StorageError.NotFound("api_resource", apiResourceIdValue.ToString()));
         }
 
-        var (dso, version) = existing.Value;
+        var (dso, version, _) = existing.Value;
 
         var (value, algorithmName) = ShapeSecret(plaintextValue, hashAlgorithm, type);
 
@@ -199,14 +219,16 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
         var updatedSecrets = dso.ApiSecrets.Append(newSecret).ToList();
         var updatedDso = dso with { ApiSecrets = updatedSecrets };
 
-        var result = await repository.UpdateAsync(Duende.Storage.UuidV7.From(apiResourceIdValue), updatedDso, version, ct);
+        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(apiResourceIdValue), updatedDso, version, ct);
 
-        return result switch
+        return outcome.Kind switch
         {
-            UpdateResult.Success => SaveResult.Success<ApiResourceSecretId>(secretId, (DataVersion)(version + 1)),
-            UpdateResult.UnexpectedVersion => SaveResult.Failure<ApiResourceSecretId>(StorageError.VersionConflict()),
-            UpdateResult.DoesNotExist => SaveResult.Failure<ApiResourceSecretId>(StorageError.NotFound("api_resource", apiResourceIdValue.ToString())),
-            _ => throw new InvalidOperationException($"Unexpected UpdateResult: {result}")
+            ApiResourceBatchOutcomeKind.Success => SaveResult.Success<ApiResourceSecretId>(secretId, (DataVersion)(version + 1)),
+            ApiResourceBatchOutcomeKind.UnexpectedVersion => SaveResult.Failure<ApiResourceSecretId>(StorageError.VersionConflict()),
+            ApiResourceBatchOutcomeKind.ResourceDoesNotExist => SaveResult.Failure<ApiResourceSecretId>(StorageError.NotFound("api_resource", apiResourceIdValue.ToString())),
+            ApiResourceBatchOutcomeKind.AttributeConflict or ApiResourceBatchOutcomeKind.AttributeNotIndexable => SaveResult.Failure<ApiResourceSecretId>(outcome.Error!),
+            ApiResourceBatchOutcomeKind.KeyConflict => SaveResult.Failure<ApiResourceSecretId>(StorageError.AlreadyExists("api_resource", apiResourceIdValue.ToString())),
+            _ => throw new InvalidOperationException($"Unexpected ApiResourceBatchOutcome: {outcome.Kind}")
         };
     }
 
@@ -220,7 +242,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             return SaveResult.Failure<ApiResourceSecretId>(StorageError.NotFound("api_resource", apiResourceIdValue.ToString()));
         }
 
-        var (dso, version) = existing.Value;
+        var (dso, version, _) = existing.Value;
 
         var secretToDelete = dso.ApiSecrets.FirstOrDefault(s => s.Id == secretIdValue);
         if (secretToDelete is null)
@@ -231,14 +253,16 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
         var updatedSecrets = dso.ApiSecrets.Where(s => s.Id != secretIdValue).ToList();
         var updatedDso = dso with { ApiSecrets = updatedSecrets };
 
-        var result = await repository.UpdateAsync(Duende.Storage.UuidV7.From(apiResourceIdValue), updatedDso, version, ct);
+        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(apiResourceIdValue), updatedDso, version, ct);
 
-        return result switch
+        return outcome.Kind switch
         {
-            UpdateResult.Success => SaveResult.Success<ApiResourceSecretId>(secretIdValue, (DataVersion)(version + 1)),
-            UpdateResult.UnexpectedVersion => SaveResult.Failure<ApiResourceSecretId>(StorageError.VersionConflict()),
-            UpdateResult.DoesNotExist => SaveResult.Failure<ApiResourceSecretId>(StorageError.NotFound("api_resource", apiResourceIdValue.ToString())),
-            _ => throw new InvalidOperationException($"Unexpected UpdateResult: {result}")
+            ApiResourceBatchOutcomeKind.Success => SaveResult.Success<ApiResourceSecretId>(secretIdValue, (DataVersion)(version + 1)),
+            ApiResourceBatchOutcomeKind.UnexpectedVersion => SaveResult.Failure<ApiResourceSecretId>(StorageError.VersionConflict()),
+            ApiResourceBatchOutcomeKind.ResourceDoesNotExist => SaveResult.Failure<ApiResourceSecretId>(StorageError.NotFound("api_resource", apiResourceIdValue.ToString())),
+            ApiResourceBatchOutcomeKind.AttributeConflict or ApiResourceBatchOutcomeKind.AttributeNotIndexable => SaveResult.Failure<ApiResourceSecretId>(outcome.Error!),
+            ApiResourceBatchOutcomeKind.KeyConflict => SaveResult.Failure<ApiResourceSecretId>(StorageError.AlreadyExists("api_resource", apiResourceIdValue.ToString())),
+            _ => throw new InvalidOperationException($"Unexpected ApiResourceBatchOutcome: {outcome.Kind}")
         };
     }
 
@@ -254,6 +278,11 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
         if (!extendedProperties.TryValidateAgainst(schema, out var errors))
         {
             return StorageError.ValidationFailed(string.Join("; ", errors));
+        }
+
+        if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.ApiResource, schema, extendedProperties) is { } indexError)
+        {
+            return indexError;
         }
 
         return null;
@@ -366,7 +395,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
         };
     }
 
-    private static ApiResourceConfiguration MapToConfiguration(ApiResourceDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema) =>
+    private static ApiResourceConfiguration MapToConfiguration(ApiResourceDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             Name = dso.Name,
@@ -387,10 +416,12 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
                     Expiration = s.Expiration,
                     Type = s.Type
                 })
-                .ToList()
+                .ToList(),
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 
-    private static ApiResourceListItem MapToListItem(ApiResourceDso.V1 dso, int scopeCount) =>
+    private static ApiResourceListItem MapToListItem(ApiResourceDso.V1 dso, int scopeCount, EntityTimestamps timestamps) =>
         new()
         {
             Id = dso.Id,
@@ -398,7 +429,9 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             DisplayName = dso.DisplayName,
             Enabled = dso.Enabled,
             Description = dso.Description,
-            ScopeCount = scopeCount
+            ScopeCount = scopeCount,
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 
     private static string HashSecret(string plaintext, SecretHashAlgorithm algorithm)

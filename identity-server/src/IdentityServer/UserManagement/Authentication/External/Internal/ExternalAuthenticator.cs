@@ -4,8 +4,10 @@
 #nullable enable
 
 using Duende.Storage.Internal.Operations;
+using Duende.UserManagement.Authentication.Internal;
 using Duende.UserManagement.Authentication.Internal.Storage;
 using Duende.UserManagement.Internal.Licensing;
+using Microsoft.Extensions.Logging;
 using InternalUserAuthenticators = Duende.UserManagement.Authentication.Internal.UserAuthenticators;
 
 namespace Duende.UserManagement.Authentication.External.Internal;
@@ -13,6 +15,8 @@ namespace Duende.UserManagement.Authentication.External.Internal;
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
 internal sealed class ExternalAuthenticator(
     UserAuthenticatorsRepository authenticatorsRepository,
+    ActiveUserGuard activeUserGuard,
+    ILogger<ExternalAuthenticator> logger,
     UserManagementLicenseValidator licenseValidator) : IExternalAuthenticator
 {
     public async Task<ExternalAuthenticationResult> TryAuthenticateAsync(ExternalAuthenticatorAddress address, Ct ct)
@@ -24,7 +28,11 @@ internal sealed class ExternalAuthenticator(
 
         if (await authenticatorsRepository.TryReadAsync(address, ct) is { } authenticatorsRecord)
         {
-            return new ExternalAuthenticationResult.Success(authenticatorsRecord.UserAuthenticators.SubjectId);
+            var subjectId = authenticatorsRecord.UserAuthenticators.SubjectId;
+
+            return await activeUserGuard.IsAllowedAsync(subjectId, logger, ct)
+                ? new ExternalAuthenticationResult.Success(subjectId)
+                : ExternalAuthenticationResult.Failure.Instance;
         }
 
         var authenticators = new InternalUserAuthenticators(UserSubjectId.New(), [], [address]);

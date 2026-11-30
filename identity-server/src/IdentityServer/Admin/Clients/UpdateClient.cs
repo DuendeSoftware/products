@@ -28,6 +28,7 @@ public sealed class UpdateClient
     public bool RequireDPoP { get; set; }
     public DPoPTokenExpirationValidationMode DPoPValidationMode { get; set; } = DPoPTokenExpirationValidationMode.Iat;
     public TimeSpan DPoPClockSkew { get; set; } = TimeSpan.FromMinutes(5);
+    public int? MaxPrivateKeyJwtLifetime { get; set; }
     public bool RequireConsent { get; set; }
     public bool AllowRememberConsent { get; set; } = true;
     public int? ConsentLifetime { get; set; }

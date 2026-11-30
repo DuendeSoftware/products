@@ -46,6 +46,7 @@ internal static class ClientDso
         public required bool RequireDPoP { get; init; }
         public required int DPoPValidationMode { get; init; }
         public required long DPoPClockSkewTicks { get; init; }
+        public int? MaxPrivateKeyJwtLifetime { get; init; }
 
         // Consent
         public required bool RequireConsent { get; init; }

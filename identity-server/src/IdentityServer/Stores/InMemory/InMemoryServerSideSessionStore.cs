@@ -365,7 +365,7 @@ public class InMemoryServerSideSessionStore : IServerSideSessionStore
         {
             ResultsToken = resultsToken,
             HasNextResults = hasNext,
-            HasPrevResults = hasPrev,
+            HasPreviousResults = hasPrev,
             TotalCount = totalCount,
             TotalPages = totalPages,
             CurrentPage = currPage,

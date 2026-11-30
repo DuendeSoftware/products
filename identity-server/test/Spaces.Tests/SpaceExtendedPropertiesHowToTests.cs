@@ -78,7 +78,7 @@ public sealed class SpaceExtendedPropertiesHowToTests : IAsyncLifetime
         properties.Set(ThemeCode, theme);
 
         return admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }],
@@ -119,19 +119,9 @@ public sealed class SpaceExtendedPropertiesHowToTests : IAsyncLifetime
 
         // begin-snippet: space-extended-properties-update
         var getResult = await admin.GetAsync(id, ct);
-        var space = getResult.Item!;
+        var space = getResult.Item!.ToUpdate();
 
-        var properties = new AttributeValueCollection();
-        foreach (var existing in space.ExtendedProperties)
-        {
-            if (existing.Code != ThemeCode)
-            {
-                properties.Set(existing);
-            }
-        }
-
-        properties.Set(ThemeCode, theme);
-        space.ExtendedProperties = properties.ToList();
+        space.ExtendedProperties.Set(ThemeCode, theme);
 
         var updateResult = await admin.UpdateAsync(id, space, getResult.Version!, ct);
         // end-snippet
@@ -165,7 +155,7 @@ public sealed class SpaceExtendedPropertiesHowToTests : IAsyncLifetime
         properties.Set(AttributeCode.Create("not_in_schema"), "value");
 
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Bad Attribute",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://ext-props-unknown.example.com" }],
@@ -197,7 +187,7 @@ public sealed class SpaceExtendedPropertiesHowToTests : IAsyncLifetime
         properties.Set(CompanyIdCode, "acme-corp");
 
         var result = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "No Schema Store",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://ext-props-no-store.example.com" }],
@@ -258,7 +248,7 @@ public sealed class SpaceExtendedPropertiesHowToTests : IAsyncLifetime
         properties.Set(CompanyIdCode, "duplicate-co");
 
         var failed = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Conflict",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://ext-props-conflict.example.com" }],
@@ -270,7 +260,7 @@ public sealed class SpaceExtendedPropertiesHowToTests : IAsyncLifetime
         failed.IsSuccess.ShouldBeFalse();
 
         var next = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Next",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://ext-props-next.example.com" }]

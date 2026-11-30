@@ -27,15 +27,15 @@ public sealed class ScimAtomicityTests(ITestOutputHelper output, WebServerFixtur
 
         // Verify no partial user was created: only 1 user exists with userName "alice"
         var ct = TestContext.Current.CancellationToken;
-        var profile = await Fixture.UserProfileAdmin.TryGetAsync(
+        var profile = await Fixture.UserProfileAdmin.GetByAttributeAsync(
             AttributeCode.Create("username"),
             "alice",
             ct);
-        _ = profile.ShouldNotBeNull();
+        _ = profile.Item.ShouldNotBeNull();
 
         // Confirm there is exactly one user in total (no extra partial record)
         var allUsers = await Fixture.UserProfileAdmin.QueryAsync(
-            Duende.IdentityServer.Models.QueryRequest.Create(),
+            new Duende.IdentityServer.Models.QueryRequest<Duende.UserManagement.Profiles.UserProfileFilter, Duende.UserManagement.Profiles.UserProfileSortField>(),
             ct);
         allUsers.TotalCount.ShouldBe(1);
     }

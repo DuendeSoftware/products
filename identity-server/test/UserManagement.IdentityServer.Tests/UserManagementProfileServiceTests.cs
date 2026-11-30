@@ -31,6 +31,7 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
     private IMembershipAdmin _membershipAdmin = null!;
     private IRoleAdmin _roleAdmin = null!;
     private IGroupAdmin _groupAdmin = null!;
+    private IUserAdmin _userAdmin = null!;
     private UserManagementProfileService _sut = null!;
 
     public async ValueTask InitializeAsync()
@@ -43,7 +44,8 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         _membershipAdmin = _sp.GetRequiredService<IMembershipAdmin>();
         _roleAdmin = _sp.GetRequiredService<IRoleAdmin>();
         _groupAdmin = _sp.GetRequiredService<IGroupAdmin>();
-        _sut = new UserManagementProfileService(NullLogger<UserManagementProfileService>.Instance, _authenticatorsAdmin, _userProfileAdmin, _membershipAdmin);
+        _userAdmin = _sp.GetRequiredService<IUserAdmin>();
+        _sut = new UserManagementProfileService(NullLogger<UserManagementProfileService>.Instance, _authenticatorsAdmin, _userProfileAdmin, _membershipAdmin, _userAdmin);
     }
 
     public ValueTask DisposeAsync() => _sp.DisposeAsync();
@@ -85,8 +87,7 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         }
 
         var subjectId = UserSubjectId.New();
-        var profile = await _userProfileAdmin.TryAddAsync(subjectId, attributes.Validate(), _ct);
-        _ = profile.ShouldNotBeNull();
+        (await _userProfileAdmin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
         return subjectId;
     }
 
@@ -100,8 +101,7 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         }
 
         var subjectId = UserSubjectId.New();
-        var profile = await _userProfileAdmin.TryAddAsync(subjectId, attributes.Validate(), _ct);
-        _ = profile.ShouldNotBeNull();
+        (await _userProfileAdmin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
         return subjectId;
     }
 
@@ -113,21 +113,20 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         var subjectId = (await _externalAuthenticator.TryAuthenticateAsync(externalAuthenticatorAddress, _ct))
             .ShouldBeOfType<ExternalAuthenticationResult.Success>().UserSubjectId;
 
-        var profile = await _userProfileAdmin.TryAddAsync(subjectId, ValidatedAttributeValueCollection.Empty, _ct);
-        _ = profile.ShouldNotBeNull();
+        (await _userProfileAdmin.CreateAsync(subjectId, new AttributeValueCollection(), _ct)).IsSuccess.ShouldBeTrue();
         return subjectId;
     }
 
     private async Task<RoleId> CreateRole(string name)
     {
-        var result = await _roleAdmin.CreateAsync(new Role { Name = RoleName.Create(name) }, _ct);
+        var result = await _roleAdmin.CreateAsync(new CreateRole { Name = name }, _ct);
         result.IsSuccess.ShouldBeTrue();
         return result.Id!.Value;
     }
 
     private async Task<GroupId> CreateGroup(string name)
     {
-        var result = await _groupAdmin.CreateAsync(new Group { Name = GroupName.Create(name) }, _ct);
+        var result = await _groupAdmin.CreateAsync(new CreateGroup { Name = name }, _ct);
         result.IsSuccess.ShouldBeTrue();
         return result.Id!.Value;
     }
@@ -293,6 +292,31 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_user_with_no_authenticator_at_all_is_active_by_default()
+    {
+        var subjectId = UserSubjectId.New();
+        var attributes = new AttributeValueCollection(await _userProfileAdmin.GetSchemaAsync(_ct));
+        (await _userProfileAdmin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
+
+        // IdentityServer decides "active" from the user row's flag alone (set when the user
+        // was created), not from whether the user happens to have an authenticator.
+        var ctx = MakeIsActiveContext(subjectId.ToString());
+        await _sut.IsActiveAsync(ctx, _ct);
+
+        ctx.IsActive.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_missing_user_is_reported_as_inactive()
+    {
+        var ctx = MakeIsActiveContext(UserSubjectId.New().ToString());
+
+        await _sut.IsActiveAsync(ctx, _ct);
+
+        ctx.IsActive.ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task GetProfileDataAsync_maps_all_scalar_types_with_correct_claim_value_types()
     {
         // Define attributes for each scalar type
@@ -301,7 +325,7 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         await DefineAttribute("birthday", new ScalarAttributeType(ScalarDataType.Date));
         await DefineAttribute("registered_at", new ScalarAttributeType(ScalarDataType.DateTime));
         await DefineAttribute("nickname", new ScalarAttributeType(ScalarDataType.String));
-        await DefineBoolAttribute("active");
+        await DefineBoolAttribute("is_member");
 
         var schema = await _userProfileAdmin.GetSchemaAsync(_ct);
         var attributes = new AttributeValueCollection(schema);
@@ -310,12 +334,12 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         attributes.Set(AttributeCode.Create("birthday"), new DateOnly(1990, 6, 15));
         attributes.Set(AttributeCode.Create("registered_at"), new DateTimeOffset(2024, 1, 15, 10, 30, 0, TimeSpan.Zero));
         attributes.Set(AttributeCode.Create("nickname"), "Bobby");
-        attributes.Set(AttributeCode.Create("active"), true);
+        attributes.Set(AttributeCode.Create("is_member"), true);
 
         var subjectId = UserSubjectId.New();
-        _ = (await _userProfileAdmin.TryAddAsync(subjectId, attributes.Validate(), _ct)).ShouldNotBeNull();
+        (await _userProfileAdmin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
 
-        var ctx = MakeProfileContext(subjectId.ToString(), "age", "balance", "birthday", "registered_at", "nickname", "active");
+        var ctx = MakeProfileContext(subjectId.ToString(), "age", "balance", "birthday", "registered_at", "nickname", "is_member");
         await _sut.GetProfileDataAsync(ctx, _ct);
 
         var ageClaim = ctx.IssuedClaims.Single(c => c.Type == "age");
@@ -338,7 +362,7 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         nicknameClaim.Value.ShouldBe("Bobby");
         nicknameClaim.ValueType.ShouldBe(ClaimValueTypes.String);
 
-        var activeClaim = ctx.IssuedClaims.Single(c => c.Type == "active");
+        var activeClaim = ctx.IssuedClaims.Single(c => c.Type == "is_member");
         activeClaim.Value.ShouldBe("true");
         activeClaim.ValueType.ShouldBe(ClaimValueTypes.Boolean);
     }
@@ -353,7 +377,7 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         attributes.Set(AttributeCode.Create("tag"), ["alpha", "beta", "gamma"]);
 
         var subjectId = UserSubjectId.New();
-        _ = (await _userProfileAdmin.TryAddAsync(subjectId, attributes.Validate(), _ct)).ShouldNotBeNull();
+        (await _userProfileAdmin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
 
         var ctx = MakeProfileContext(subjectId.ToString(), "tag");
         await _sut.GetProfileDataAsync(ctx, _ct);
@@ -381,7 +405,7 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         attributes.Set(AttributeCode.Create("name"), "Alice");
 
         var subjectId = UserSubjectId.New();
-        _ = (await _userProfileAdmin.TryAddAsync(subjectId, attributes.Validate(), _ct)).ShouldNotBeNull();
+        (await _userProfileAdmin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
 
         var ctx = MakeProfileContext(subjectId.ToString(), "address", "name");
         await _sut.GetProfileDataAsync(ctx, _ct);

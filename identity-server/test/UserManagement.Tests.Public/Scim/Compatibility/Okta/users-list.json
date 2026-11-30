@@ -1,0 +1,37 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#retrieve-users",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Retrieve Users",
+    "requestBlock": 9,
+    "responseBlock": null,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta imports users page by page with startIndex and count.",
+  "request": {
+    "method": "GET",
+    "path": "/scim/v2/Users?startIndex=1&count=100",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    }
+  },
+  "response": null,
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.schemas[0]": "urn:ietf:params:scim:api:messages:2.0:ListResponse",
+      "$.totalResults": "<integer>",
+      "$.startIndex": "<integer>",
+      "$.itemsPerPage": "<integer>",
+      "$.Resources": "<array>",
+      "$.Resources[0].id": "<present>",
+      "$.Resources[0].userName": "aino.virtanen@example.test",
+      "$.Resources[0].active": true,
+      "$.Resources[0].name.familyName": "Virtanen",
+      "$.Resources[0].name.givenName": "Aino",
+      "$.Resources[0].emails[0].value": "aino.virtanen@example.test"
+    },
+    "notes": "The source gives no response body, only that it is a list of resources. The Resources[0] checks are the ones Okta's required tests run on the users list (as ported in python-scim/scim2-server tests/integration/test_okta.py, \"Required Test: Test Users endpoint\")."
+  }
+}

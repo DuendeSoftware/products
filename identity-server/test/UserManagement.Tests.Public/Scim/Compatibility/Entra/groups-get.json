@@ -1,0 +1,37 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups#get-group",
+    "raw": "https://raw.githubusercontent.com/MicrosoftDocs/entra-docs/main/docs/identity/app-provisioning/use-scim-to-provision-users-and-groups.md",
+    "section": "Get Group",
+    "licence": "MIT"
+  },
+  "scenario": "Entra reads a group by id and asks the server to leave out members.",
+  "request": {
+    "method": "GET",
+    "path": "/Groups/40734ae655284ad3abcc?excludedAttributes=members"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group"
+      ],
+      "id": "40734ae655284ad3abcc",
+      "externalId": "60f1bb27-2e1e-402d-bcc4-ec999564a194",
+      "meta": {
+        "resourceType": "Group",
+        "created": "2018-03-27T19:59:26.000Z",
+        "lastModified": "2018-03-27T19:59:26.000Z"
+      },
+      "displayName": "displayName"
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.id": "40734ae655284ad3abcc",
+      "$.displayName": "displayName"
+    },
+    "notes": "Response has no members attribute (excludedAttributes=members)."
+  }
+}

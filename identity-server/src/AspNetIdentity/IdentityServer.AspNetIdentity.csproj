@@ -2,7 +2,6 @@
 
   <PropertyGroup>
     <PackageId>Duende.IdentityServer.AspNetIdentity</PackageId>
-    <TargetFramework>net10.0</TargetFramework>
     <Description>ASP.NET Core Identity Integration for Duende IdentityServer</Description>
     <AssemblyName>Duende.IdentityServer.AspNetIdentity</AssemblyName>
     <RootNamespace>Duende.IdentityServer.AspNetIdentity</RootNamespace>

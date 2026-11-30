@@ -4,6 +4,8 @@
 #nullable enable
 
 using Duende.IdentityServer.Admin.Clients;
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.Internal;
 using Duende.IdentityServer.Stores.Storage.ApiScopes;
 using Duende.IdentityServer.Stores.Storage.IdentityResources;
 using Duende.Storage;
@@ -42,14 +44,16 @@ internal enum ClientBatchOutcomeKind
     KeyConflict,
     ClientDoesNotExist,
     UnexpectedVersion,
-    ScopeDoesNotExist
+    ScopeDoesNotExist,
+    AttributeConflict,
+    AttributeNotIndexable
 }
 
 /// <summary>
 /// The outcome of a batch operation, naming the scope when <see cref="Kind"/> is
 /// <see cref="ClientBatchOutcomeKind.ScopeDoesNotExist"/>.
 /// </summary>
-internal readonly record struct ClientBatchOutcome(ClientBatchOutcomeKind Kind, string? ScopeName = null)
+internal readonly record struct ClientBatchOutcome(ClientBatchOutcomeKind Kind, string? ScopeName = null, Models.StorageError? Error = null)
 {
     public static readonly ClientBatchOutcome Success = new(ClientBatchOutcomeKind.Success);
 }
@@ -58,7 +62,8 @@ internal readonly record struct ClientBatchOutcome(ClientBatchOutcomeKind Kind, 
 internal sealed class ClientRepository(
     IPartitionedStorageFactory partitionedStorageFactory,
     ApiScopeRepository apiScopeRepository,
-    IdentityResourceRepository identityResourceRepository)
+    IdentityResourceRepository identityResourceRepository,
+    ISchemaStore schemaStore)
 {
     private const int LinkPageSize = 200;
 
@@ -71,12 +76,44 @@ internal sealed class ClientRepository(
 
     private static class Fields
     {
-        public static readonly StringField ClientId = new("ClientId");
-        public static readonly StringField ClientName = new("ClientName");
-        public static readonly BooleanField Enabled = new("Enabled");
-        public static readonly StringArrayField GrantType = new("GrantType");
-        public static readonly StringArrayField AllowedCorsOrigin = new("AllowedCorsOrigin");
+        public static readonly StringField ClientId = new(ClientQueryFields.ClientId);
+        public static readonly StringField ClientName = new(ClientQueryFields.ClientName);
+        public static readonly BooleanField Enabled = new(ClientQueryFields.Enabled);
+        public static readonly StringArrayField GrantType = new(ClientQueryFields.GrantType);
+        public static readonly StringArrayField AllowedCorsOrigin = new(ClientQueryFields.AllowedCorsOrigin);
     }
+
+    // The built-in search field names BuildSearchFields below writes, next to a client's extended
+    // attributes. Read by ReservedBuiltInFieldNames so a schema attribute can't collide with one of them.
+    internal static readonly IReadOnlyCollection<string> ReservedFieldNames =
+    [
+        ClientQueryFields.ClientId, ClientQueryFields.ClientName, ClientQueryFields.Enabled, ClientQueryFields.GrantType, ClientQueryFields.AllowedCorsOrigin,
+    ];
+
+    internal static readonly AdminQueryModel<ClientSortField> QueryModel = new(
+        "client",
+        new Dictionary<string, Field>
+        {
+            [ClientQueryFields.ClientId] = Fields.ClientId,
+            [ClientQueryFields.ClientName] = Fields.ClientName,
+            [ClientQueryFields.Enabled] = Fields.Enabled,
+            [ClientQueryFields.GrantType] = Fields.GrantType,
+            [ClientQueryFields.AllowedCorsOrigin] = Fields.AllowedCorsOrigin,
+        },
+        field => field switch
+        {
+            ClientSortField.ClientId => Fields.ClientId,
+            ClientSortField.ClientName => Fields.ClientName,
+            ClientSortField.Enabled => Fields.Enabled,
+            ClientSortField.Created => SystemFields.CreatedAtField,
+            ClientSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+            _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown sort field")
+        });
+
+    private Task<IReadOnlyAttributeSchema> GetSchemaAsync(Ct ct) => schemaStore.GetAsync(SchemaId.Client, ct);
+
+    private static List<DataStorageKey> BuildKeys(ClientDso.V1 dso, IReadOnlyAttributeSchema schema) =>
+        [DataStorageKey.Create(ClientIdDskV1.Create(dso.ClientId)), .. ExtendedAttributeStorage.UniqueKeys(dso.ExtendedAttributeValues, schema)];
 
     private static LinkDefinition LinkDefinitionFor(ScopeLinkKind kind) => kind switch
     {
@@ -87,9 +124,10 @@ internal sealed class ClientRepository(
 
     internal async Task<ClientBatchOutcome> CreateAsync(UuidV7 id, ClientDso.V1 dso, IReadOnlyList<ScopeLink> scopes, Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
-            CreateOperation.For(id, dso, [DataStorageKey.Create(ClientIdDskV1.Create(dso.ClientId))], BuildSearchFields(dso), Expiration.NoExpiration)
+            CreateOperation.For(id, dso, BuildKeys(dso, schema), BuildSearchFields(dso, schema), Expiration.NoExpiration)
         };
 
         foreach (var scope in scopes)
@@ -99,36 +137,77 @@ internal sealed class ClientRepository(
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return MapBatchToCreateOutcome(batchResult, scopes);
+        return await WithAttributeConflictAsync(MapBatchToCreateOutcome(batchResult, scopes), partitionedStorage, id.Value, dso, schema, ct);
     }
 
-    internal async Task<(ClientDso.V1 Dso, int Version)?> TryReadByIdAsync(Guid id, Ct ct)
+    internal async Task<(ClientDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByIdAsync(Guid id, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(ClientDso.EntityType, UuidV7.From(id), ct);
-        return result.Found ? (ClientDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (ClientDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
-    internal async Task<(ClientDso.V1 Dso, int Version)?> TryReadByClientIdAsync(string clientId, Ct ct)
+    internal async Task<(ClientDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByClientIdAsync(string clientId, Ct ct)
     {
         var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.TryReadAsync(
             ClientDso.EntityType,
             DataStorageKey.Create(ClientIdDskV1.Create(clientId)),
             ct);
-        return result.Found ? (ClientDso.ToCurrent(result.Dso), result.Version.Value) : null;
+        return result.Found ? (ClientDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
     }
 
-    internal async Task<UpdateResult> UpdateAsync(UuidV7 id, ClientDso.V1 dso, int expectedVersion, Ct ct) =>
-        await (await GetPartitionedStorage(ct)).UpdateAsync(
+    internal async Task<UpdateResult> UpdateAsync(UuidV7 id, ClientDso.V1 dso, int expectedVersion, Ct ct)
+    {
+        var schema = await GetSchemaAsync(ct);
+        return await (await GetPartitionedStorage(ct)).UpdateAsync(
             id,
             dso,
             expectedVersion,
-            [DataStorageKey.Create(ClientIdDskV1.Create(dso.ClientId))],
-            BuildSearchFields(dso),
+            BuildKeys(dso, schema),
+            BuildSearchFields(dso, schema),
             expiration: Expiration.NoExpiration,
             outboxEvents: [],
             ct);
+    }
+
+    /// <summary>
+    /// Rewrites a client's whole DSO (used by secret add/delete, which otherwise don't change the
+    /// client) and classifies a key conflict on a unique extended attribute now held by another client
+    /// as <see cref="ClientBatchOutcomeKind.AttributeConflict"/> instead of leaving it as a bare
+    /// <see cref="ClientBatchOutcomeKind.KeyConflict"/>.
+    /// </summary>
+    internal async Task<ClientBatchOutcome> UpdateWithAttributeConflictAsync(UuidV7 id, ClientDso.V1 dso, int expectedVersion, Ct ct)
+    {
+        var schema = await GetSchemaAsync(ct);
+
+        if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.Client, schema, ExtendedAttributeStorage.ToValues(dso.ExtendedAttributeValues, schema)) is { } indexError)
+        {
+            return new ClientBatchOutcome(ClientBatchOutcomeKind.AttributeNotIndexable, Error: indexError);
+        }
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
+        var result = await partitionedStorage.UpdateAsync(
+            id,
+            dso,
+            expectedVersion,
+            BuildKeys(dso, schema),
+            BuildSearchFields(dso, schema),
+            expiration: Expiration.NoExpiration,
+            outboxEvents: [],
+            ct);
+
+        var outcome = result switch
+        {
+            UpdateResult.Success => ClientBatchOutcome.Success,
+            UpdateResult.DoesNotExist => new ClientBatchOutcome(ClientBatchOutcomeKind.ClientDoesNotExist),
+            UpdateResult.UnexpectedVersion => new ClientBatchOutcome(ClientBatchOutcomeKind.UnexpectedVersion),
+            UpdateResult.KeyConflict => new ClientBatchOutcome(ClientBatchOutcomeKind.KeyConflict),
+            _ => throw new InvalidOperationException($"Unexpected UpdateResult: {result}")
+        };
+
+        return await WithAttributeConflictAsync(outcome, partitionedStorage, id.Value, dso, schema, ct);
+    }
 
     internal async Task<ClientBatchOutcome> UpdateAsync(
         UuidV7 id,
@@ -138,9 +217,10 @@ internal sealed class ClientRepository(
         IReadOnlyList<ScopeLink> scopesToUnlink,
         Ct ct)
     {
+        var schema = await GetSchemaAsync(ct);
         var operations = new List<IStorageOperation>
         {
-            UpdateOperation.For(id, dso, expectedVersion, [DataStorageKey.Create(ClientIdDskV1.Create(dso.ClientId))], BuildSearchFields(dso), Expiration.NoExpiration)
+            UpdateOperation.For(id, dso, expectedVersion, BuildKeys(dso, schema), BuildSearchFields(dso, schema), Expiration.NoExpiration)
         };
 
         // index 0 is the UpdateOperation above; everything after it is a scope link operation.
@@ -160,7 +240,7 @@ internal sealed class ClientRepository(
 
         var partitionedStorage = await GetPartitionedStorage(ct);
         var batchResult = await partitionedStorage.ExecuteBatchAsync(operations, [], ct);
-        return MapBatchToUpdateOutcome(batchResult, scopeOperationNames);
+        return await WithAttributeConflictAsync(MapBatchToUpdateOutcome(batchResult, scopeOperationNames), partitionedStorage, id.Value, dso, schema, ct);
     }
 
     internal async Task<DeleteResult> DeleteAsync(Guid id, Ct ct) =>
@@ -174,22 +254,34 @@ internal sealed class ClientRepository(
         return count > 0;
     }
 
-    internal async Task<QueryResult<ClientDso.V1>> QueryAsync(
-        QueryRequest<ClientFilter, ClientSortField> request,
+    internal async Task<QueryResult<(ClientDso.V1 Dso, EntityTimestamps Timestamps)>> QueryAsync(
+        Models.FilterBy<ClientFilter>? filterBy,
+        Models.SortBy<ClientSortField>? sortBy,
+        DataRange? range,
         Ct ct)
     {
-        var filterValue = request.Filter?.FilterValue;
-        IQueryFilterExpression? scopeLinkFilter = null;
-        if (!string.IsNullOrWhiteSpace(filterValue?.AllowedScope))
+        var schema = await GetSchemaAsync(ct);
+        IQueryExpression filter;
+        if (filterBy?.SearchExpressionValue is { } expression)
         {
-            scopeLinkFilter = await BuildExactAllowedScopeLinkFilterAsync(filterValue.AllowedScope, ct);
+            filter = QueryModel.TranslateExpression(expression, schema);
+        }
+        else
+        {
+            var filterValue = filterBy?.FilterValue;
+            IQueryFilterExpression? scopeLinkFilter = null;
+            if (!string.IsNullOrWhiteSpace(filterValue?.AllowedScope))
+            {
+                scopeLinkFilter = await BuildExactAllowedScopeLinkFilterAsync(filterValue.AllowedScope, ct);
+            }
+
+            filter = BuildFilter(filterValue, scopeLinkFilter);
         }
 
-        var partitionedStorage = await GetPartitionedStorage(ct);
-        var filter = BuildFilter(filterValue, scopeLinkFilter);
-        var sort = BuildSort(request.Sort);
-        var range = request.Range ?? DataRange.FromPage(1, DataRangeSize.Default);
+        var sort = QueryModel.ResolveSort(sortBy, schema, new SortParameter(Fields.ClientId));
+        range ??= DataRange.FromPage(1, DataRangeSize.Default);
 
+        var partitionedStorage = await GetPartitionedStorage(ct);
         var result = await partitionedStorage.QueryAsync(
             ClientDso.EntityType,
             filter,
@@ -197,9 +289,38 @@ internal sealed class ClientRepository(
             range,
             ct);
 
-        return result.ConvertTo(e => ClientDso.ToCurrent(e.Value));
+        return result.ConvertTo(e => (ClientDso.ToCurrent(e.Value), EntityTimestamps.From(e)));
     }
 
+    /// <summary>
+    /// Reads the client that holds <paramref name="value"/> for the unique extended attribute
+    /// <paramref name="code"/>, or <see langword="null"/> when none does or the schema doesn't define the
+    /// attribute as unique.
+    /// </summary>
+    internal async Task<(ClientDso.V1 Dso, int Version, EntityTimestamps Timestamps)?> TryReadByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        var schema = await GetSchemaAsync(ct);
+        if (DataExtensions.Internal.Storage.AttributeSearchFields.UniqueKey(schema, code, value) is not { } key)
+        {
+            return null;
+        }
+
+        var partitionedStorage = await GetPartitionedStorage(ct);
+        var result = await partitionedStorage.TryReadAsync(ClientDso.EntityType, key, ct);
+        return result.Found ? (ClientDso.ToCurrent(result.Dso), result.Version.Value, EntityTimestamps.From(result)) : null;
+    }
+
+    private static async Task<ClientBatchOutcome> WithAttributeConflictAsync(
+        ClientBatchOutcome outcome, IPartitionedStorage partitionedStorage, Guid id, ClientDso.V1 dso, IReadOnlyAttributeSchema schema, Ct ct)
+    {
+        if (outcome.Kind is not (ClientBatchOutcomeKind.KeyConflict or ClientBatchOutcomeKind.AlreadyExists))
+        {
+            return outcome;
+        }
+
+        var conflict = await ExtendedAttributeStorage.FindUniqueConflictAsync(partitionedStorage, ClientDso.EntityType, id, dso.ExtendedAttributeValues, schema, ct);
+        return conflict is null ? outcome : new ClientBatchOutcome(ClientBatchOutcomeKind.AttributeConflict, Error: conflict);
+    }
     /// <summary>
     /// Gets the names of every API scope and identity resource the client is allowed, sorted ordinally.
     /// </summary>
@@ -438,30 +559,32 @@ internal sealed class ClientRepository(
         };
     }
 
-    private static SearchFieldCollection BuildSearchFields(ClientDso.V1 dso)
+    // Internal (not private) so ReservedBuiltInFieldNamesTests can walk every path this writes and assert
+    // ReservedBuiltInFieldNames.Client covers it.
+    internal static SearchFieldCollection BuildSearchFields(ClientDso.V1 dso, IReadOnlyAttributeSchema schema)
     {
         var builder = new SearchFieldsBuilder()
-            .Add(Fields.ClientId.Path, dso.ClientId)
-            .Add(Fields.Enabled.Path, dso.Enabled);
+            .Add(Fields.ClientId, dso.ClientId)
+            .Add(Fields.Enabled, dso.Enabled);
 
         if (dso.ClientName is not null)
         {
-            _ = builder.Add(Fields.ClientName.Path, dso.ClientName);
+            _ = builder.Add(Fields.ClientName, dso.ClientName);
         }
 
         var grantTypeIndex = 0;
         foreach (var grantType in dso.AllowedGrantTypes)
         {
-            _ = builder.Add(Fields.GrantType.Path, grantTypeIndex++, grantType);
+            _ = builder.Add(Fields.GrantType, grantTypeIndex++, grantType);
         }
 
         var corsOriginIndex = 0;
         foreach (var origin in dso.AllowedCorsOrigins)
         {
-            _ = builder.Add(Fields.AllowedCorsOrigin.Path, corsOriginIndex++, origin);
+            _ = builder.Add(Fields.AllowedCorsOrigin, corsOriginIndex++, origin);
         }
 
-        return builder.Build();
+        return builder.AddExtendedAttributes(SchemaId.Client, dso.ExtendedAttributeValues, schema).Build();
     }
 
     private static IQueryExpression BuildFilter(ClientFilter? filter, IQueryFilterExpression? scopeLinkFilter)
@@ -515,31 +638,6 @@ internal sealed class ClientRepository(
         }
 
         return result;
-    }
-
-    private static SortParameter BuildSort(SortBy.SortByField<ClientSortField>? sort)
-    {
-        if (sort is null)
-        {
-            return new SortParameter(Fields.ClientId);
-        }
-
-        Field field = sort.Field switch
-        {
-            ClientSortField.ClientId => Fields.ClientId,
-            ClientSortField.ClientName => Fields.ClientName,
-            ClientSortField.Enabled => Fields.Enabled,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Field, "Unknown sort field")
-        };
-
-        var direction = sort.Direction switch
-        {
-            SortDirection.Ascending => StorageSortDirection.Ascending,
-            SortDirection.Descending => StorageSortDirection.Descending,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Direction, "Unknown sort direction")
-        };
-
-        return new SortParameter(field, direction);
     }
 
     private static ClientBatchOutcome MapBatchToCreateOutcome(BatchResult batchResult, IReadOnlyList<ScopeLink> scopes)

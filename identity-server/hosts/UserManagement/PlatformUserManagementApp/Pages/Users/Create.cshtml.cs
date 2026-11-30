@@ -169,14 +169,15 @@ public sealed partial class CreateModel(IUserProfileAdmin profileAdmin) : PageMo
             }
         }
 
-        var profile = await profileAdmin.TryAddAsync(UserSubjectId.New(), attributes.Validate(), HttpContext.RequestAborted);
-        if (profile is null)
+        var subjectId = UserSubjectId.New();
+        var createResult = await profileAdmin.CreateAsync(subjectId, attributes, HttpContext.RequestAborted);
+        if (!createResult.IsSuccess)
         {
             ErrorMessages.Add("Failed to create user. Please try again.");
             return Page();
         }
 
-        return RedirectToPage("/Users/Detail", new { id = profile.SubjectId.Value });
+        return RedirectToPage("/Users/Detail", new { id = subjectId.Value });
     }
 
     /// <summary>

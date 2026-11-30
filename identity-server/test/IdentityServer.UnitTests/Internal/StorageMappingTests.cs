@@ -251,7 +251,7 @@ public class StorageMappingTests
         model.ResultsToken.ShouldBe("next");
         model.PreviousToken.ShouldBe("prev");
         model.HasNextResults.ShouldBeTrue();
-        model.HasPrevResults.ShouldBeTrue();
+        model.HasPreviousResults.ShouldBeTrue();
         model.TotalCount.ShouldBe(2);
         model.TotalPages.ShouldBe(1);
     }
@@ -269,11 +269,11 @@ public class StorageMappingTests
         var model = storageResult.ToModel(Models.DataRange.FromOffset(0, 10));
 
         model.PreviousToken.ShouldBeNull();
-        model.HasPrevResults.ShouldBeFalse();
+        model.HasPreviousResults.ShouldBeFalse();
     }
 
     [Fact]
-    public void QueryResult_HasPrevResults_passes_through_storage_HasPreviousData_when_true()
+    public void QueryResult_HasPreviousResults_passes_through_storage_HasPreviousData_when_true()
     {
         var storageResult = new Duende.Storage.Internal.Querying.QueryResult<string>
         {
@@ -286,11 +286,11 @@ public class StorageMappingTests
         var range = Models.DataRange.FromContinuationToken((Models.ContinuationToken)"abc");
         var model = storageResult.ToModel(range);
 
-        model.HasPrevResults.ShouldBeTrue();
+        model.HasPreviousResults.ShouldBeTrue();
     }
 
     [Fact]
-    public void QueryResult_HasPrevResults_passes_through_storage_HasPreviousData_when_false()
+    public void QueryResult_HasPreviousResults_passes_through_storage_HasPreviousData_when_false()
     {
         var storageResult = new Duende.Storage.Internal.Querying.QueryResult<string>
         {
@@ -303,7 +303,7 @@ public class StorageMappingTests
         var range = Models.DataRange.FromContinuationToken((Models.ContinuationToken?)null);
         var model = storageResult.ToModel(range);
 
-        model.HasPrevResults.ShouldBeFalse();
+        model.HasPreviousResults.ShouldBeFalse();
     }
 
     [Fact]
@@ -318,7 +318,7 @@ public class StorageMappingTests
 
         var model = storageResult.ToModel(null);
 
-        model.HasPrevResults.ShouldBeTrue();
+        model.HasPreviousResults.ShouldBeTrue();
     }
 
     // === SaveResult / GetResult / StorageError ===

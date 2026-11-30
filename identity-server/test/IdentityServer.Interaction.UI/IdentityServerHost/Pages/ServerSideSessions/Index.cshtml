@@ -13,7 +13,7 @@
         {
             <div class="flex items-start gap-4">
                 <div class="flex-shrink-0">
-                    @if (Model.UserSessions.HasPrevResults)
+                    @if (Model.UserSessions.HasPreviousResults)
                     {
                         <a class="px-3 py-1.5 text-xs font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700 transition-colors" asp-page="/ServerSideSessions/Index"
                              asp-route-prev="true"

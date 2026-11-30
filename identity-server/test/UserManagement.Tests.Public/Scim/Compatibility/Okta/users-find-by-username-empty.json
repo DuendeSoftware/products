@@ -1,0 +1,40 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#determine-if-the-user-already-exists",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Determine if the User already exists",
+    "requestBlock": 1,
+    "responseBlock": 2,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta checks whether a user exists by userName and gets an empty list.",
+  "request": {
+    "method": "GET",
+    "path": "/scim/v2/Users?filter=userName%20eq%20%22aino.virtanen%40example.test%22&startIndex=1&count=100",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+      ],
+      "totalResults": 0,
+      "startIndex": 1,
+      "itemsPerPage": 0,
+      "Resources": []
+    }
+  },
+  "expect": {
+    "status": 200,
+    "fields": {
+      "$.schemas[0]": "urn:ietf:params:scim:api:messages:2.0:ListResponse",
+      "$.totalResults": 0,
+      "$.Resources": []
+    },
+    "notes": "An empty list tells Okta the user does not exist. startIndex and itemsPerPage must be integers, not strings."
+  }
+}

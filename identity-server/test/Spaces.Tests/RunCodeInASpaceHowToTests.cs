@@ -138,7 +138,7 @@ public sealed class RunCodeInASpaceHowToTests : IAsyncLifetime
         for (var i = 1; i <= 3; i++)
         {
             await _admin.CreateAsync(
-                new CreateSpaceConfiguration
+                new CreateSpace
                 {
                     Name = $"Space {i}",
                     MatchPatterns = [new SpaceMatchPattern { Origin = $"https://space{i}.example.com" }]
@@ -147,18 +147,19 @@ public sealed class RunCodeInASpaceHowToTests : IAsyncLifetime
         }
 
         var disabled = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Disabled space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://disabled.example.com" }]
             },
             _ct);
         var disabledRead = await _admin.GetAsync(disabled.Id!, _ct);
-        disabledRead.Item!.Enabled = false;
-        await _admin.UpdateAsync(disabled.Id!, disabledRead.Item, disabledRead.Version!, _ct);
+        var disabledUpdate = disabledRead.Item!.ToUpdate();
+        disabledUpdate.Enabled = false;
+        await _admin.UpdateAsync(disabled.Id!, disabledUpdate, disabledRead.Version!, _ct);
 
         var deleted = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Deleted space",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://deleted.example.com" }]

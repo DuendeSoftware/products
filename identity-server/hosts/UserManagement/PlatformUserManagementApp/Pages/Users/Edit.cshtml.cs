@@ -32,7 +32,8 @@ public sealed partial class EditModel(
             return NotFound();
         }
 
-        UserProfile = await profileAdmin.TryGetAsync(subjectId, HttpContext.RequestAborted);
+        var getResult = await profileAdmin.GetAsync(subjectId, HttpContext.RequestAborted);
+        UserProfile = getResult.Item;
         if (UserProfile is null)
         {
             return NotFound();
@@ -51,7 +52,8 @@ public sealed partial class EditModel(
             return NotFound();
         }
 
-        UserProfile = await profileAdmin.TryGetAsync(subjectId, HttpContext.RequestAborted);
+        var getResult = await profileAdmin.GetAsync(subjectId, HttpContext.RequestAborted);
+        UserProfile = getResult.Item;
         if (UserProfile is null)
         {
             return NotFound();

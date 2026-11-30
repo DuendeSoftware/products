@@ -3,18 +3,18 @@
 
 #nullable enable
 
+using Duende.IdentityServer.Internal;
 using Duende.Storage;
 using Duende.Storage.Internal;
-using Duende.Storage.Internal.Filtering;
 using Duende.Storage.Internal.Operations;
+using Duende.Storage.Internal.Pagination;
 using Duende.Storage.Internal.Querying;
 using Duende.Storage.Internal.Querying.Expressions;
 using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Internal.Querying.Sorting;
-using Duende.Storage.Internal.Pagination;
 using Duende.UserManagement.Internal.Storage;
-using QueryBuilder = Duende.Storage.Internal.Querying.Query;
+using Duende.UserManagement.Scim.Internal;
 using SearchFieldsBuilder = Duende.Storage.Internal.Querying.SearchFields.SearchFieldsBuilder;
 
 namespace Duende.UserManagement.Membership.Internal.Storage;
@@ -28,11 +28,37 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
         GroupId = 2
     }
 
-    private static class SearchFieldDefinitions
+    internal static class SearchFieldDefinitions
     {
         public static readonly StringField Name = new("Name");
         public static readonly StringField Description = new("Description");
+
+        /// <summary>
+        /// Case-exact per RFC 7643 §4.2 (<c>externalId</c> is defined as caseExact).
+        /// </summary>
+        public static readonly StringField ExternalId = new("ExternalId", casing: StringCasing.Sensitive);
     }
+
+    private const string NoSchemaReason = "Groups have no extended attributes.";
+
+    /// <summary>
+    /// Groups have no schema, so built-in names (including the system fields <c>created_at</c> and
+    /// <c>last_updated_at</c>) are resolved by <see cref="GroupAttributeTypeResolver"/>, the resolver
+    /// <see cref="GetSearchFields"/> and SCIM group filters use today, instead of a plain dictionary. This
+    /// keeps "unknown group attribute" messages identical to today's.
+    /// </summary>
+    internal static readonly AdminQueryModel<GroupSortField> QueryModel = new(
+        "group",
+        new Dictionary<string, Field>(),
+        field => field switch
+        {
+            GroupSortField.Name => SearchFieldDefinitions.Name,
+            GroupSortField.Description => SearchFieldDefinitions.Description,
+            GroupSortField.Created => SystemFields.CreatedAtField,
+            GroupSortField.LastUpdated => SystemFields.LastUpdatedAtField,
+            _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Unknown sort field")
+        },
+        builtInResolver: new GroupAttributeTypeResolver());
 
     internal async Task<CreateResult> CreateAsync(Group group, Ct ct)
     {
@@ -47,7 +73,7 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
             ct);
     }
 
-    internal async Task<(Group Group, int Version)?> TryReadAsync(GroupId id, Ct ct)
+    internal async Task<(Group Group, int Version, EntityTimestamps Timestamps)?> TryReadAsync(GroupId id, Ct ct)
     {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
         var result = await partitionedStorage.TryReadAsync(
@@ -55,11 +81,11 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
             DataStorageKey.Create(GroupIdDskV1.Create(id)),
             ct);
         return result.Found
-            ? (ToEntity(result.Dso, result.Id.Value), result.Version.Value)
+            ? (ToEntity(result.Dso, result.Id.Value), result.Version.Value, EntityTimestamps.From(result))
             : null;
     }
 
-    internal async Task<(Group Group, int Version)?> TryReadAsync(GroupName name, Ct ct)
+    internal async Task<(Group Group, int Version, EntityTimestamps Timestamps)?> TryReadAsync(GroupName name, Ct ct)
     {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
         var result = await partitionedStorage.TryReadAsync(
@@ -67,7 +93,7 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
             DataStorageKey.Create(GroupNameDskV1.Create(name)),
             ct);
         return result.Found
-            ? (ToEntity(result.Dso, result.Id.Value), result.Version.Value)
+            ? (ToEntity(result.Dso, result.Id.Value), result.Version.Value, EntityTimestamps.From(result))
             : null;
     }
 
@@ -102,6 +128,7 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
     internal async Task<BatchResult> CreateWithMembersAsync(
         Group group,
         IReadOnlyList<UuidV7> userUuids,
+        IReadOnlyList<CreateOperation> usersToCreate,
         Ct ct)
     {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
@@ -111,6 +138,8 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
         {
             CreateOperation.For(groupUuid, ToDso(group), GetKeys(group), GetSearchFields(group), Expiration.NoExpiration)
         };
+
+        ops.AddRange(usersToCreate);
 
         foreach (var userUuid in userUuids)
         {
@@ -130,6 +159,7 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
         int expectedVersion,
         IReadOnlyList<UuidV7> linksToAdd,
         IReadOnlyList<UuidV7> linksToRemove,
+        IReadOnlyList<CreateOperation> usersToCreate,
         Ct ct)
     {
         var partitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
@@ -139,6 +169,8 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
         {
             UpdateOperation.For(groupUuid, ToDso(group), expectedVersion, GetKeys(group), GetSearchFields(group), expiration: null)
         };
+
+        ops.AddRange(usersToCreate);
 
         foreach (var userUuid in linksToRemove)
         {
@@ -184,15 +216,32 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
         return await partitionedStorage.ExecuteBatchAsync(ops, [], ct);
     }
 
-    internal async Task<QueryResult<Group>> QueryAsync(
-        GroupFilter? filter,
-        SortBy.SortByField<GroupSortField>? sort,
+    internal async Task<QueryResult<(Group Group, EntityTimestamps Timestamps)>> QueryAsync(
+        Duende.IdentityServer.Models.FilterBy<GroupFilter>? filterBy,
+        Duende.IdentityServer.Models.SortBy<GroupSortField>? sortBy,
         DataRange? range,
         Ct ct)
     {
         var queryPartitionedStorage = await partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
-        var queryFilter = BuildFilter(filter);
-        var sortParam = BuildSort(sort);
+
+        IQueryExpression queryFilter;
+        if (filterBy?.SearchExpressionValue is { } expression)
+        {
+            queryFilter = QueryModel.TranslateExpression(
+                expression,
+                schema: null,
+                NoSchemaReason,
+                text => ScimFilterParser.Parse(text, ScimConstants.GroupSchemaUrn));
+        }
+        else
+        {
+            queryFilter = BuildFilter(filterBy?.FilterValue);
+        }
+
+        var defaultSort = range?.TokenValue is not null
+            ? SortParameter.Empty
+            : new SortParameter(SearchFieldDefinitions.Name);
+        var sortParam = QueryModel.ResolveSort(sortBy, schema: null, defaultSort, NoSchemaReason);
         var dataRange = range ?? DataRange.FromPage(1, DataRangeSize.Default);
 
         var result = await queryPartitionedStorage.QueryAsync(
@@ -202,32 +251,35 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
             dataRange,
             ct);
 
-        return result.ConvertTo(e => ToEntity(e.Value));
+        return result.ConvertTo(e => (ToEntity(e.Value), EntityTimestamps.From(e)));
     }
 
-    private static GroupDso.V1 ToDso(Group entity) => new(
+    private static GroupDso.V2 ToDso(Group entity) => new(
         Id: entity.StoreId.Value,
         GroupId: entity.Id.Value,
         Name: entity.Name.Value,
-        Description: entity.Description?.Value);
+        Description: entity.Description?.Value,
+        ExternalId: entity.ExternalId?.Value);
 
     private static Group ToEntity(IDataStorageObject dso) => ToEntity(GroupDso.ToCurrent(dso));
 
     private static Group ToEntity(IDataStorageObject dso, Guid storeId) => ToEntity(GroupDso.ToCurrent(dso), storeId);
 
-    private static Group ToEntity(GroupDso.V1 dso) =>
+    private static Group ToEntity(GroupDso.V2 dso) =>
         Group.Load(
             UuidV7.From(dso.Id),
             GroupId.Load(dso.GroupId),
             GroupName.Load(dso.Name),
-            dso.Description is not null ? GroupDescription.Load(dso.Description) : (GroupDescription?)null);
+            dso.Description is not null ? GroupDescription.Load(dso.Description) : (GroupDescription?)null,
+            dso.ExternalId is not null ? GroupExternalId.Load(dso.ExternalId) : (GroupExternalId?)null);
 
-    private static Group ToEntity(GroupDso.V1 dso, Guid storeId) =>
+    private static Group ToEntity(GroupDso.V2 dso, Guid storeId) =>
         Group.Load(
             UuidV7.From(storeId),
             GroupId.Load(dso.GroupId),
             GroupName.Load(dso.Name),
-            dso.Description is not null ? GroupDescription.Load(dso.Description) : (GroupDescription?)null);
+            dso.Description is not null ? GroupDescription.Load(dso.Description) : (GroupDescription?)null,
+            dso.ExternalId is not null ? GroupExternalId.Load(dso.ExternalId) : (GroupExternalId?)null);
 
     private static IReadOnlyList<DataStorageKey> GetKeys(Group entity) =>
     [
@@ -238,29 +290,27 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
     private static SearchFieldCollection GetSearchFields(Group entity)
     {
         var builder = new SearchFieldsBuilder()
-            .Add(SearchFieldDefinitions.Name.Path, entity.Name.Value);
+            .Add(SearchFieldDefinitions.Name, entity.Name.Value);
 
         if (entity.Description is { } description)
         {
-            _ = builder.Add(SearchFieldDefinitions.Description.Path, description.Value);
+            _ = builder.Add(SearchFieldDefinitions.Description, description.Value);
+        }
+
+        if (entity.ExternalId is { } externalId)
+        {
+            _ = builder.Add(SearchFieldDefinitions.ExternalId, externalId.Value);
         }
 
         return builder.Build();
     }
 
-    private static IQueryExpression BuildFilter(GroupFilter? filter)
-    {
-        var propertyFilter = BuildPropertyFilter(filter);
-        var scimFilter = TranslateSearchExpression(filter?.SearchExpression);
-
-        return (propertyFilter, scimFilter) switch
+    private static IQueryExpression BuildFilter(GroupFilter? filter) =>
+        BuildPropertyFilter(filter) switch
         {
-            (null, null) => AllExpression.Instance,
-            (not null, null) => propertyFilter,
-            (null, not null) => QueryBuilder.Where(scimFilter),
-            (not null, not null) => propertyFilter.And(scimFilter)
+            null => AllExpression.Instance,
+            { } propertyFilter => propertyFilter
         };
-    }
 
     private static IQueryFilterExpression? BuildPropertyFilter(GroupFilter? filter)
     {
@@ -299,39 +349,4 @@ internal sealed class GroupRepository(IPartitionedStorageFactory partitionedStor
         return result;
     }
 
-    private static IQueryFilterExpression? TranslateSearchExpression(Duende.IdentityServer.Models.SearchExpression? searchExpression)
-    {
-        if (searchExpression is null)
-        {
-            return null;
-        }
-
-        var resolver = new GroupAttributeTypeResolver();
-        var translator = new FilterTranslator(resolver);
-        return translator.Translate(searchExpression.Value.ToString());
-    }
-
-    private static SortParameter BuildSort(SortBy.SortByField<GroupSortField>? sort)
-    {
-        if (sort is null)
-        {
-            return new SortParameter(SearchFieldDefinitions.Name);
-        }
-
-        Field field = sort.Field switch
-        {
-            GroupSortField.Name => SearchFieldDefinitions.Name,
-            GroupSortField.Description => SearchFieldDefinitions.Description,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Field, "Unknown sort field")
-        };
-
-        var direction = sort.Direction switch
-        {
-            StorageSortDirection.Ascending => StorageSortDirection.Ascending,
-            StorageSortDirection.Descending => StorageSortDirection.Descending,
-            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort.Direction, "Unknown sort direction")
-        };
-
-        return new SortParameter(field, direction);
-    }
 }

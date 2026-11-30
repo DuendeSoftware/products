@@ -118,7 +118,7 @@ public sealed class SpacesTotpDataProtectionTests : IAsyncDisposable
     private async Task<SpaceId> CreateSpaceAsync(ServiceProvider sp, string path)
     {
         var created = await sp.GetRequiredService<ISpaceAdmin>().CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = path,
                 MatchPatterns = [new SpaceMatchPattern { Path = $"/{path}" }]

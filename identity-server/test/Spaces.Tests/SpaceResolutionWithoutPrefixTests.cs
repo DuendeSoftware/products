@@ -74,7 +74,7 @@ public sealed class SpaceResolutionWithoutPrefixTests : IAsyncLifetime
     {
         // No prefix configured, space path is "/acme"
         var space = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]
@@ -98,7 +98,7 @@ public sealed class SpaceResolutionWithoutPrefixTests : IAsyncLifetime
     public async Task resolves_distinct_spaces_by_first_segment()
     {
         var acmeSpace = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]
@@ -106,7 +106,7 @@ public sealed class SpaceResolutionWithoutPrefixTests : IAsyncLifetime
             Ct.None);
 
         var betaSpace = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Beta Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/beta" }]
@@ -137,7 +137,7 @@ public sealed class SpaceResolutionWithoutPrefixTests : IAsyncLifetime
     public async Task request_with_wrong_segment_returns_404()
     {
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]
@@ -154,7 +154,7 @@ public sealed class SpaceResolutionWithoutPrefixTests : IAsyncLifetime
     public async Task request_without_segment_returns_404()
     {
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]
@@ -171,7 +171,7 @@ public sealed class SpaceResolutionWithoutPrefixTests : IAsyncLifetime
     public async Task uppercase_space_segment_is_not_found()
     {
         await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme Space",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }]

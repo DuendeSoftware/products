@@ -1013,6 +1013,12 @@ internal static partial class Log
     internal static partial void JtiIsMissing(this ILogger logger);
 
     [LoggerMessage(
+        EventName = nameof(ClientAssertionExpExceedsMaxLifetime),
+        Level = LogLevel.Information,
+        Message = "Client assertion for '{ClientId}' rejected: exp {Expiration:o} is more than the maximum lifetime of {MaxLifetimeSeconds} seconds after the current time.")]
+    internal static partial void ClientAssertionExpExceedsMaxLifetime(this ILogger logger, string clientId, DateTime expiration, int maxLifetimeSeconds);
+
+    [LoggerMessage(
         EventName = nameof(JtiIsFoundInReplayCachePossibleReplay),
         Level = LogLevel.Error,
         Message = "jti is found in replay cache. Possible replay attack.")]

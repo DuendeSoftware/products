@@ -15,25 +15,34 @@ internal static class ScimGroupSortHelper
 {
     /// <summary>
     /// Maps a SCIM <c>sortBy</c> attribute name to a <see cref="GroupSortField"/>.
-    /// Unsupported sort attributes are silently ignored per RFC 7644 §3.4.2.3.
+    /// Returns <c>false</c> when <paramref name="sortBy"/> names an attribute groups can't be sorted on.
     /// </summary>
-    internal static SortBy.SortByField<GroupSortField>? MapSortBy(
-        string? sortBy, StorageSortDirection direction)
+    internal static bool TryMapSortBy(
+        string? sortBy,
+        StorageSortDirection direction,
+        out SortBy.SortByField<GroupSortField>? sort)
     {
+        sort = null;
         if (string.IsNullOrWhiteSpace(sortBy))
         {
-            return null;
+            return true;
         }
 
-        if (string.Equals(sortBy, ScimConstants.Attributes.DisplayName, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(
+                ScimAttributeName.RemoveSchemaUrn(sortBy, ScimConstants.GroupSchemaUrn),
+                ScimConstants.Attributes.DisplayName,
+                StringComparison.OrdinalIgnoreCase))
         {
-            var modelDirection = direction == StorageSortDirection.Descending
-                ? SortDirection.Descending
-                : SortDirection.Ascending;
-            return SortBy.Field(GroupSortField.Name, modelDirection);
+            return false;
         }
 
-        // Unsupported sort attributes are silently ignored per RFC 7644 §3.4.2.3
-        return null;
+        var modelDirection = direction == StorageSortDirection.Descending
+            ? SortDirection.Descending
+            : SortDirection.Ascending;
+        sort = SortBy.Field(GroupSortField.Name, modelDirection);
+        return true;
     }
+
+    internal static string UnsupportedSortByDetail(string? sortBy) =>
+        $"sortBy attribute '{sortBy}' is not supported. Groups can be sorted by '{ScimConstants.Attributes.DisplayName}' only.";
 }

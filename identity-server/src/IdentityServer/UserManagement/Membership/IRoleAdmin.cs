@@ -19,9 +19,9 @@ public interface IRoleAdmin
     /// <param name="ct">The cancellation token.</param>
     /// <returns>
     /// A result containing the created role ID with its version on success,
-    /// or an error if creation failed (e.g., role name already exists).
+    /// or an error if creation failed (e.g., role name already exists, or validation failed).
     /// </returns>
-    Task<SaveResult<RoleId>> CreateAsync(Role role, Ct ct);
+    Task<SaveResult<RoleId>> CreateAsync(CreateRole role, Ct ct);
 
     /// <summary>
     /// Gets a role by its unique identifier.
@@ -31,10 +31,11 @@ public interface IRoleAdmin
     /// <returns>
     /// A result containing the role if found, or a not found result.
     /// </returns>
-    Task<GetResult<Role>> GetAsync(RoleId id, Ct ct);
+    Task<GetResult<RoleConfiguration>> GetAsync(RoleId id, Ct ct);
 
     /// <summary>
-    /// Updates an existing role.
+    /// Updates an existing role. This is a full replacement: a <see langword="null"/> description on
+    /// <paramref name="role"/> clears the stored value.
     /// </summary>
     /// <param name="id">The unique identifier of the role to update.</param>
     /// <param name="role">The role with updated values.</param>
@@ -42,9 +43,9 @@ public interface IRoleAdmin
     /// <param name="ct">The cancellation token.</param>
     /// <returns>
     /// A result containing the updated role ID with its new version on success,
-    /// or an error if update failed (e.g., version conflict, not found).
+    /// or an error if update failed (e.g., version conflict, not found, or validation failed).
     /// </returns>
-    Task<SaveResult<RoleId>> UpdateAsync(RoleId id, Role role, DataVersion expectedVersion, Ct ct);
+    Task<SaveResult<RoleId>> UpdateAsync(RoleId id, UpdateRole role, DataVersion expectedVersion, Ct ct);
 
     /// <summary>
     /// Deletes a role by its unique identifier.
@@ -57,13 +58,17 @@ public interface IRoleAdmin
     Task<SaveResult<RoleId>> DeleteAsync(RoleId id, Ct ct);
 
     /// <summary>
-    /// Queries roles with optional filtering, sorting, and pagination.
+    /// Queries roles with optional filtering, sorting, and pagination. The filter is either a
+    /// <see cref="RoleFilter"/> or a search expression over the fields in <see cref="RoleQueryFields"/>.
+    /// Roles have no extended attributes, so the sort is one <see cref="RoleSortField"/> (including
+    /// <see cref="RoleSortField.Created"/>/<see cref="RoleSortField.LastUpdated"/>).
     /// </summary>
     /// <param name="request">The query request.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>
     /// A paged list of role summaries matching the criteria.
     /// </returns>
+    /// <exception cref="Duende.IdentityServer.Models.InvalidQueryException">The filter expression or sort can't be applied.</exception>
     Task<QueryResult<RoleListItem>> QueryAsync(
         QueryRequest<RoleFilter, RoleSortField> request,
         Ct ct);

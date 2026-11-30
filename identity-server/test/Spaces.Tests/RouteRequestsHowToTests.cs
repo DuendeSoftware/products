@@ -94,12 +94,12 @@ public sealed class RouteRequestsHowToTests : IAsyncLifetime
         public string PathBase { get; set; } = "";
     }
 
-    private static CreateSpaceConfiguration OriginOnlySpace(string name, string origin)
+    private static CreateSpace OriginOnlySpace(string name, string origin)
     {
         // begin-snippet: route-requests-origin-pattern
         // The TestServer uses http:// for its origins. Use https:// for the same pattern
         // against a real host.
-        var config = new CreateSpaceConfiguration
+        var config = new CreateSpace
         {
             Name = name,
             MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -123,10 +123,10 @@ public sealed class RouteRequestsHowToTests : IAsyncLifetime
         result.SpaceId.ShouldBe(created.Id!.ToString());
     }
 
-    private static CreateSpaceConfiguration PathOnlySpace(string name, string path)
+    private static CreateSpace PathOnlySpace(string name, string path)
     {
         // begin-snippet: route-requests-path-pattern
-        var config = new CreateSpaceConfiguration
+        var config = new CreateSpace
         {
             Name = name,
             MatchPatterns = [new SpaceMatchPattern { Path = path }]
@@ -184,7 +184,7 @@ public sealed class RouteRequestsHowToTests : IAsyncLifetime
     public async Task resolves_space_by_origin_and_path_combined()
     {
         // begin-snippet: route-requests-origin-and-path-pattern
-        var config = new CreateSpaceConfiguration
+        var config = new CreateSpace
         {
             Name = "Combo",
             MatchPatterns = [new SpaceMatchPattern { Origin = "http://combo.example.com", Path = "/tenant" }]

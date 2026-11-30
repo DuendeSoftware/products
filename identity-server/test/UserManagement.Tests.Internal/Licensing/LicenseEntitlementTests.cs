@@ -77,5 +77,5 @@ public sealed class LicenseEntitlementTests
         return services.BuildServiceProvider();
     }
 
-    private static Role NewRole() => new() { Name = RoleName.Create($"role-{Guid.NewGuid():N}") };
+    private static CreateRole NewRole() => new() { Name = $"role-{Guid.NewGuid():N}" };
 }

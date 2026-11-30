@@ -36,7 +36,7 @@ internal sealed class DefaultScimSchemaMapper : IScimSchemaMapper
             MultiValued = attributeType is ListAttributeType,
             Description = description,
             Required = required,
-            CaseExact = false,
+            CaseExact = IsCaseExact(attributeType),
             Mutability = MapMutability(name),
             Returned = MapReturned(name),
             Uniqueness = unique ? ScimConstants.UniquenessValues.Server : ScimConstants.UniquenessValues.None,
@@ -61,6 +61,14 @@ internal sealed class DefaultScimSchemaMapper : IScimSchemaMapper
                 false,
                 name)).ToArray();
     }
+
+    private static bool IsCaseExact(AttributeType attributeType) =>
+        attributeType switch
+        {
+            ScalarAttributeType scalar => scalar.Casing == AttributeCasing.Sensitive,
+            ListAttributeType list => IsCaseExact(list.ElementType),
+            _ => false
+        };
 
     private static string MapAttributeType(string name, AttributeType attributeType, string? parentName)
     {

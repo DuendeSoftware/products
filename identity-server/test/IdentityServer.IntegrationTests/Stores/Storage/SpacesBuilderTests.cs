@@ -61,7 +61,7 @@ public class SpacesBuilderTests
         await schema.MigrateAsync(ct);
 
         var created = await provider.GetRequiredService<ISpaceAdmin>().CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Contoso",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/contoso" }]

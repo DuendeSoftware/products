@@ -171,7 +171,7 @@ public sealed class SpaceStoreExtendedPropertiesTests
         acmeProperties.Set(ActivatedAtCode, new DateTimeOffset(2026, 11, 11, 9, 30, 15, TimeSpan.FromHours(2)));
 
         var acmeSpaceCreation = await node.Services.GetRequiredService<ISpaceAdmin>().CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Acme",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/acme" }],

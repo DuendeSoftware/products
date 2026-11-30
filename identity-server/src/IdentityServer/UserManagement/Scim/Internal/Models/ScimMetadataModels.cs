@@ -29,6 +29,9 @@ internal sealed record ScimServiceProviderConfig
     [JsonPropertyName("filter")]
     public required ScimFilterSupported Filter { get; init; }
 
+    [JsonPropertyName("pagination")]
+    public required ScimPaginationSupported Pagination { get; init; }
+
     [JsonPropertyName("changePassword")]
     public required ScimSupported ChangePassword { get; init; }
 
@@ -70,6 +73,27 @@ internal sealed record ScimFilterSupported
 
     [JsonPropertyName("maxResults")]
     public required int MaxResults { get; init; }
+}
+
+internal sealed record ScimPaginationSupported
+{
+    [JsonPropertyName("cursor")]
+    public required bool Cursor { get; init; }
+
+    [JsonPropertyName("index")]
+    public required bool Index { get; init; }
+
+    [JsonPropertyName("defaultPaginationMethod")]
+    public required string DefaultPaginationMethod { get; init; }
+
+    [JsonPropertyName("defaultPageSize")]
+    public required int DefaultPageSize { get; init; }
+
+    [JsonPropertyName("maxPageSize")]
+    public required int MaxPageSize { get; init; }
+
+    [JsonPropertyName("cursorTimeout")]
+    public required int CursorTimeout { get; init; }
 }
 
 internal sealed record ScimAuthenticationScheme
@@ -173,8 +197,13 @@ internal sealed record ScimSchemaAttribute
     [JsonPropertyName(ScimConstants.Attributes.Required)]
     public bool Required { get; init; }
 
+    // caseExact and uniqueness are nullable so a boolean attribute (such as the fixed "active"
+    // attribute) can omit both: RFC 7643 §2.3.2 says a boolean has no case sensitivity or
+    // uniqueness, so those keys should not appear in its schema entry at all. Every other
+    // attribute keeps setting them explicitly, so this does not change their serialized output.
     [JsonPropertyName(ScimConstants.Attributes.CaseExact)]
-    public bool CaseExact { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CaseExact { get; init; }
 
     [JsonPropertyName(ScimConstants.Attributes.Mutability)]
     public string Mutability { get; init; } = "readWrite";
@@ -183,7 +212,8 @@ internal sealed record ScimSchemaAttribute
     public string Returned { get; init; } = "default";
 
     [JsonPropertyName(ScimConstants.Attributes.Uniqueness)]
-    public string Uniqueness { get; init; } = "none";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Uniqueness { get; init; }
 
     [JsonPropertyName(ScimConstants.Attributes.SubAttributes)]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

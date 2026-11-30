@@ -64,7 +64,8 @@ public sealed class DetailModel(
             return NotFound();
         }
 
-        UserProfile = await userAdmin.Profiles.TryGetAsync(subjectId, HttpContext.RequestAborted);
+        var getResult = await userAdmin.Profiles.GetAsync(subjectId, HttpContext.RequestAborted);
+        UserProfile = getResult.Item;
         if (UserProfile is null)
         {
             return NotFound();

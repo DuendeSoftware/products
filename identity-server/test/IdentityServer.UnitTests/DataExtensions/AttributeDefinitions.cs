@@ -32,6 +32,15 @@ public static class AttributeDefinitions
     }
 
     [Fact]
+    public static void undefined_casing_value_throws()
+    {
+        _ = Should.Throw<ArgumentException>(() => new ScalarAttributeType(ScalarDataType.String, (AttributeCasing)2));
+
+        var type = new ScalarAttributeType(ScalarDataType.String);
+        _ = Should.Throw<ArgumentException>(() => type with { Casing = (AttributeCasing)2 });
+    }
+
+    [Fact]
     public static void object_initializer_with_complex_type_works()
     {
         var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
@@ -181,5 +190,73 @@ public static class AttributeDefinitions
         };
 
         definition.IsQueryable.ShouldBeFalse();
+    }
+
+    [Fact]
+    public static void casing_defaults_to_insensitive()
+    {
+        var type = new ScalarAttributeType(ScalarDataType.String);
+
+        type.Casing.ShouldBe(AttributeCasing.Insensitive);
+    }
+
+    [Fact]
+    public static void casing_can_be_set_to_sensitive_on_string_type()
+    {
+        var type = new ScalarAttributeType(ScalarDataType.String, Casing: AttributeCasing.Sensitive);
+
+        type.Casing.ShouldBe(AttributeCasing.Sensitive);
+    }
+
+    [Theory]
+    [InlineData(ScalarDataType.Boolean)]
+    [InlineData(ScalarDataType.Date)]
+    [InlineData(ScalarDataType.DateTime)]
+    [InlineData(ScalarDataType.Decimal)]
+    [InlineData(ScalarDataType.Integer)]
+    public static void sensitive_casing_on_non_string_scalar_type_throws(ScalarDataType dataType) =>
+        Should.Throw<ArgumentException>(() => new ScalarAttributeType(dataType, Casing: AttributeCasing.Sensitive));
+
+    [Fact]
+    public static void with_sensitive_casing_on_non_string_type_throws()
+    {
+        var type = new ScalarAttributeType(ScalarDataType.Integer);
+
+        Should.Throw<ArgumentException>(() => type with { Casing = AttributeCasing.Sensitive });
+    }
+
+    [Theory]
+    [InlineData(ScalarDataType.Boolean)]
+    [InlineData(ScalarDataType.Date)]
+    [InlineData(ScalarDataType.DateTime)]
+    [InlineData(ScalarDataType.Decimal)]
+    [InlineData(ScalarDataType.Integer)]
+    public static void with_data_type_away_from_string_on_sensitive_casing_type_throws(ScalarDataType dataType)
+    {
+        var type = new ScalarAttributeType(ScalarDataType.String, Casing: AttributeCasing.Sensitive);
+
+        Should.Throw<ArgumentException>(() => type with { DataType = dataType });
+    }
+
+    [Fact]
+    public static void with_sensitive_casing_on_string_type_succeeds()
+    {
+        var type = new ScalarAttributeType(ScalarDataType.String);
+
+        var result = type with { Casing = AttributeCasing.Sensitive };
+
+        result.Casing.ShouldBe(AttributeCasing.Sensitive);
+        result.DataType.ShouldBe(ScalarDataType.String);
+    }
+
+    [Fact]
+    public static void with_data_type_to_string_on_sensitive_casing_type_succeeds()
+    {
+        var type = new ScalarAttributeType(ScalarDataType.String, Casing: AttributeCasing.Sensitive);
+
+        var result = type with { DataType = ScalarDataType.String };
+
+        result.Casing.ShouldBe(AttributeCasing.Sensitive);
+        result.DataType.ShouldBe(ScalarDataType.String);
     }
 }

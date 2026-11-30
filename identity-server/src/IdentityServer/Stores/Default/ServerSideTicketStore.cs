@@ -315,7 +315,7 @@ public class ServerSideTicketStore : IServerSideTicketStore
         var result = new QueryResult<UserSession>
         {
             ResultsToken = results.ResultsToken,
-            HasPrevResults = results.HasPrevResults,
+            HasPreviousResults = results.HasPreviousResults,
             HasNextResults = results.HasNextResults,
             TotalCount = results.TotalCount,
             TotalPages = results.TotalPages,

@@ -230,7 +230,7 @@ public sealed class SchemaRegistrationScenarioTests
         await app.StartAsync(Ct);
 
         var created = await app.Services.GetRequiredService<ISpaceAdmin>().CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Tenant A",
                 MatchPatterns = [new SpaceMatchPattern { Path = "/tenant-a" }]
@@ -284,7 +284,7 @@ public sealed class SchemaRegistrationScenarioTests
         var extendedProperties = new AttributeValueCollection();
         extendedProperties.Set(AttributeCode.Create("tier"), "gold");
 
-        var created = await spaceAdmin.CreateAsync(new CreateSpaceConfiguration
+        var created = await spaceAdmin.CreateAsync(new CreateSpace
         {
             Name = "test-space",
             MatchPatterns = [new SpaceMatchPattern { Origin = "https://tenant-a.example.com" }],
@@ -406,7 +406,7 @@ public sealed class SchemaRegistrationScenarioTests
         {
             attributes.Set(AttributeCode.Create(code), value);
         }
-        _ = (await profileAdmin.TryAddAsync(subjectId, attributes.Validate(), Ct)).ShouldNotBeNull();
+        (await profileAdmin.CreateAsync(subjectId, attributes, Ct)).IsSuccess.ShouldBeTrue();
 
         var password = await authenticatorsSelfService.ValidatePasswordAsync(subjectId, Password, Ct);
         (await authenticatorsSelfService.TrySetPasswordAsync(subjectId, password, Ct)).ShouldBeTrue();

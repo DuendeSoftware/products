@@ -42,7 +42,7 @@ public sealed class UserSelfServicing : IAsyncLifetime
     public async Task Can_deregister()
     {
         var subjectId = await _externalAuthenticator.CreateUserAsync(TestData.CreateExternalAuthenticatorAddress(), _ct);
-        var groupId = (await _groupAdmin.CreateAsync(new Group { Name = GroupName.Create("group1") }, _ct)).ShouldNotBeNull().Id.ShouldNotBeNull();
+        var groupId = (await _groupAdmin.CreateAsync(new CreateGroup { Name = "group1" }, _ct)).ShouldNotBeNull().Id.ShouldNotBeNull();
         (await _membershipAdmin.AssignGroupAsync(subjectId, groupId, _ct)).IsSuccess.ShouldBeTrue();
         _ = (await _profileSelfService.TryCreateAsync(subjectId, ValidatedAttributeValueCollection.Empty, _ct)).ShouldNotBeNull();
 

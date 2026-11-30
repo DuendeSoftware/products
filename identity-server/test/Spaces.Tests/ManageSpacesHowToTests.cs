@@ -41,7 +41,7 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
         // begin-snippet: manage-spaces-create
         // With no explicit PoolId, Spaces assigns the next pool ID that has never been assigned.
         return admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -73,9 +73,10 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
 
         // begin-snippet: manage-spaces-create-with-explicit-pool-id
         // An explicit PoolId must be greater than zero and not already in use. Once a space is
-        // created, its PoolId can never change: it is init-only on SpaceConfiguration.
+        // created, its PoolId can never change: UpdateSpace has no PoolId property, so it can't
+        // be passed to UpdateAsync.
         var created = await admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }],
@@ -103,7 +104,7 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
         // UpdateAsync so the write fails instead of silently overwriting a concurrent change.
         var getResult = await admin.GetAsync(id, ct);
 
-        var space = getResult.Item!;
+        var space = getResult.Item!.ToUpdate();
         space.Name = "Acme (disabled)";
         space.Enabled = false;
 
@@ -124,13 +125,15 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
 
         // A second reader updates the space first, advancing its version.
         var secondRead = await _admin.GetAsync(created.Id!, _ct);
-        secondRead.Item!.Name = "Updated elsewhere";
-        var concurrentUpdate = await _admin.UpdateAsync(created.Id!, secondRead.Item, secondRead.Version!, _ct);
+        var secondUpdate = secondRead.Item!.ToUpdate();
+        secondUpdate.Name = "Updated elsewhere";
+        var concurrentUpdate = await _admin.UpdateAsync(created.Id!, secondUpdate, secondRead.Version!, _ct);
         concurrentUpdate.IsSuccess.ShouldBeTrue();
 
         // The first reader's stale version is now rejected.
-        firstRead.Item!.Name = "Stale write";
-        var staleUpdate = await _admin.UpdateAsync(created.Id!, firstRead.Item, firstRead.Version!, _ct);
+        var firstUpdate = firstRead.Item!.ToUpdate();
+        firstUpdate.Name = "Stale write";
+        var staleUpdate = await _admin.UpdateAsync(created.Id!, firstUpdate, firstRead.Version!, _ct);
 
         staleUpdate.IsSuccess.ShouldBeFalse();
         staleUpdate.Errors!.ShouldContain(e => e.Code == "version_conflict");
@@ -139,7 +142,7 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
 #pragma warning disable IDE0022 // Use expression body for method: a block body is required so a begin-snippet/end-snippet pair can wrap only the statements, not the signature.
 #pragma warning disable CA1848 // The docs sample uses plain logging calls, not LoggerMessage delegates.
     private static async Task<Duende.IdentityServer.Models.SaveResult<SpaceId>> CreateSpaceOrLogErrorsAsync(
-        ISpaceAdmin admin, CreateSpaceConfiguration configuration, ILogger logger, Ct ct)
+        ISpaceAdmin admin, CreateSpace configuration, ILogger logger, Ct ct)
     {
         // begin-snippet: manage-spaces-handle-save-errors
         var result = await admin.CreateAsync(configuration, ct);
@@ -173,7 +176,7 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
         const string origin = "https://duplicate.example.com";
         await CreateSpaceOrLogErrorsAsync(
             _admin,
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "First",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -183,7 +186,7 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
 
         var result = await CreateSpaceOrLogErrorsAsync(
             _admin,
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Second",
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
@@ -201,7 +204,7 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
     {
         var result = await CreateSpaceOrLogErrorsAsync(
             _admin,
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://empty-name.example.com" }]
@@ -218,7 +221,7 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
     {
         var pattern = new SpaceMatchPattern { Origin = "https://reserved.example.com" };
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Original", MatchPatterns = [pattern], PoolId = (PoolId)70 },
+            new CreateSpace { Name = "Original", MatchPatterns = [pattern], PoolId = (PoolId)70 },
             _ct);
         var id = created.Id!;
 
@@ -232,11 +235,11 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
         // Neither the pattern nor the pool can be reused by a new space while the old one
         // is only logically deleted.
         var reusePattern = await _admin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "Reuse pattern", MatchPatterns = [pattern] }, _ct);
+            new CreateSpace { Name = "Reuse pattern", MatchPatterns = [pattern] }, _ct);
         reusePattern.IsSuccess.ShouldBeFalse();
 
         var reusePool = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Reuse pool",
                 MatchPatterns = [new SpaceMatchPattern { Origin = "https://reuse-pool.example.com" }],
@@ -287,7 +290,7 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
     {
         var pattern = new SpaceMatchPattern { Origin = "https://purge-release.example.com" };
         var created = await _admin.CreateAsync(
-            new CreateSpaceConfiguration { Name = "To Purge", MatchPatterns = [pattern], PoolId = (PoolId)80 },
+            new CreateSpace { Name = "To Purge", MatchPatterns = [pattern], PoolId = (PoolId)80 },
             _ct);
 
         await _admin.DeleteAsync(created.Id!, _ct);
@@ -298,7 +301,7 @@ public sealed class ManageSpacesHowToTests : IAsyncLifetime
         retrieved.Found.ShouldBeFalse();
 
         var reusePattern = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = "Reuse pattern after purge",
                 MatchPatterns = [pattern],

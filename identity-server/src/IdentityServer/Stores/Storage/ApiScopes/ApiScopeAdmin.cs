@@ -57,6 +57,7 @@ internal sealed class ApiScopeAdmin(
             ScopeNameBatchOutcomeKind.Success => SaveResult.Success<ApiScopeId>(id.Value, (DataVersion)(1)),
             ScopeNameBatchOutcomeKind.AlreadyExists =>
                 SaveResult.Failure<ApiScopeId>(StorageError.AlreadyExists("api_scope", scope.Name)),
+            ScopeNameBatchOutcomeKind.AttributeConflict => SaveResult.Failure<ApiScopeId>(result.Error!),
             ScopeNameBatchOutcomeKind.NameTakenByOtherKind =>
                 SaveResult.Failure<ApiScopeId>(StorageError.AlreadyExists("identity_resource", scope.Name)),
             _ => throw new InvalidOperationException($"Unexpected ScopeNameBatchOutcomeKind: {result.Kind}")
@@ -71,9 +72,9 @@ internal sealed class ApiScopeAdmin(
             return GetResult.NotFound<ApiScopeConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var schema = await schemaStore.GetAsync(SchemaId.ApiScope, ct);
-        return GetResult.Found(MapToConfiguration(dso, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<GetResult<ApiScopeConfiguration>> GetByNameAsync(string name, Ct ct)
@@ -84,9 +85,25 @@ internal sealed class ApiScopeAdmin(
             return GetResult.NotFound<ApiScopeConfiguration>();
         }
 
-        var (dso, version) = result.Value;
+        var (dso, version, timestamps) = result.Value;
         var schema = await schemaStore.GetAsync(SchemaId.ApiScope, ct);
-        return GetResult.Found(MapToConfiguration(dso, schema), (DataVersion)(version));
+        return GetResult.Found(MapToConfiguration(dso, schema, timestamps), (DataVersion)(version));
+    }
+
+    public async Task<GetResult<ApiScopeConfiguration>> GetByAttributeAsync(AttributeCode code, object value, Ct ct)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        ArgumentNullException.ThrowIfNull(value);
+
+        var result = await repository.TryReadByAttributeAsync(code, value, ct);
+        if (result is null)
+        {
+            return GetResult.NotFound<ApiScopeConfiguration>();
+        }
+
+        var (dso, version, timestamps) = result.Value;
+        var schema = await schemaStore.GetAsync(SchemaId.ApiScope, ct);
+        return GetResult.Found(MapToConfiguration(dso, schema, timestamps), (DataVersion)(version));
     }
 
     public async Task<SaveResult<ApiScopeId>> UpdateAsync(ApiScopeId id, UpdateApiScope scope, DataVersion expectedVersion, Ct ct)
@@ -127,6 +144,7 @@ internal sealed class ApiScopeAdmin(
             ScopeNameBatchOutcomeKind.UnexpectedVersion => SaveResult.Failure<ApiScopeId>(StorageError.VersionConflict()),
             ScopeNameBatchOutcomeKind.DoesNotExist => SaveResult.Failure<ApiScopeId>(StorageError.NotFound("api_scope", idValue.ToString())),
             ScopeNameBatchOutcomeKind.AlreadyExists => SaveResult.Failure<ApiScopeId>(StorageError.AlreadyExists("api_scope", scope.Name)),
+            ScopeNameBatchOutcomeKind.AttributeConflict => SaveResult.Failure<ApiScopeId>(result.Error!),
             ScopeNameBatchOutcomeKind.NameTakenByOtherKind =>
                 SaveResult.Failure<ApiScopeId>(StorageError.AlreadyExists("identity_resource", scope.Name)),
             _ => throw new InvalidOperationException($"Unexpected ScopeNameBatchOutcomeKind: {result.Kind}")
@@ -149,8 +167,8 @@ internal sealed class ApiScopeAdmin(
 
     public async Task<QueryResult<ApiScopeListItem>> QueryAsync(QueryRequest<ApiScopeFilter, ApiScopeSortField> request, Ct ct)
     {
-        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.ToStorage(), ct));
-        return result.ConvertTo(MapToListItem).ToModel(request.Range);
+        var result = await StorageMapping.ExecuteQueryAsync(() => repository.QueryAsync(request.Filter, request.Sort, request.Range.ToStorage(), ct));
+        return result.ConvertTo(item => MapToListItem(item.Dso, item.Timestamps)).ToModel(request.Range);
     }
 
     private async Task<StorageError> BuildInUseErrorAsync(Guid scopeId, Ct ct)
@@ -208,6 +226,11 @@ internal sealed class ApiScopeAdmin(
             return StorageError.ValidationFailed(string.Join("; ", errors));
         }
 
+        if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.ApiScope, schema, extendedProperties) is { } indexError)
+        {
+            return indexError;
+        }
+
         return null;
     }
 
@@ -257,7 +280,7 @@ internal sealed class ApiScopeAdmin(
             ExtendedAttributeValues = EavMapper.ToDsoList(extendedProperties)
         };
 
-    private static ApiScopeConfiguration MapToConfiguration(ApiScopeDso.V1 dso, IReadOnlyAttributeSchema? schema) =>
+    private static ApiScopeConfiguration MapToConfiguration(ApiScopeDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             Name = dso.Name,
@@ -268,16 +291,20 @@ internal sealed class ApiScopeAdmin(
             Required = dso.Required,
             Emphasize = dso.Emphasize,
             UserClaims = new List<string>(dso.UserClaims),
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList()
+            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList(),
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 
-    private static ApiScopeListItem MapToListItem(ApiScopeDso.V1 dso) =>
+    private static ApiScopeListItem MapToListItem(ApiScopeDso.V1 dso, EntityTimestamps timestamps) =>
         new()
         {
             Id = dso.Id,
             Name = dso.Name,
             DisplayName = dso.DisplayName,
             Enabled = dso.Enabled,
-            Description = dso.Description
+            Description = dso.Description,
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
         };
 }

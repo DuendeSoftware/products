@@ -84,7 +84,15 @@ internal sealed class ScimBulkEndpoint(
             var statusCode = int.TryParse(opResult.Status, out var code) ? code : 0;
             if (statusCode >= 400)
             {
-                logger.ScimBulkOperationErrorStatus(LogLevel.Warning, operationIndex);
+                var error = opResult.Response is ScimErrorResponse responseError ? responseError : null;
+                logger.ScimBulkOperationErrorStatus(
+                    LogLevel.Warning,
+                    operationIndex,
+                    op.Method,
+                    op.Path,
+                    op.BulkId,
+                    error?.ScimType,
+                    error?.Detail ?? string.Empty);
                 errorCount++;
             }
 

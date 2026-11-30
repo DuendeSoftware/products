@@ -1,0 +1,55 @@
+{
+  "source": {
+    "url": "https://developer.okta.com/docs/reference/scim/scim-20/#update-a-specific-group-name",
+    "raw": "https://raw.githubusercontent.com/okta/okta-developer-docs/master/packages/@okta/vuepress-site/docs/reference/scim/scim-20/index.md",
+    "section": "Update a specific Group name",
+    "requestBlock": 26,
+    "responseBlock": 27,
+    "licence": "rewritten"
+  },
+  "scenario": "Okta renames a group with a replace that has no path and an object value holding id and displayName.",
+  "request": {
+    "method": "PATCH",
+    "path": "/scim/v2/Groups/3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+    "headers": {
+      "User-Agent": "Okta SCIM Client 1.0.0",
+      "Authorization": "<Authorization credentials>"
+    },
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+      ],
+      "Operations": [
+        {
+          "op": "replace",
+          "value": {
+            "id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+            "displayName": "Engineering Renamed"
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Group"
+      ],
+      "id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+      "displayName": "Engineering Renamed",
+      "members": null,
+      "meta": {
+        "resourceType": "Group"
+      }
+    }
+  },
+  "expect": {
+    "status": [200, 204],
+    "fields": {
+      "$.id": "3d8f5c1e-62a7-4b19-8e04-b7a9f6d2c350",
+      "$.displayName": "Engineering Renamed"
+    },
+    "notes": "members is null in the source response; Okta does not need the member list back. The source also accepts 204 with no body."
+  }
+}

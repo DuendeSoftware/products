@@ -9,6 +9,7 @@ using Duende.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Builder;
 using Duende.Storage.Internal.Operations;
+using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Internal.Telemetry;
 using Duende.Storage.Schema;
@@ -305,10 +306,10 @@ public sealed class PoolIdAllocationTests : IAsyncLifetime
         var spaceGuid = Guid.CreateVersion7();
         var space = new SpaceDso.V1(spaceGuid, name, Enabled: true, poolId, [], IsDeleted: isDeleted);
         var searchFields = new SearchFieldsBuilder()
-            .Add("name", name)
-            .Add("enabled", true)
-            .Add("poolId", poolId)
-            .Add("isDeleted", isDeleted)
+            .Add(new StringField("name"), name)
+            .Add(new BooleanField("enabled"), true)
+            .Add(new NumberField("poolId"), poolId)
+            .Add(new BooleanField("isDeleted"), isDeleted)
             .Build();
 
         (await partitionedStorage.CreateAsync(
@@ -330,7 +331,7 @@ public sealed class PoolIdAllocationTests : IAsyncLifetime
         return result.Id!;
     }
 
-    private static CreateSpaceConfiguration CreateConfiguration(string name, PoolId? poolId) => new()
+    private static CreateSpace CreateConfiguration(string name, PoolId? poolId) => new()
     {
         Name = name,
         MatchPatterns = [new SpaceMatchPattern { Origin = $"https://{name}.example.com" }],

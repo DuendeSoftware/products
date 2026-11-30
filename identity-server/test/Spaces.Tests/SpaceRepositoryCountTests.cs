@@ -92,8 +92,9 @@ public sealed class SpaceRepositoryCountTests : IAsyncLifetime
 
         var current = await _admin.GetAsync(space, _ct);
         current.Found.ShouldBeTrue();
-        current.Item!.Name = "renamed";
-        (await _admin.UpdateAsync(space, current.Item, current.Version!, _ct)).IsSuccess.ShouldBeTrue();
+        var update = current.Item!.ToUpdate();
+        update.Name = "renamed";
+        (await _admin.UpdateAsync(space, update, current.Version!, _ct)).IsSuccess.ShouldBeTrue();
 
         (await _repository.GetActiveCountAsync(_ct)).ShouldBe(before);
     }
@@ -126,7 +127,7 @@ public sealed class SpaceRepositoryCountTests : IAsyncLifetime
     private async Task<SpaceId> CreateSpaceAsync(string name, string origin)
     {
         var result = await _admin.CreateAsync(
-            new CreateSpaceConfiguration
+            new CreateSpace
             {
                 Name = name,
                 MatchPatterns = [new SpaceMatchPattern { Origin = origin }]
