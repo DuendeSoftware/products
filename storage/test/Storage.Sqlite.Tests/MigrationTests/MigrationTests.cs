@@ -257,3 +257,8 @@ public partial class LinkMigrationTests
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new SqliteMigrationFixtureFactory();
 }
+
+public partial class StoreLinkDeadlockStressRestrictTests
+{
+    private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new SqliteMigrationFixtureFactory();
+}

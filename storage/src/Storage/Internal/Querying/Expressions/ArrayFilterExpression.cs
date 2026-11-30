@@ -38,7 +38,7 @@ public sealed record ArrayFilterExpression : IQueryFilterExpression
             throw new ArgumentException("Array field path cannot be null or whitespace.", nameof(arrayFieldPath));
         }
 
-        ArrayFieldPath = arrayFieldPath.ToUpperInvariant();
+        ArrayFieldPath = StringNormalization.UpperPath(arrayFieldPath);
         Filter = filter ?? throw new ArgumentNullException(nameof(filter));
     }
 }

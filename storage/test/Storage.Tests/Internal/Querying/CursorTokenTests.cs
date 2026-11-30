@@ -518,6 +518,24 @@ public sealed class CursorTokenTests
     }
 
     [Fact]
+    public void casing_mismatch_is_sort_mismatch()
+    {
+        // A token issued for a Sensitive sort on "name" must be rejected when the same query is retried
+        // with an Insensitive sort on the same field path (and vice versa) — the fingerprint includes a
+        // casing-specific suffix precisely to catch this, so the two must never decode as compatible.
+        var sensitiveSort = new SortParameter(new StringField("name", casing: StringCasing.Sensitive));
+        var insensitiveSort = new SortParameter(new StringField("name", casing: StringCasing.Insensitive));
+
+        var tokenFromSensitiveSort = CursorToken.ForPage(CursorDirection.Forward, EntityType, sensitiveSort, Guid.NewGuid(), "a").Encode();
+        var ex = Should.Throw<InvalidContinuationTokenException>(() => CursorToken.Decode(tokenFromSensitiveSort, insensitiveSort, EntityType));
+        ex.Reason.ShouldBe(InvalidContinuationTokenReason.SortMismatch);
+
+        var tokenFromInsensitiveSort = CursorToken.ForPage(CursorDirection.Forward, EntityType, insensitiveSort, Guid.NewGuid(), "a").Encode();
+        var ex2 = Should.Throw<InvalidContinuationTokenException>(() => CursorToken.Decode(tokenFromInsensitiveSort, sensitiveSort, EntityType));
+        ex2.Reason.ShouldBe(InvalidContinuationTokenReason.SortMismatch);
+    }
+
+    [Fact]
     public void entity_type_mismatch_is_sort_mismatch()
     {
         var token = CursorToken.ForPage(CursorDirection.Forward, EntityType, StringSortAsc, Guid.NewGuid(), "a").Encode();

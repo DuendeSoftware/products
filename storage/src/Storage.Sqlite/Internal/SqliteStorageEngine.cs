@@ -34,7 +34,7 @@ internal sealed class SqliteStorageEngine(
     OutboxSubscriptions outboxSubscriptions,
     ILogger<SqliteStorageEngine> logger) : StoreBase, IPartitionedStorage, ICrossPartitionStorage, IStorageInstanceSchema
 {
-    private const int RequiredSchemaVersion = 3;
+    private const int RequiredSchemaVersion = 4;
     private static readonly SqliteDialect Dialect = new();
 
     // SQLite's default schema is "main", used for SqlWhereClauseBuilder schema-qualified table names
@@ -470,6 +470,11 @@ internal sealed class SqliteStorageEngine(
             }
         }
 
+        // No collation check for search_values.string_value: SQLite's default (and only ever
+        // applied) collation for TEXT columns is BINARY, which is already the ordinal comparison
+        // this schema needs, so there is nothing to verify beyond the column's existence/type
+        // already checked above.
+
         return new SchemaVerificationResult(errors);
     }
 
@@ -721,6 +726,100 @@ internal sealed class SqliteStorageEngine(
         }
     }
 
+    async Task<IReadOnlyDictionary<DataStorageKey, StoreGetResult>> IPartitionedStorage.TryReadManyAsync(
+        EntityType entityType,
+        IReadOnlySet<DataStorageKey> keys,
+        int maximum,
+        Ct ct)
+    {
+        try
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(maximum, StorageConstants.ReadManyByKeyMaxKeys);
+
+            if (keys.Count > maximum)
+            {
+                throw new InvalidOperationException(
+                    $"The number of requested keys ({keys.Count}) exceeds the maximum allowed ({maximum}).");
+            }
+
+            if (keys.Count == 0)
+            {
+                return new Dictionary<DataStorageKey, StoreGetResult>();
+            }
+
+            var keyVersions = keys.Select(key => key.DskVersion).Distinct().ToList();
+            if (keyVersions.Count > 1)
+            {
+                throw new ArgumentException("All keys must have the same key version.", nameof(keys));
+            }
+
+            var keyVersion = keyVersions[0];
+            var keysByValue = keys.ToDictionary(key => key.Value);
+
+            Log.ReadingDsos(logger, entityType, keys.Count);
+
+            await using var cnn = await OpenConnectionAsync(ct);
+
+            await using var cmd = cnn.CreateCommand();
+
+            var keyParams = new List<string>();
+            var i = 0;
+            foreach (var key in keys)
+            {
+                var paramName = $"@key{i}";
+                keyParams.Add(paramName);
+                _ = cmd.Parameters.AddWithValue(paramName, key.Value.ToString());
+                i++;
+            }
+
+            var inClause = string.Join(", ", keyParams);
+            cmd.CommandText = $"""
+                SELECT i.key_value, v.entity_id, v.value, v.dso_type_schema_version, v.value_version, v.created_at, v.last_updated_at
+                FROM main.entity_keys i
+                INNER JOIN main.entities v ON i.entity_type_id = v.entity_type_id AND i.entity_id = v.entity_id
+                WHERE i.entity_type_id = @entity_type_id
+                    AND i.key_type_id = @key_type_id
+                    AND i.key_type_version = @key_type_version
+                    AND i.key_value IN ({inClause})
+                    AND i.pool_id = @pool_id
+                    AND v.pool_id = @pool_id
+                """;
+
+            _ = cmd.Parameters.AddWithValue("@entity_type_id", (int)entityType.Id);
+            _ = cmd.Parameters.AddWithValue("@key_type_id", (int)keyVersion.KeyType.Id);
+            _ = cmd.Parameters.AddWithValue("@key_type_version", (int)keyVersion.SchemaVersion);
+            _ = cmd.Parameters.AddWithValue("@pool_id", PoolId.Value);
+
+            Log.ExecutingSql(logger, cmd.CommandText);
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+            var results = new Dictionary<DataStorageKey, StoreGetResult>();
+            while (await reader.ReadAsync(ct))
+            {
+                var key = keysByValue[Guid.Parse(reader.GetString(0))];
+                var entityId = Guid.Parse(reader.GetString(1));
+                var jsonValue = reader.GetString(2);
+                var dsoTypeVersion = reader.GetInt32(3);
+                var valueVersion = reader.GetInt32(4);
+                var created = DateTimeOffset.Parse(reader.GetString(5), null, DateTimeStyles.RoundtripKind);
+                var lastUpdated = DateTimeOffset.Parse(reader.GetString(6), null, DateTimeStyles.RoundtripKind);
+
+                var version = new DataStorageObjectVersion(entityType, (uint)dsoTypeVersion);
+                var dsoType = dataStorageTypeRegistry.Get(version);
+                var item = (IDataStorageObject)JsonSerializer.Deserialize(jsonValue, dsoType)!;
+
+                results[key] = StoreGetResult.IsFound(item, entityId, valueVersion, created, lastUpdated);
+            }
+
+            return results;
+        }
+        catch (SqliteException ex) when (IsMissingStorageTable(ex))
+        {
+            throw StorageSchemaMissing(ex);
+        }
+    }
+
     /// <summary>
     /// Updates an existing entity in the store.
     /// </summary>
@@ -954,9 +1053,10 @@ internal sealed class SqliteStorageEngine(
             {
                 var sortColumn = GetSortColumnName(sort.Field!);
                 var sortDirection = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
+                var nullsCaseOrder = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
                 allMatchesSelect = $"SELECT v.entity_id, v.value, v.dso_type_schema_version, v.value_version, v.created_at, v.last_updated_at, {sortColumn} AS sort_value";
-                pagedOrderBy = $"ORDER BY CASE WHEN sort_value IS NULL THEN 1 ELSE 0 END, sort_value {sortDirection}, entity_id ASC";
-                outerOrderBy = $"ORDER BY CASE WHEN p.sort_value IS NULL THEN 1 ELSE 0 END, p.sort_value {sortDirection}, p.entity_id ASC";
+                pagedOrderBy = $"ORDER BY CASE WHEN sort_value IS NULL THEN 1 ELSE 0 END {nullsCaseOrder}, sort_value {sortDirection}, entity_id ASC";
+                outerOrderBy = $"ORDER BY CASE WHEN p.sort_value IS NULL THEN 1 ELSE 0 END {nullsCaseOrder}, p.sort_value {sortDirection}, p.entity_id ASC";
             }
             else
             {
@@ -1071,17 +1171,17 @@ internal sealed class SqliteStorageEngine(
             await using var cmd = cnn.CreateCommand();
             var queryClauses = BuildQueryClauses(cmd, filter, sort, entityType);
 
-            var fieldPaths = fields.Select(f => f.Path).ToList();
+            var fieldsList = fields.ToList();
             var fieldConditions = new List<string>();
             var paramIndex = 0;
-            for (var i = 0; i < fieldPaths.Count; i++)
+            for (var i = 0; i < fieldsList.Count; i++)
             {
-                if (SystemFields.IsSystemField(fieldPaths[i]))
+                if (SystemFields.IsSystemField(fieldsList[i].Path))
                 {
                     continue;
                 }
 
-                _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", DeterministicGuidGenerator.Create(fieldPaths[i].ToUpperInvariant()).ToByteArray());
+                _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", fieldsList[i].PathId.ToByteArray());
                 fieldConditions.Add($"field_sv.field_path = @select_field_{paramIndex}");
                 paramIndex++;
             }
@@ -1347,17 +1447,17 @@ internal sealed class SqliteStorageEngine(
         await using var cmd = cnn.CreateCommand();
         var queryClauses = BuildCursorQueryClauses(cmd, filter, sort, position, traversal, entityType);
 
-        var fieldPaths = fields.Select(f => f.Path).ToList();
+        var fieldsList = fields.ToList();
         var fieldConditions = new List<string>();
         var paramIndex = 0;
-        for (var i = 0; i < fieldPaths.Count; i++)
+        for (var i = 0; i < fieldsList.Count; i++)
         {
-            if (SystemFields.IsSystemField(fieldPaths[i]))
+            if (SystemFields.IsSystemField(fieldsList[i].Path))
             {
                 continue;
             }
 
-            _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", DeterministicGuidGenerator.Create(fieldPaths[i].ToUpperInvariant()).ToByteArray());
+            _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", fieldsList[i].PathId.ToByteArray());
             fieldConditions.Add($"field_sv.field_path = @select_field_{paramIndex}");
             paramIndex++;
         }
@@ -1502,6 +1602,7 @@ internal sealed class SqliteStorageEngine(
         {
             var sortFieldPath = sort.Field!.Path;
             var sortDirection = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
+            var nullsCaseOrder = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
             var sortColumn = GetSortColumnName(sort.Field!);
 
             if (SystemFields.IsSystemField(sortFieldPath))
@@ -1519,12 +1620,12 @@ internal sealed class SqliteStorageEngine(
                       AND sort_sv.item_index = -1
                     """;
 
-                _ = cmd.Parameters.AddWithValue("@sort_field_path", DeterministicGuidGenerator.Create(sortFieldPath.ToUpperInvariant()).ToByteArray());
+                _ = cmd.Parameters.AddWithValue("@sort_field_path", sort.Field!.PathId.ToByteArray());
             }
 
             orderByClause = $"""
                 ORDER BY
-                  CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END,
+                  CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END {nullsCaseOrder},
                   {sortColumn} {sortDirection},
                   v.entity_id ASC
                 """;
@@ -1598,7 +1699,7 @@ internal sealed class SqliteStorageEngine(
                   AND sort_sv.item_index = -1
                 """;
 
-            _ = cmd.Parameters.AddWithValue("@sort_field_path", DeterministicGuidGenerator.Create(sortFieldPath.ToUpperInvariant()).ToByteArray());
+            _ = cmd.Parameters.AddWithValue("@sort_field_path", sort.Field!.PathId.ToByteArray());
         }
 
         return (whereClause, joinClause, sortColumn);

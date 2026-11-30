@@ -24,7 +24,7 @@ public sealed record EqualExpression : IQueryFilterExpression
     /// </summary>
     /// <param name="field">The field to compare.</param>
     /// <param name="value">The value to compare against.</param>
-    public EqualExpression(Field field, object value)
+    internal EqualExpression(Field field, object value)
     {
         Field = field ?? throw new ArgumentNullException(nameof(field));
         Value = value ?? throw new ArgumentNullException(nameof(value));

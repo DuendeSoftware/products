@@ -13,13 +13,35 @@ namespace Duende.Storage.MsSql.Internal;
 /// </summary>
 internal sealed class MsSqlDialect : ISqlDialect
 {
-    public string CaseInsensitiveLikeOperator => "LIKE";
-
     public string TrueLiteral => "1=1";
 
     public string FalseLiteral => "1=0";
 
-    public string EscapeLikeWildcards(string value)
+    // string_value has collation Latin1_General_100_BIN2 (V004), so plain LIKE already does a
+    // byte-for-byte case-sensitive match and can seek on the column's index.
+    public string BuildPatternPredicate(string columnExpression, PatternMatchKind kind, string value, bool negate, Func<object, string> addParameter)
+    {
+        var escaped = EscapeLikeWildcards(value);
+        var pattern = kind switch
+        {
+            PatternMatchKind.Contains => $"%{escaped}%",
+            PatternMatchKind.StartsWith => $"{escaped}%",
+            _ => $"%{escaped}"
+        };
+
+        var param = addParameter(pattern);
+        var op = negate ? "NOT LIKE" : "LIKE";
+        return $"{columnExpression} {op} {param}";
+    }
+
+    // field_path_text (unlike string_value) was never given an explicit binary collation, so it still uses
+    // the database's default collation. On an accent- and/or case-insensitive database collation, a plain
+    // LIKE against it could match a differently-cased or accented sibling path. COLLATE here forces a
+    // byte-for-byte ordinal comparison for this one predicate, without altering the column's declared
+    // collation.
+    public string OrdinalTextColumn(string columnExpression) => $"{columnExpression} COLLATE Latin1_General_100_BIN2";
+
+    private static string EscapeLikeWildcards(string value)
     {
         if (string.IsNullOrEmpty(value))
         {

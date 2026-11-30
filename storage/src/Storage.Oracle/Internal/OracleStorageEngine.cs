@@ -35,7 +35,7 @@ internal sealed class OracleStorageEngine(
     OutboxSubscriptions outboxSubscriptions,
     ILogger<OracleStorageEngine> logger) : StoreBase, IPartitionedStorage, ICrossPartitionStorage, IStorageInstanceSchema
 {
-    private const int RequiredSchemaVersion = 3;
+    private const int RequiredSchemaVersion = 4;
     private static readonly ISqlDialect Dialect = new OracleDialect();
     private string? _resolvedSchema;
 
@@ -48,8 +48,17 @@ internal sealed class OracleStorageEngine(
 
         if (configureSession)
         {
+            // search_values.string_value has no per-column collation (USING_NLS_COMP) — Oracle VARCHAR2
+            // comparisons follow the session's NLS_COMP/NLS_SORT. ODP.NET managed and a fresh session on
+            // this product's supported Oracle versions both default to NLS_COMP=BINARY/NLS_SORT=BINARY
+            // (confirmed against Oracle Database Free 23.26 via sqlplus and via OracleConnection with no
+            // ALTER SESSION), which already gives byte-for-byte case-sensitive comparisons. But NLS_SORT's
+            // default is derived from NLS_LANGUAGE, which varies by Oracle install/territory (some
+            // non-English installs default to a linguistic sort, not BINARY). Pin both explicitly so string
+            // comparisons, LIKE and ORDER BY on string_value are deterministic across every customer
+            // install, instead of relying on the instance's default locale.
             await using var sessionCmd = conn.CreateCommand();
-            sessionCmd.CommandText = "ALTER SESSION SET NLS_COMP=LINGUISTIC NLS_SORT=BINARY_CI";
+            sessionCmd.CommandText = "ALTER SESSION SET NLS_COMP=BINARY NLS_SORT=BINARY";
             _ = await sessionCmd.ExecuteNonQueryAsync(ct);
         }
 
@@ -588,6 +597,10 @@ internal sealed class OracleStorageEngine(
 
         // Oracle has no user-defined table types (TVPs) — skip that verification.
 
+        // No collation check for search_values.string_value: Oracle VARCHAR2 columns have no
+        // per-column collation (USING_NLS_COMP), comparisons use the session's NLS_COMP/NLS_SORT
+        // settings instead, so there is nothing in the schema itself to verify here.
+
         return new SchemaVerificationResult(errors);
     }
 
@@ -873,6 +886,105 @@ internal sealed class OracleStorageEngine(
 
                         results.Add(StoreGetResult.IsFound(item, entityId, valueVersion, created, lastUpdated));
                     }
+                }
+            }
+
+            return results;
+        }
+        catch (OracleException ex) when (IsMissingStorageTable(ex))
+        {
+            throw StorageSchemaMissing(ex);
+        }
+    }
+
+    async Task<IReadOnlyDictionary<DataStorageKey, StoreGetResult>> IPartitionedStorage.TryReadManyAsync(
+        EntityType entityType,
+        IReadOnlySet<DataStorageKey> keys,
+        int maximum,
+        Ct ct)
+    {
+        try
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(maximum, StorageConstants.ReadManyByKeyMaxKeys);
+
+            if (keys.Count > maximum)
+            {
+                throw new InvalidOperationException(
+                    $"The number of requested keys ({keys.Count}) exceeds the maximum allowed ({maximum}).");
+            }
+
+            if (keys.Count == 0)
+            {
+                return new Dictionary<DataStorageKey, StoreGetResult>();
+            }
+
+            var keyVersions = keys.Select(key => key.DskVersion).Distinct().ToList();
+            if (keyVersions.Count > 1)
+            {
+                throw new ArgumentException("All keys must have the same key version.", nameof(keys));
+            }
+
+            var keyVersion = keyVersions[0];
+            var keysByValue = keys.ToDictionary(key => key.Value);
+
+            Log.ReadingDsos(logger, entityType, keys.Count);
+
+            await using var connection = await OpenConnectionAsync(ct);
+            var schema = await ResolveSchemaAsync(connection, ct);
+            var prefix = SchemaPrefix(schema);
+
+            var keyValues = keysByValue.Keys.ToList();
+            var results = new Dictionary<DataStorageKey, StoreGetResult>();
+
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandType = CommandType.Text;
+
+            var paramNames = new List<string>(keyValues.Count);
+            for (var i = 0; i < keyValues.Count; i++)
+            {
+                var pName = $":kv{i}";
+                paramNames.Add(pName);
+                Dialect.AddParameter(cmd, pName, keyValues[i]);
+            }
+
+            cmd.CommandText = $"""
+                SELECT i.key_value, v.entity_id, v.value, v.dso_type_schema_version, v.value_version, v.created_at, v.last_updated_at
+                FROM {prefix}ENTITY_KEYS i
+                INNER JOIN {prefix}ENTITIES v
+                    ON i.entity_type_id = v.entity_type_id
+                    AND i.entity_id = v.entity_id
+                    AND i.pool_id = v.pool_id
+                WHERE i.entity_type_id = :entityTypeId
+                  AND i.key_type_id = :keyTypeId
+                  AND i.key_type_version = :keyTypeVersion
+                  AND i.key_value IN ({string.Join(", ", paramNames)})
+                  AND i.pool_id = :poolId
+                """;
+
+            Dialect.AddParameter(cmd, ":entityTypeId", (int)entityType.Id);
+            Dialect.AddParameter(cmd, ":keyTypeId", (int)keyVersion.KeyType.Id);
+            Dialect.AddParameter(cmd, ":keyTypeVersion", (int)keyVersion.SchemaVersion);
+            Dialect.AddParameter(cmd, ":poolId", PoolId.Value);
+
+            Log.ExecutingSql(logger, cmd.CommandText);
+            var reader = (OracleDataReader)await cmd.ExecuteReaderAsync(ct);
+            await using (reader)
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    var key = keysByValue[ReadGuid(reader, 0)];
+                    var entityId = ReadGuid(reader, 1);
+                    var jsonValue = reader.GetString(2);
+                    var dsoTypeVersion = reader.GetInt32(3);
+                    var valueVersion = reader.GetInt32(4);
+                    var created = ReadDateTimeOffset(reader, 5);
+                    var lastUpdated = ReadDateTimeOffset(reader, 6);
+
+                    var version = new DataStorageObjectVersion(entityType, (uint)dsoTypeVersion);
+                    var dsoType = dataStorageTypeRegistry.Get(version);
+                    var item = (IDataStorageObject)JsonSerializer.Deserialize(jsonValue, dsoType)!;
+
+                    results[key] = StoreGetResult.IsFound(item, entityId, valueVersion, created, lastUpdated);
                 }
             }
 
@@ -1440,9 +1552,10 @@ internal sealed class OracleStorageEngine(
             {
                 var sortColumn = GetSortColumnName(sort.Field!);
                 var sortDirection = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
+                var nullsCaseOrder = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
                 allMatchesSelect = $"SELECT v.entity_id, v.value, v.dso_type_schema_version, v.value_version, v.created_at, v.last_updated_at, {sortColumn} AS sort_value";
-                pagedOrderBy = $"ORDER BY CASE WHEN sort_value IS NULL THEN 1 ELSE 0 END, sort_value {sortDirection}, entity_id ASC";
-                outerOrderBy = $"ORDER BY CASE WHEN p.sort_value IS NULL THEN 1 ELSE 0 END, p.sort_value {sortDirection}, p.entity_id ASC";
+                pagedOrderBy = $"ORDER BY CASE WHEN sort_value IS NULL THEN 1 ELSE 0 END {nullsCaseOrder}, sort_value {sortDirection}, entity_id ASC";
+                outerOrderBy = $"ORDER BY CASE WHEN p.sort_value IS NULL THEN 1 ELSE 0 END {nullsCaseOrder}, p.sort_value {sortDirection}, p.entity_id ASC";
             }
             else
             {
@@ -1655,17 +1768,17 @@ internal sealed class OracleStorageEngine(
 
             var queryClauses = BuildQueryClauses(cmd, schema, prefix, filter, sort, skip, entityType);
 
-            var fieldPaths = fields.Select(f => f.Path).ToList();
+            var fieldsList = fields.ToList();
             var fieldConditions = new List<string>();
             var paramIndex = 0;
-            for (var i = 0; i < fieldPaths.Count; i++)
+            for (var i = 0; i < fieldsList.Count; i++)
             {
-                if (SystemFields.IsSystemField(fieldPaths[i]))
+                if (SystemFields.IsSystemField(fieldsList[i].Path))
                 {
                     continue;
                 }
 
-                Dialect.AddParameter(cmd, $":select_field_{paramIndex}", DeterministicGuidGenerator.Create(fieldPaths[i].ToUpperInvariant()));
+                Dialect.AddParameter(cmd, $":select_field_{paramIndex}", fieldsList[i].PathId);
                 fieldConditions.Add($"field_sv.field_path = :select_field_{paramIndex}");
                 paramIndex++;
             }
@@ -1847,17 +1960,17 @@ internal sealed class OracleStorageEngine(
 
         var queryClauses = BuildCursorQueryClauses(cmd, schema, prefix, filter, sort, position, traversal, entityType);
 
-        var fieldPaths = fields.Select(f => f.Path).ToList();
+        var fieldsList = fields.ToList();
         var fieldConditions = new List<string>();
         var paramIndex = 0;
-        for (var i = 0; i < fieldPaths.Count; i++)
+        for (var i = 0; i < fieldsList.Count; i++)
         {
-            if (SystemFields.IsSystemField(fieldPaths[i]))
+            if (SystemFields.IsSystemField(fieldsList[i].Path))
             {
                 continue;
             }
 
-            Dialect.AddParameter(cmd, $":select_field_{paramIndex}", DeterministicGuidGenerator.Create(fieldPaths[i].ToUpperInvariant()));
+            Dialect.AddParameter(cmd, $":select_field_{paramIndex}", fieldsList[i].PathId);
             fieldConditions.Add($"field_sv.field_path = :select_field_{paramIndex}");
             paramIndex++;
         }
@@ -3223,14 +3336,14 @@ internal sealed class OracleStorageEngine(
                       AND sort_sv.item_index = -1
                     """;
 
-                Dialect.AddParameter(cmd, ":sort_field_path", DeterministicGuidGenerator.Create(sortFieldPath.ToUpperInvariant()));
+                Dialect.AddParameter(cmd, ":sort_field_path", sort.Field!.PathId);
             }
 
             if (sort.Direction == SortDirection.Ascending)
             {
                 orderByClause = $"""
                     ORDER BY
-                      CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END,
+                      CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END ASC,
                       {sortColumn} ASC,
                       v.entity_id ASC
                     """;
@@ -3239,7 +3352,7 @@ internal sealed class OracleStorageEngine(
             {
                 orderByClause = $"""
                     ORDER BY
-                      CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END,
+                      CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END DESC,
                       {sortColumn} DESC,
                       v.entity_id ASC
                     """;
@@ -3318,7 +3431,7 @@ internal sealed class OracleStorageEngine(
                   AND sort_sv.item_index = -1
                 """;
 
-            Dialect.AddParameter(cmd, ":sort_field_path", DeterministicGuidGenerator.Create(sortFieldPath.ToUpperInvariant()));
+            Dialect.AddParameter(cmd, ":sort_field_path", sort.Field!.PathId);
         }
 
         return (whereClause, joinClause, sortColumn);

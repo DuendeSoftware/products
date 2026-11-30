@@ -37,7 +37,7 @@ internal sealed class PostgreSqlStorageEngine(
     OutboxSubscriptions outboxSubscriptions,
     ILogger<PostgreSqlStorageEngine> logger) : StoreBase, IPartitionedStorage, ICrossPartitionStorage, IStorageInstanceSchema
 {
-    private const int RequiredSchemaVersion = 3;
+    private const int RequiredSchemaVersion = 4;
     private static readonly ISqlDialect Dialect = new PostgreSqlDialect();
 
 #pragma warning disable CA1308 // PostgreSQL folds unquoted identifiers to lowercase; we must match migration behavior
@@ -266,6 +266,34 @@ internal sealed class PostgreSqlStorageEngine(
                     SchemaVerification.VerifyNullability(
                         errors, tableName, columnName, actualColumnNullability[tableName][columnName]);
                 }
+            }
+        }
+
+        // Verify search_values.string_value uses a binary (C/POSIX) collation, so a single plain
+        // LIKE path is correct for both case-sensitive and case-insensitive fields without relying
+        // on ILIKE.
+        if (actualColumns.TryGetValue("search_values", out var searchValuesColumns) &&
+            searchValuesColumns.Contains("string_value"))
+        {
+            await using var collationCmd = dataSource.CreateCommand(
+                """
+                SELECT col.collname
+                FROM pg_attribute a
+                JOIN pg_class c ON c.oid = a.attrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                LEFT JOIN pg_collation col ON col.oid = a.attcollation
+                WHERE n.nspname = $1 AND c.relname = 'search_values' AND a.attname = 'string_value'
+                """);
+            _ = collationCmd.Parameters.AddWithValue(_schemaName);
+            Log.ExecutingSql(logger, collationCmd.CommandText);
+            var collation = await collationCmd.ExecuteScalarAsync(ct);
+            var collationName = collation as string;
+            if (collationName is null || (collationName is not "C" and not "POSIX"))
+            {
+                errors.Add(new SchemaVerificationError(
+                    "search_values", "string_value",
+                    $"Column 'string_value' in '{_schemaName}.search_values' has collation '{collationName ?? "default"}', expected 'C' or 'POSIX'.",
+                    SchemaVerificationErrorKind.Other));
             }
         }
 
@@ -681,6 +709,89 @@ internal sealed class PostgreSqlStorageEngine(
         }
     }
 
+    async Task<IReadOnlyDictionary<DataStorageKey, StoreGetResult>> IPartitionedStorage.TryReadManyAsync(
+        EntityType entityType,
+        IReadOnlySet<DataStorageKey> keys,
+        int maximum,
+        Ct ct)
+    {
+        try
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(maximum, StorageConstants.ReadManyByKeyMaxKeys);
+
+            if (keys.Count > maximum)
+            {
+                throw new InvalidOperationException(
+                    $"The number of requested keys ({keys.Count}) exceeds the maximum allowed ({maximum}).");
+            }
+
+            if (keys.Count == 0)
+            {
+                return new Dictionary<DataStorageKey, StoreGetResult>();
+            }
+
+            var keyVersions = keys.Select(key => key.DskVersion).Distinct().ToList();
+            if (keyVersions.Count > 1)
+            {
+                throw new ArgumentException("All keys must have the same key version.", nameof(keys));
+            }
+
+            var keyVersion = keyVersions[0];
+            var keysByValue = keys.ToDictionary(key => key.Value);
+
+            Log.ReadingDsos(logger, entityType, keys.Count);
+
+            var keyArray = keysByValue.Keys.ToArray();
+
+            await using var cmd = dataSource.CreateCommand(
+                $"""
+                 SELECT i.key_value, v.entity_id, v.value, v.dso_type_schema_version, v.value_version, v.created_at, v.last_updated_at
+                 FROM {_entityKeys} i
+                 INNER JOIN {_entities} v ON i.entity_type_id = v.entity_type_id AND i.entity_id = v.entity_id
+                 WHERE i.entity_type_id = @entity_type_id
+                     AND i.key_type_id = @key_type_id
+                     AND i.key_type_version = @key_type_version
+                     AND i.key_value = ANY(@key_values)
+                     AND i.pool_id = @pool_id
+                     AND v.pool_id = @pool_id
+                 """);
+
+            _ = cmd.Parameters.AddWithValue("@entity_type_id", (int)entityType.Id);
+            _ = cmd.Parameters.AddWithValue("@key_type_id", (int)keyVersion.KeyType.Id);
+            _ = cmd.Parameters.AddWithValue("@key_type_version", (int)keyVersion.SchemaVersion);
+            _ = cmd.Parameters.Add(new NpgsqlParameter("@key_values", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = keyArray });
+            _ = cmd.Parameters.AddWithValue("@pool_id", PoolId.Value);
+
+            Log.ExecutingSql(logger, cmd.CommandText);
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+            var results = new Dictionary<DataStorageKey, StoreGetResult>();
+            while (await reader.ReadAsync(ct))
+            {
+                var key = keysByValue[reader.GetGuid(0)];
+                var entityId = reader.GetGuid(1);
+                var jsonValue = reader.GetString(2);
+                var dsoTypeVersion = reader.GetInt32(3);
+                var valueVersion = reader.GetInt32(4);
+                var created = await reader.GetFieldValueAsync<DateTimeOffset>(5, ct);
+                var lastUpdated = await reader.GetFieldValueAsync<DateTimeOffset>(6, ct);
+
+                var version = new DataStorageObjectVersion(entityType, (uint)dsoTypeVersion);
+                var dsoType = dataStorageTypeRegistry.Get(version);
+                var item = (IDataStorageObject)JsonSerializer.Deserialize(jsonValue, dsoType)!;
+
+                results[key] = StoreGetResult.IsFound(item, entityId, valueVersion, created, lastUpdated);
+            }
+
+            return results;
+        }
+        catch (PostgresException ex) when (IsMissingStorageTable(ex))
+        {
+            throw StorageSchemaMissing(ex);
+        }
+    }
+
     /// <summary>
     /// Updates an existing entity in the store.
     /// </summary>
@@ -973,9 +1084,10 @@ internal sealed class PostgreSqlStorageEngine(
             {
                 var sortColumn = GetSortColumnName(sort.Field!);
                 var sortDirection = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
+                var nullsOrder = sort.Direction == SortDirection.Ascending ? "NULLS LAST" : "NULLS FIRST";
                 allMatchesSelect = $"SELECT v.entity_id, v.value, v.dso_type_schema_version, v.value_version, v.created_at, v.last_updated_at, {sortColumn} AS sort_value";
-                pagedOrderBy = $"ORDER BY sort_value {sortDirection} NULLS LAST, entity_id ASC";
-                outerOrderBy = $"ORDER BY p.sort_value {sortDirection} NULLS LAST, p.entity_id ASC";
+                pagedOrderBy = $"ORDER BY sort_value {sortDirection} {nullsOrder}, entity_id ASC";
+                outerOrderBy = $"ORDER BY p.sort_value {sortDirection} {nullsOrder}, p.entity_id ASC";
             }
             else
             {
@@ -1094,17 +1206,17 @@ internal sealed class PostgreSqlStorageEngine(
 
             // Use a CTE to get filtered IDs, then join to get field values
             // Use "select_field_" prefix to avoid collision with WHERE clause parameters that use "field_path_"
-            var fieldPaths = fields.Select(f => f.Path).ToList();
+            var fieldsList = fields.ToList();
             var fieldConditions = new List<string>();
             var paramIndex = 0;
-            for (var i = 0; i < fieldPaths.Count; i++)
+            for (var i = 0; i < fieldsList.Count; i++)
             {
-                if (SystemFields.IsSystemField(fieldPaths[i]))
+                if (SystemFields.IsSystemField(fieldsList[i].Path))
                 {
                     continue;
                 }
 
-                _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", DeterministicGuidGenerator.Create(fieldPaths[i].ToUpperInvariant()));
+                _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", fieldsList[i].PathId);
                 fieldConditions.Add($"field_sv.field_path = @select_field_{paramIndex}");
                 paramIndex++;
             }
@@ -1385,17 +1497,17 @@ internal sealed class PostgreSqlStorageEngine(
 
         // Use a CTE to get filtered IDs with cursor paging, then join to get field values
         // Use "select_field_" prefix to avoid collision with WHERE clause parameters that use "field_path_"
-        var fieldPaths = fields.Select(f => f.Path).ToList();
+        var fieldsList = fields.ToList();
         var fieldConditions = new List<string>();
         var paramIndex = 0;
-        for (var i = 0; i < fieldPaths.Count; i++)
+        for (var i = 0; i < fieldsList.Count; i++)
         {
-            if (SystemFields.IsSystemField(fieldPaths[i]))
+            if (SystemFields.IsSystemField(fieldsList[i].Path))
             {
                 continue;
             }
 
-            _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", DeterministicGuidGenerator.Create(fieldPaths[i].ToUpperInvariant()));
+            _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", fieldsList[i].PathId);
             fieldConditions.Add($"field_sv.field_path = @select_field_{paramIndex}");
             paramIndex++;
         }
@@ -1547,6 +1659,7 @@ internal sealed class PostgreSqlStorageEngine(
         {
             var sortFieldPath = sort.Field!.Path;
             var sortDirection = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
+            var nullsOrder = sort.Direction == SortDirection.Ascending ? "NULLS LAST" : "NULLS FIRST";
 
             // Determine which column to sort on based on field type
             var sortColumn = GetSortColumnName(sort.Field!);
@@ -1568,12 +1681,12 @@ internal sealed class PostgreSqlStorageEngine(
                       AND sort_sv.item_index = -1
                     """;
 
-                _ = cmd.Parameters.AddWithValue("@sort_field_path", DeterministicGuidGenerator.Create(sortFieldPath.ToUpperInvariant()));
+                _ = cmd.Parameters.AddWithValue("@sort_field_path", sort.Field!.PathId);
             }
 
             orderByClause = $"""
                 ORDER BY
-                  {sortColumn} {sortDirection} NULLS LAST,
+                  {sortColumn} {sortDirection} {nullsOrder},
                   v.entity_id ASC
                 """;
         }
@@ -1646,7 +1759,7 @@ internal sealed class PostgreSqlStorageEngine(
                   AND sort_sv.item_index = -1
                 """;
 
-            _ = cmd.Parameters.AddWithValue("@sort_field_path", DeterministicGuidGenerator.Create(sortFieldPath.ToUpperInvariant()));
+            _ = cmd.Parameters.AddWithValue("@sort_field_path", sort.Field!.PathId);
         }
 
         return (whereClause, joinClause, sortColumn);

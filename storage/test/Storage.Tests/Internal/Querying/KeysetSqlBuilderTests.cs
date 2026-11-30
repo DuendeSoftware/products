@@ -18,11 +18,11 @@ public sealed class KeysetSqlBuilderTests : VerifyBase
     /// </summary>
     private sealed class NativeNullsOrderingDialect : ISqlDialect
     {
-        public string CaseInsensitiveLikeOperator => "ILIKE";
         public string TrueLiteral => "TRUE";
         public string FalseLiteral => "FALSE";
         public bool SupportsNullsOrdering => true;
-        public string EscapeLikeWildcards(string value) => value;
+        public string BuildPatternPredicate(string columnExpression, PatternMatchKind kind, string value, bool negate, Func<object, string> addParameter) =>
+            throw new NotSupportedException();
         public void AddParameter(DbCommand command, string name, object value) => throw new NotSupportedException();
     }
 
@@ -240,9 +240,11 @@ public sealed class KeysetSqlBuilderTests : VerifyBase
         var builder = new KeysetSqlBuilder(NativeDialect, SortColumn, direction, IdColumn);
         var forwardDirection = direction == SortDirection.Ascending ? "ASC" : "DESC";
         var mirroredDirection = direction == SortDirection.Ascending ? "DESC" : "ASC";
+        var forwardNulls = direction == SortDirection.Ascending ? "NULLS LAST" : "NULLS FIRST";
+        var mirroredNulls = direction == SortDirection.Ascending ? "NULLS FIRST" : "NULLS LAST";
 
-        builder.OrderBy(CursorDirection.Forward).ShouldBe($"{SortColumn} {forwardDirection} NULLS LAST, {IdColumn} ASC");
-        builder.OrderBy(CursorDirection.Backward).ShouldBe($"{SortColumn} {mirroredDirection} NULLS FIRST, {IdColumn} DESC");
+        builder.OrderBy(CursorDirection.Forward).ShouldBe($"{SortColumn} {forwardDirection} {forwardNulls}, {IdColumn} ASC");
+        builder.OrderBy(CursorDirection.Backward).ShouldBe($"{SortColumn} {mirroredDirection} {mirroredNulls}, {IdColumn} DESC");
     }
 
     [Theory]
@@ -253,11 +255,13 @@ public sealed class KeysetSqlBuilderTests : VerifyBase
         var builder = new KeysetSqlBuilder(CaseDialect, SortColumn, direction, IdColumn);
         var forwardDirection = direction == SortDirection.Ascending ? "ASC" : "DESC";
         var mirroredDirection = direction == SortDirection.Ascending ? "DESC" : "ASC";
+        var forwardNullsCase = direction == SortDirection.Ascending ? "ASC" : "DESC";
+        var mirroredNullsCase = direction == SortDirection.Ascending ? "DESC" : "ASC";
 
         builder.OrderBy(CursorDirection.Forward).ShouldBe(
-            $"CASE WHEN {SortColumn} IS NULL THEN 1 ELSE 0 END ASC, {SortColumn} {forwardDirection}, {IdColumn} ASC");
+            $"CASE WHEN {SortColumn} IS NULL THEN 1 ELSE 0 END {forwardNullsCase}, {SortColumn} {forwardDirection}, {IdColumn} ASC");
         builder.OrderBy(CursorDirection.Backward).ShouldBe(
-            $"CASE WHEN {SortColumn} IS NULL THEN 1 ELSE 0 END DESC, {SortColumn} {mirroredDirection}, {IdColumn} DESC");
+            $"CASE WHEN {SortColumn} IS NULL THEN 1 ELSE 0 END {mirroredNullsCase}, {SortColumn} {mirroredDirection}, {IdColumn} DESC");
     }
 
     [Fact]

@@ -5,7 +5,7 @@
     "allowPrerelease": true
   },
   "msbuild-sdks": {
-    "Aspire.AppHost.Sdk": "13.6.5"
+    "Aspire.AppHost.Sdk": "17.0.0"
   },
   "test": {
     "runner": "Microsoft.Testing.Platform"

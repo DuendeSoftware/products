@@ -14,6 +14,7 @@ internal sealed class OracleStorageEngineFixtureFactory(AspireFixture aspire) : 
             configureStorage: AddStorageInstance,
             configureServices: configureServices,
             beforeMigrate: CreateTestDatabasesAsync,
+            needsMigration: sp => sp.GetServices<ProvisionedTestDatabase>().Any(db => !db.IsReused),
             ct: ct
         );
 

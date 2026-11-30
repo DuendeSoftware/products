@@ -5,6 +5,7 @@ using Duende.Storage.Internal;
 using Duende.Storage.Internal.Builder;
 using Duende.Storage.Internal.Operations;
 using Duende.Storage.Internal.Querying;
+using Duende.Storage.Internal.Querying.Expressions;
 using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Internal.Pagination;
@@ -24,6 +25,15 @@ public partial class QueryStoreBasicExpressionTests
     private readonly EntityType _testEntityType = new(3, "TestEntity");
 
     private readonly Ct _ct = TestContext.Current.CancellationToken;
+
+    private static readonly StringField NameField = new("name");
+    private static readonly NumberField ScoreField = new("score");
+    private static readonly NumberField PriceField = new("price");
+    private static readonly DateTimeField RecordedAtField = new("recordedAt");
+    private static readonly DateTimeField LastLoginField = new("lastLogin");
+    private static readonly BooleanField IsActiveField = new("isActive");
+    private static readonly StringField StatusField = new("status");
+    private static readonly StringArrayField TagsField = new("tags");
 
     private async Task<IStorageFixture> CreateProviderAsync() =>
         await FixtureFactory.CreateAsync(_ct, services =>
@@ -68,35 +78,35 @@ public partial class QueryStoreBasicExpressionTests
         };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
+        _ = searchFieldsBuilder.Add(NameField, name);
         if (score.HasValue)
         {
-            _ = searchFieldsBuilder.Add("score", score.Value);
+            _ = searchFieldsBuilder.Add(ScoreField, score.Value);
         }
 
         if (price.HasValue)
         {
-            _ = searchFieldsBuilder.Add("price", price.Value);
+            _ = searchFieldsBuilder.Add(PriceField, price.Value);
         }
 
         if (createdAt.HasValue)
         {
-            _ = searchFieldsBuilder.Add("recordedAt", createdAt.Value);
+            _ = searchFieldsBuilder.Add(RecordedAtField, createdAt.Value);
         }
 
         if (lastLogin.HasValue)
         {
-            _ = searchFieldsBuilder.Add("lastLogin", lastLogin.Value);
+            _ = searchFieldsBuilder.Add(LastLoginField, lastLogin.Value);
         }
 
         if (isActive.HasValue)
         {
-            _ = searchFieldsBuilder.Add("isActive", isActive.Value);
+            _ = searchFieldsBuilder.Add(IsActiveField, isActive.Value);
         }
 
         if (status != null)
         {
-            _ = searchFieldsBuilder.Add("status", status);
+            _ = searchFieldsBuilder.Add(StatusField, status);
         }
 
         var searchFields = searchFieldsBuilder.Build();
@@ -175,6 +185,53 @@ public partial class QueryStoreBasicExpressionTests
         result.Items.Count.ShouldBe(2);
         result.Items.Select(e => (TestEntityDso)e.Value).ShouldContain(x => x.Name == "Alpha");
         result.Items.Select(e => (TestEntityDso)e.Value).ShouldContain(x => x.Name == "Alpha Centauri");
+    }
+
+    [Fact]
+    public async Task query_string_field_starts_with_prefix_ending_in_last_scalar_before_surrogate_gap_should_return_prefix_matches()
+    {
+        // Covers the PostgreSqlDialect sargable-range optimization's edge case: U+D7FF is the last Unicode
+        // scalar value before the surrogate gap, so its exclusive upper bound must skip the gap
+        // (U+D800..U+DFFF are not valid scalar values) and land on U+E000, not throw or miscompute.
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        var prefix = "Tag-\uD7FF";
+        _ = await CreateTestEntityAsync(partitionedStorage, $"{prefix}-match");
+        _ = await CreateTestEntityAsync(partitionedStorage, "Tag-other");
+
+        var filter = new StringField("name").StartsWith(prefix);
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(_testEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert
+        result.Items.Count.ShouldBe(1);
+        result.Items.Select(e => (TestEntityDso)e.Value).ShouldContain(x => x.Name == $"{prefix}-match");
+    }
+
+    [Fact]
+    public async Task query_string_field_starts_with_prefix_ending_in_an_emoji_should_return_prefix_matches()
+    {
+        // Covers a prefix ending in a surrogate pair (a supplementary-plane scalar value, here an emoji):
+        // the exclusive upper bound must increment the whole scalar value, not a lone UTF-16 code unit.
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        var prefix = "Tag-\U0001F600";
+        _ = await CreateTestEntityAsync(partitionedStorage, $"{prefix}-match");
+        _ = await CreateTestEntityAsync(partitionedStorage, "Tag-other");
+
+        var filter = new StringField("name").StartsWith(prefix);
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(_testEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert
+        result.Items.Count.ShouldBe(1);
+        result.Items.Select(e => (TestEntityDso)e.Value).ShouldContain(x => x.Name == $"{prefix}-match");
     }
 
     [Fact]
@@ -2265,6 +2322,54 @@ public partial class QueryStoreBasicExpressionTests
         ((TestUserDso)result.Items[0].Value).Name.ShouldBe("Alice");
     }
 
+    // `ne` on a multi-valued field means NOT EXISTS item = value, not "every item differs from value" -
+    // this is pre-existing behaviour on main; pinned here unchanged.
+
+    [Fact]
+    public async Task query_array_not_equal_excludes_an_entity_whose_array_contains_the_value_even_with_other_items()
+    {
+        // Arrange
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        _ = await CreateTestUserWithTagsAsync(partitionedStorage, "Alice", ["Bob", "Alice"]);
+        _ = await CreateTestUserWithTagsAsync(partitionedStorage, "Charlie", ["Alice"]);
+
+        var filter = new NotExpression(new StringArrayField("tags").Contains("Bob"));
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(UserEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert: Alice's tags contain "Bob" (alongside "Alice"), so she's excluded; Charlie's don't, so he's included.
+        result.Items.Count.ShouldBe(1);
+        ((TestUserDso)result.Items[0].Value).Name.ShouldBe("Charlie");
+    }
+
+    [Fact]
+    public async Task query_array_not_equal_includes_an_entity_missing_the_array_field()
+    {
+        // Arrange
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        _ = await CreateTestUserWithTagsAsync(partitionedStorage, "Alice", ["Bob"]);
+        var noTagsId = UuidV7.New();
+        var noTagsDso = new TestUserDso { Name = "NoTags" };
+        var createResult = await partitionedStorage.CreateAsync(noTagsId, noTagsDso, [], [], Expiration.NoExpiration, [], Ct.None);
+        createResult.ShouldBe(CreateResult.Success);
+
+        var filter = new NotExpression(new StringArrayField("tags").Contains("Bob"));
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(UserEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert: an entity with no "tags" array at all has no item equal to "Bob", so NOT EXISTS holds and it's included.
+        result.Items.Count.ShouldBe(1);
+        ((TestUserDso)result.Items[0].Value).Name.ShouldBe("NoTags");
+    }
+
     private static async Task<UuidV7> CreateTestUserWithTagsAsync(
         IPartitionedStorage partitionedStorage,
         string name,
@@ -2274,10 +2379,10 @@ public partial class QueryStoreBasicExpressionTests
         var id = UuidV7.New();
         var dso = new TestUserDso { Name = name };
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
+        _ = searchFieldsBuilder.Add(NameField, name);
         for (var i = 0; i < tags.Length; i++)
         {
-            _ = searchFieldsBuilder.Add("tags", i, tags[i]);
+            _ = searchFieldsBuilder.Add(TagsField, i, tags[i]);
         }
 
         var searchFields = searchFieldsBuilder.Build();

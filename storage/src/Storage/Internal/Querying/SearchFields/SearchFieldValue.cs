@@ -1,6 +1,8 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using Duende.Storage.Internal.Querying.Fields;
+
 namespace Duende.Storage.Internal.Querying.SearchFields;
 
 /// <summary>
@@ -70,6 +72,7 @@ public sealed record SearchFieldValue
 
     private SearchFieldValue(
         string fieldPath,
+        Guid fieldPathId,
         int? itemIndex,
         string? stringValue,
         decimal? numberValue,
@@ -115,11 +118,11 @@ public sealed record SearchFieldValue
             throw new ArgumentException("Number, datetime, and boolean values cannot coexist with string or guid values.");
         }
 
-        FieldPath = fieldPath.ToUpperInvariant();
+        FieldPath = StringNormalization.UpperPath(fieldPath);
 
-        FieldPathId = DeterministicGuidGenerator.Create(FieldPath);
+        FieldPathId = fieldPathId;
         ItemIndex = itemIndex;
-        StringValue = stringValue?.ToUpperInvariant();
+        StringValue = stringValue;
         NumberValue = numberValue;
         DateTimeValue = dateTimeValue;
         BooleanValue = booleanValue;
@@ -127,139 +130,119 @@ public sealed record SearchFieldValue
     }
 
     /// <summary>
-    /// Creates a string-typed search field value for a scalar (non-array) field.
-    /// Populates both StringValue (for LIKE queries) and GuidValue (for fast exact-match queries).
+    /// Creates a string-typed search field value for a scalar (non-array) field, using <paramref name="field"/>'s
+    /// declared path identity and <see cref="StringCasing"/> to normalize the value and compute its hash.
     /// </summary>
-#pragma warning disable CA1720 // Identifier contains type name
-    public static SearchFieldValue String(string fieldPath, string value)
-#pragma warning restore CA1720
+    internal static SearchFieldValue String(Field field, string value)
     {
         if (string.IsNullOrEmpty(value))
         {
             throw new ArgumentException("String value cannot be null or empty.", nameof(value));
         }
 
-        ValidateStringValueLength(value);
-
-        var guidValue = DeterministicGuidGenerator.Create(value.ToUpperInvariant());
-        return new SearchFieldValue(fieldPath, null, value, null, null, null, guidValue);
+        var normalizedValue = StringNormalization.Value(value, field.Casing, enforceWriteLimits: true);
+        var guidValue = StringNormalization.ValueHash(value, field.Casing, enforceWriteLimits: true);
+        return new SearchFieldValue(field.Path, field.PathId, null, normalizedValue, null, null, null, guidValue);
     }
 
     /// <summary>
-    /// Creates a string-typed search field value for an array field.
-    /// Populates both StringValue (for LIKE queries) and GuidValue (for fast exact-match queries).
+    /// Creates a string-typed search field value for an array field, using <paramref name="field"/>'s
+    /// declared path identity and <see cref="StringCasing"/> to normalize the value and compute its hash.
     /// </summary>
-#pragma warning disable CA1720 // Identifier contains type name
-    public static SearchFieldValue String(string fieldPath, string value, int itemIndex)
-#pragma warning restore CA1720
+    internal static SearchFieldValue String(Field field, string value, int itemIndex)
     {
         if (string.IsNullOrEmpty(value))
         {
             throw new ArgumentException("String value cannot be null or empty.", nameof(value));
         }
 
-        ValidateStringValueLength(value);
-
-        var guidValue = DeterministicGuidGenerator.Create(value.ToUpperInvariant());
-        return new SearchFieldValue(fieldPath, itemIndex, value, null, null, null, guidValue);
+        var normalizedValue = StringNormalization.Value(value, field.Casing, enforceWriteLimits: true);
+        var guidValue = StringNormalization.ValueHash(value, field.Casing, enforceWriteLimits: true);
+        return new SearchFieldValue(field.Path, field.PathId, itemIndex, normalizedValue, null, null, null, guidValue);
     }
 
     /// <summary>
     /// Creates a number-typed search field value for a scalar (non-array) field.
     /// </summary>
-    public static SearchFieldValue Number(string fieldPath, decimal value) =>
-        new(fieldPath, null, null, value, null, null, null);
+    internal static SearchFieldValue Number(Field field, decimal value) =>
+        new(field.Path, field.PathId, null, null, value, null, null, null);
 
     /// <summary>
     /// Creates a number-typed search field value for an array field.
     /// </summary>
-    public static SearchFieldValue Number(string fieldPath, decimal value, int itemIndex) =>
-        new(fieldPath, itemIndex, null, value, null, null, null);
+    internal static SearchFieldValue Number(Field field, decimal value, int itemIndex) =>
+        new(field.Path, field.PathId, itemIndex, null, value, null, null, null);
 
     /// <summary>
     /// Creates a DateTime-typed search field value for a scalar (non-array) field.
     /// </summary>
-    public static SearchFieldValue DateTime(string fieldPath, DateTimeOffset value) =>
-        new(fieldPath, null, null, null, value, null, null);
+    internal static SearchFieldValue DateTime(Field field, DateTimeOffset value) =>
+        new(field.Path, field.PathId, null, null, null, value, null, null);
 
     /// <summary>
     /// Creates a DateTime-typed search field value for an array field.
     /// </summary>
-    public static SearchFieldValue DateTime(string fieldPath, DateTimeOffset value, int itemIndex) =>
-        new(fieldPath, itemIndex, null, null, value, null, null);
+    internal static SearchFieldValue DateTime(Field field, DateTimeOffset value, int itemIndex) =>
+        new(field.Path, field.PathId, itemIndex, null, null, value, null, null);
 
     /// <summary>
     /// Creates a boolean-typed search field value for a scalar (non-array) field.
     /// </summary>
-    public static SearchFieldValue Boolean(string fieldPath, bool value) =>
-        new(fieldPath, null, null, null, null, value, null);
+    internal static SearchFieldValue Boolean(Field field, bool value) =>
+        new(field.Path, field.PathId, null, null, null, null, value, null);
 
     /// <summary>
     /// Creates a boolean-typed search field value for an array field.
     /// </summary>
-    public static SearchFieldValue Boolean(string fieldPath, bool value, int itemIndex) =>
-        new(fieldPath, itemIndex, null, null, null, value, null);
+    internal static SearchFieldValue Boolean(Field field, bool value, int itemIndex) =>
+        new(field.Path, field.PathId, itemIndex, null, null, null, value, null);
 
     /// <summary>
     /// Creates a Guid-typed search field value for a scalar (non-array) field.
     /// Only guid_value is stored — use for GuidField.
     /// </summary>
-#pragma warning disable CA1720 // Identifier contains type name
-    public static SearchFieldValue Guid(string fieldPath, Guid value) =>
-#pragma warning restore CA1720
-        new(fieldPath, null, null, null, null, null, value);
+    internal static SearchFieldValue Guid(Field field, Guid value) =>
+        new(field.Path, field.PathId, null, null, null, null, null, value);
 
     /// <summary>
     /// Creates a Guid-typed search field value for an array field.
     /// Only guid_value is stored — use for GuidField.
     /// </summary>
-#pragma warning disable CA1720 // Identifier contains type name
-    public static SearchFieldValue Guid(string fieldPath, Guid value, int itemIndex) =>
-#pragma warning restore CA1720
-        new(fieldPath, itemIndex, null, null, null, null, value);
+    internal static SearchFieldValue Guid(Field field, Guid value, int itemIndex) =>
+        new(field.Path, field.PathId, itemIndex, null, null, null, null, value);
 
     /// <summary>
-    /// Creates an exact-match search field value that stores a deterministic GUID hash.
-    /// No string_value is stored — only the hash in guid_value. Use for ExactMatchField.
+    /// Creates an exact-match search field value that stores a deterministic GUID hash, using
+    /// <paramref name="field"/>'s declared path identity and <see cref="StringCasing"/>.
+    /// No string_value is stored — only the hash in guid_value.
     /// </summary>
-    internal static SearchFieldValue ExactMatch(string fieldPath, string value)
+    internal static SearchFieldValue ExactMatch(Field field, string value)
     {
         if (string.IsNullOrEmpty(value))
         {
             throw new ArgumentException("String value cannot be null or empty.", nameof(value));
         }
 
-        var hash = DeterministicGuidGenerator.Create(value.ToUpperInvariant());
-        return new SearchFieldValue(fieldPath, null, null, null, null, null, hash);
+        // Exact-match fields store only a hash in guid_value, not the raw string, so the write length
+        // limit (which protects string_value) does not apply here.
+        var hash = StringNormalization.ValueHash(value, field.Casing, enforceWriteLimits: false);
+        return new SearchFieldValue(field.Path, field.PathId, null, null, null, null, null, hash);
     }
 
     /// <summary>
-    /// Creates an exact-match search field value for an array field.
-    /// No string_value is stored — only the hash in guid_value. Use for ExactMatchField.
+    /// Creates an exact-match search field value for an array field, using <paramref name="field"/>'s
+    /// declared path identity and <see cref="StringCasing"/>.
+    /// No string_value is stored — only the hash in guid_value.
     /// </summary>
-    internal static SearchFieldValue ExactMatch(string fieldPath, string value, int itemIndex)
+    internal static SearchFieldValue ExactMatch(Field field, string value, int itemIndex)
     {
         if (string.IsNullOrEmpty(value))
         {
             throw new ArgumentException("String value cannot be null or empty.", nameof(value));
         }
 
-        var hash = DeterministicGuidGenerator.Create(value.ToUpperInvariant());
-        return new SearchFieldValue(fieldPath, itemIndex, null, null, null, null, hash);
-    }
-
-    private static void ValidateStringValueLength(string value)
-    {
-        if (value.Contains('\0', StringComparison.Ordinal))
-        {
-            throw new ArgumentException("String value cannot contain a null character (U+0000).", nameof(value));
-        }
-
-        if (value.Length > SearchFieldValueLimits.MaxStringValueLength)
-        {
-            throw new ArgumentException(
-                $"String value cannot exceed {SearchFieldValueLimits.MaxStringValueLength} characters (was {value.Length}).",
-                nameof(value));
-        }
+        // See comment in the scalar overload above about why write limits don't apply to exact-match hashes.
+        var hash = StringNormalization.ValueHash(value, field.Casing, enforceWriteLimits: false);
+        return new SearchFieldValue(field.Path, field.PathId, itemIndex, null, null, null, null, hash);
     }
 }

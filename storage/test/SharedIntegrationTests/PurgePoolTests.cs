@@ -400,7 +400,7 @@ public partial class PurgePoolTests
         var id = UuidV7.New();
         var key = new TestJsonKeyDsk($"purge-pool-key-{Guid.NewGuid()}");
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("tag", "purge-pool-searchable");
+        _ = searchFieldsBuilder.Add(new StringField("tag"), "purge-pool-searchable");
         var searchFields = searchFieldsBuilder.Build();
 
         (await partitionedStorage.CreateAsync(id, new TestDso($"keyed-{Guid.NewGuid()}"),

@@ -28,6 +28,7 @@ public partial class QueryStoreLinkFilterTests
     private static readonly EntityType ScopeType = TestDso2.DsoVersion.EntityType;
     private static readonly LinkDefinition Cascade = TestLinkData.TestLink;
     private static readonly LinkDefinition Restrict = TestLinkData.TestLinkRestrict;
+    private static readonly StringField NameField = new("name");
 
     private async Task<IStorageFixture> CreateProviderAsync() =>
         await FixtureFactory.CreateAsync(_ct, services =>
@@ -45,7 +46,7 @@ public partial class QueryStoreLinkFilterTests
 
     private static async Task CreateResourceWithIdAsync(IPartitionedStorage storage, UuidV7 id, string name, Ct ct)
     {
-        var searchFields = new SearchFieldsBuilder().Add("name", name).Build();
+        var searchFields = new SearchFieldsBuilder().Add(NameField, name).Build();
         var result = await storage.CreateAsync(id, new TestDso(name), [], searchFields, Expiration.NoExpiration, [], ct);
         result.ShouldBe(CreateResult.Success);
     }
@@ -59,7 +60,7 @@ public partial class QueryStoreLinkFilterTests
 
     private static async Task CreateScopeWithIdAsync(IPartitionedStorage storage, UuidV7 id, string name, Ct ct)
     {
-        var searchFields = new SearchFieldsBuilder().Add("name", name).Build();
+        var searchFields = new SearchFieldsBuilder().Add(NameField, name).Build();
         var result = await storage.CreateAsync(id, new TestDso2(name), [], searchFields, Expiration.NoExpiration, [], ct);
         result.ShouldBe(CreateResult.Success);
     }

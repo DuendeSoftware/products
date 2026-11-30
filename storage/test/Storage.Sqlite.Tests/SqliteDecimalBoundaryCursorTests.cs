@@ -23,6 +23,9 @@ public sealed class SqliteDecimalBoundaryCursorTests
 {
     private readonly EntityType _entityType = TestSortDso.DsoVersion.EntityType;
 
+    private static readonly StringField NameField = new("name");
+    private static readonly NumberField RatingField = new("rating");
+
     private static Task<IStorageFixture> CreateFixtureAsync(Ct ct) =>
         new SqliteStorageEngineFixtureFactory().CreateAsync(ct, services => services.AddDsoRegistration<TestSortDso>());
 
@@ -32,8 +35,8 @@ public sealed class SqliteDecimalBoundaryCursorTests
         var dso = new TestSortDso { Name = name, Rating = rating };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
-        _ = searchFieldsBuilder.Add("rating", rating);
+        _ = searchFieldsBuilder.Add(NameField, name);
+        _ = searchFieldsBuilder.Add(RatingField, rating);
 
         var result = await partitionedStorage.CreateAsync(id, dso, Array.Empty<DataStorageKey>(), searchFieldsBuilder.Build(), Expiration.NoExpiration, [], ct);
         result.ShouldBe(CreateResult.Success);

@@ -23,14 +23,17 @@ public static class StorageInstanceRouterExtensions
         /// </summary>
         public IStorageInstanceRouter GetOrAddStorageInstanceRouter()
         {
+            // The concrete router has its own registration, so it is still found after the
+            // IStorageInstanceRouter registration has been replaced, for example by a decorator.
             var existing = services
-                    .FirstOrDefault(x => x.ImplementationInstance is StorageInstanceRouter)
+                    .FirstOrDefault(x => x.ServiceType == typeof(StorageInstanceRouter))
                     ?.ImplementationInstance
                 as StorageInstanceRouter;
 
             if (existing == null)
             {
                 existing = new StorageInstanceRouter();
+                _ = services.AddSingleton(existing);
                 services.TryAddSingleton<IStorageInstanceRouter>(existing);
             }
 

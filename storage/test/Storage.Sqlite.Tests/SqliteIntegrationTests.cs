@@ -3,6 +3,7 @@
 
 using Duende.Storage.Internal.Telemetry;
 using Duende.Storage.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Duende.Storage.IntegrationTests;
 
@@ -76,6 +77,16 @@ public partial class QueryStoreBasicExpressionTests
     private IStorageFixtureFactory FixtureFactory { get; } = new SqliteStorageEngineFixtureFactory();
 }
 
+public partial class QueryStoreCaseSensitivityTests
+{
+    private IStorageFixtureFactory FixtureFactory { get; } = new SqliteStorageEngineFixtureFactory();
+}
+
+public partial class StoreKeyCaseSensitivityTests
+{
+    private IStorageFixtureFactory FixtureFactory { get; } = new SqliteStorageEngineFixtureFactory();
+}
+
 public partial class QueryStoreCountTests
 {
     private IStorageFixtureFactory FixtureFactory { get; } = new SqliteStorageEngineFixtureFactory();
@@ -131,4 +142,14 @@ public partial class InstrumentedStorageEngineWiringTests
     private IStorageFixtureFactory FixtureFactory { get; } = new SqliteStorageEngineFixtureFactory();
 
     private static string ExpectedDbSystem => StorageTelemetryConstants.DatabaseProviders.Sqlite;
+}
+
+public partial class StorageDescriptionWiringTests
+{
+    private IStorageFixtureFactory FixtureFactory { get; } = new SqliteStorageEngineFixtureFactory();
+
+    private static string ExpectedEngine => "Sqlite";
+
+    private static IEnumerable<string> GetConnectionStrings(IStorageFixture fixture) =>
+        [fixture.ServiceProvider.GetRequiredKeyedService<Microsoft.Data.Sqlite.SqliteConnection>(StorageInstanceId.Default).ConnectionString];
 }

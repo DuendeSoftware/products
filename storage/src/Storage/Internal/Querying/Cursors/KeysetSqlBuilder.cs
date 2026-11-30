@@ -35,7 +35,7 @@ internal sealed class KeysetSqlBuilder(ISqlDialect dialect, string? sortColumn, 
 
         var effectiveDirection = EffectiveDirection(traversal);
         var directionText = effectiveDirection == SortDirection.Ascending ? "ASC" : "DESC";
-        var nullsLast = traversal == CursorDirection.Forward;
+        var nullsLast = effectiveDirection == SortDirection.Ascending;
 
         if (dialect.SupportsNullsOrdering)
         {
@@ -70,8 +70,9 @@ internal sealed class KeysetSqlBuilder(ISqlDialect dialect, string? sortColumn, 
             return $"{idColumn} {idOp} {idParam}";
         }
 
-        var op = EffectiveDirection(traversal) == SortDirection.Ascending ? ">" : "<";
-        var nullsLast = traversal == CursorDirection.Forward;
+        var effectiveDirection = EffectiveDirection(traversal);
+        var op = effectiveDirection == SortDirection.Ascending ? ">" : "<";
+        var nullsLast = effectiveDirection == SortDirection.Ascending;
 
         if (position.ValueKind == CursorValueKind.Null)
         {

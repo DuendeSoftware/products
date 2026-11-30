@@ -35,7 +35,7 @@ internal sealed class SqliteMigrationFixture(
     IStorageInstanceSchema storageInstanceSchema,
     string connectionString) : IMigrationFixture
 {
-    public uint RequiredVersion => 3u;
+    public uint RequiredVersion => 4u;
     public string SchemaName => "main";
     public IStorageInstanceSchema StorageInstanceSchema => storageInstanceSchema;
     public IPartitionedStorageFactory PartitionedStorageFactory => provider.GetRequiredService<IPartitionedStorageFactory>();

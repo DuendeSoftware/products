@@ -33,7 +33,7 @@ public static class SqliteStorageEngineServiceCollectionExtensions
 
             var services = builder.Services;
             var options = BuildOptions(configure);
-            _ = services.AddStore<SqliteStorageEngine>(builder.StorageInstanceId, StorageTelemetryConstants.DatabaseProviders.Sqlite);
+            _ = services.AddStore<SqliteStorageEngine>(builder.StorageInstanceId, StorageTelemetryConstants.DatabaseProviders.Sqlite, "Sqlite", typeof(SqliteStorageEngine).Assembly);
             _ = services.AddKeyedSingleton<SqliteConnection>(builder.StorageInstanceId, (_, _) =>
             {
                 var connection = new SqliteConnection(options.ConnectionString);

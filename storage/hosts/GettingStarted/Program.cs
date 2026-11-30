@@ -59,6 +59,10 @@ var products = new (string Sku, string Name, decimal Price, bool InStock)[]
     ("SKU-005", "Desk Lamp", 39.99m, true),
 };
 
+var nameField = new StringField("name");
+var priceField = new NumberField("price");
+var inStockField = new BooleanField("inStock");
+
 foreach (var p in products)
 {
     var id = UuidV7.New();
@@ -66,9 +70,9 @@ foreach (var p in products)
 
     // Search fields enable filtering/sorting without deserializing the full entity
     var searchFields = new SearchFieldsBuilder()
-        .Add("name", p.Name)
-        .Add("price", p.Price)
-        .Add("inStock", p.InStock)
+        .Add(nameField, p.Name)
+        .Add(priceField, p.Price)
+        .Add(inStockField, p.InStock)
         .Build();
 
     // Alternate key — look up products by SKU
@@ -112,8 +116,6 @@ if (skuLookup.Found)
 
 Console.WriteLine("── Query: in-stock products over $50 ──");
 
-var priceField = new NumberField("price");
-var inStockField = new BooleanField("inStock");
 var filter = new AndExpression(
     priceField.GreaterThan(50m),
     inStockField.IsTrue());
@@ -139,7 +141,6 @@ Console.WriteLine();
 
 Console.WriteLine("── Query: name contains 'Mouse' ──");
 
-var nameField = new StringField("name");
 var nameFilter = nameField.Contains("Mouse");
 
 var mouseResult = await store.QueryAsync(
@@ -169,9 +170,9 @@ if (skuLookup.Found)
     var updated = original with { Price = 69.99m };
 
     var updateSearchFields = new SearchFieldsBuilder()
-        .Add("name", updated.Name)
-        .Add("price", updated.Price)
-        .Add("inStock", updated.InStock)
+        .Add(nameField, updated.Name)
+        .Add(priceField, updated.Price)
+        .Add(inStockField, updated.InStock)
         .Build();
 
     var updateResult = await store.UpdateAsync(

@@ -32,21 +32,37 @@ public abstract record Field
     public bool IsMultiValued { get; }
 
     /// <summary>
+    /// The casing this field's string values (and field path identity) are compared with.
+    /// Always <see cref="StringCasing.Insensitive"/> for non-string fields.
+    /// </summary>
+    public StringCasing Casing { get; }
+
+    /// <summary>
+    /// A deterministic GUID that identifies this field's path, taking <see cref="Casing"/> into account so a
+    /// case-sensitive field never collides with the case-insensitive field of the same path.
+    /// Computed once, in the constructor.
+    /// </summary>
+    internal Guid PathId { get; }
+
+    /// <summary>
     /// Initializes a new instance of <see cref="Field"/>.
     /// </summary>
     /// <param name="path">The field path.</param>
     /// <param name="type">The field type.</param>
     /// <param name="isMultiValued">Whether the field is multi-valued.</param>
-    protected Field(string path, FieldType type, bool isMultiValued = false)
+    /// <param name="casing">The casing this field's string values are compared with. Non-string fields should keep the default.</param>
+    protected Field(string path, FieldType type, bool isMultiValued = false, StringCasing casing = StringCasing.Insensitive)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
             throw new ArgumentException("Field path cannot be null or whitespace.", nameof(path));
         }
 
-        Path = path.ToUpperInvariant();
+        Path = StringNormalization.UpperPath(path);
         Type = type;
         IsMultiValued = isMultiValued;
+        Casing = casing;
+        PathId = StringNormalization.FieldPathId(Path, casing);
     }
 
     /// <summary>

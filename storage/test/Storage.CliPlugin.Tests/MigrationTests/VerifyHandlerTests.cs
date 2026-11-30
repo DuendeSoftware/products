@@ -36,7 +36,7 @@ public sealed class VerifyHandlerTests
 
         result.ShouldBe(2);
         stdout.ToString().ShouldContain("Current schema version: 1");
-        stdout.ToString().ShouldContain("Required schema version: 3");
+        stdout.ToString().ShouldContain("Required schema version: 4");
         stderr.ToString().ShouldContain("dso_type_schema_version");
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('outbox_subscriber_queue') WHERE name = 'dso_type_schema_version'";
@@ -59,8 +59,8 @@ public sealed class VerifyHandlerTests
             var result = await VerifyHandler.RunAsync("sqlite", connectionString, null, stdout, stderr, Ct.None);
 
             result.ShouldBe(0);
-            stdout.ToString().ShouldContain("Current schema version: 3");
-            stdout.ToString().ShouldContain("Required schema version: 3");
+            stdout.ToString().ShouldContain("Current schema version: 4");
+            stdout.ToString().ShouldContain("Required schema version: 4");
             stdout.ToString().ShouldContain("verification succeeded", Case.Insensitive);
             stderr.ToString().ShouldBeEmpty();
             (await File.ReadAllBytesAsync(path)).ShouldBe(before);
@@ -108,8 +108,8 @@ public sealed class VerifyHandlerTests
             stderr.ToString().ShouldBeEmpty();
             stdout.ToString().ShouldContain("verification succeeded", Case.Insensitive);
             result.ShouldBe(0);
-            stdout.ToString().ShouldContain("Current schema version: 3");
-            stdout.ToString().ShouldContain("Required schema version: 3");
+            stdout.ToString().ShouldContain("Current schema version: 4");
+            stdout.ToString().ShouldContain("Required schema version: 4");
             (await File.ReadAllBytesAsync(path)).ShouldBe(before);
         }
         finally
@@ -272,7 +272,7 @@ public sealed class VerifyHandlerTests
 
         result.ShouldBe(1);
         stdout.ToString().ShouldContain("Current schema version: 999");
-        stdout.ToString().ShouldContain("Required schema version: 3");
+        stdout.ToString().ShouldContain("Required schema version: 4");
         stderr.ToString().ShouldContain("newer", Case.Insensitive);
         stderr.ToString().ShouldContain("entities_created_at_index");
     }

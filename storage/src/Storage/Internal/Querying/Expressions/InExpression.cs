@@ -25,7 +25,7 @@ public sealed record InExpression : IQueryFilterExpression
     /// </summary>
     /// <param name="field">The field to check.</param>
     /// <param name="values">The collection of values.</param>
-    public InExpression(Field field, IEnumerable values)
+    internal InExpression(Field field, IEnumerable values)
     {
         Field = field ?? throw new ArgumentNullException(nameof(field));
         Values = values ?? throw new ArgumentNullException(nameof(values));

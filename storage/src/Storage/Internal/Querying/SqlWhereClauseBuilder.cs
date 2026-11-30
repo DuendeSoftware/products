@@ -1,7 +1,6 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
-using System.Collections;
 using System.Data.Common;
 using System.Globalization;
 using System.Text;
@@ -49,7 +48,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
     }
 
     /// <summary>
-    /// Creates a nested builder — used when compiling a <see cref="LinkExistsExpression"/>'s linked filter — that
+    /// Creates a nested builder, used when compiling a <see cref="LinkExistsExpression"/>'s linked filter, that
     /// shares the parent's parameter and subquery counters and uses the linked entity's alias.
     /// </summary>
     private SqlWhereClauseBuilder(
@@ -130,13 +129,19 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
             : $"{alias}.item_index = -1";
 
     /// <summary>
-    /// Converts a field path string to the dialect-specific parameter value (GUID as byte[] for SQLite, Guid for others).
+    /// Converts a field's path to the dialect-specific parameter value (GUID as byte[] for SQLite, Guid for others),
+    /// using the field's <see cref="Field.PathId"/> so a case-sensitive field never collides with the
+    /// case-insensitive field of the same path.
     /// </summary>
-    private object FieldPathToParam(string fieldPath) =>
-        _dialect.FieldPathToParameterValue(DeterministicGuidGenerator.Create(fieldPath.ToUpperInvariant()));
+    private object FieldPathToParam(Field field) =>
+        _dialect.FieldPathToParameterValue(field.PathId);
 
-    private static object FieldPathToParam(ISqlDialect dialect, string fieldPath) =>
-        dialect.FieldPathToParameterValue(DeterministicGuidGenerator.Create(fieldPath.ToUpperInvariant()));
+    /// <summary>
+    /// Converts an already-combined field path (e.g. an array item's full path) and its casing to the
+    /// dialect-specific parameter value, for use where no <see cref="Field"/> instance is available.
+    /// </summary>
+    private static object FieldPathToParam(ISqlDialect dialect, string fieldPath, StringCasing casing) =>
+        dialect.FieldPathToParameterValue(StringNormalization.FieldPathId(fieldPath, casing));
 
     /// <summary>
     /// Builds the WHERE clause for the given expression.
@@ -186,7 +191,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
             return $"{systemColumn} = {valueParam}";
         }
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         var valueParam2 = AddParameter($"value_{_parameterCounter}", paramValue);
         _parameterCounter++;
 
@@ -211,13 +216,14 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
         var fieldPath = expression.Field.Path;
         var value = expression.Value;
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
-        var escapedValue = _dialect.EscapeLikeWildcards(value);
-        var valueParam = AddParameter($"value_{_parameterCounter}", $"%{escapedValue}%");
-        _parameterCounter++;
-
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         var subqueryId = _subqueryCounter++;
         var itemIndexCond = ItemIndexCondition($"sv{subqueryId}", expression.Field);
+
+        var paramIndex = 0;
+        string AddPatternParam(object v) => AddParameter($"value_{_parameterCounter}_{paramIndex++}", v);
+        var predicate = _dialect.BuildPatternPredicate($"sv{subqueryId}.string_value", PatternMatchKind.Contains, value, negate: false, AddPatternParam);
+        _parameterCounter++;
 
         return $"""
             EXISTS (
@@ -227,7 +233,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
                   AND sv{subqueryId}.entity_id = {_alias}.entity_id
                   AND sv{subqueryId}.field_path = {fieldPathParam}
                   AND {itemIndexCond}
-                  AND sv{subqueryId}.string_value {_dialect.CaseInsensitiveLikeOperator} {valueParam}{_dialect.LikeEscapeClause}
+                  AND {predicate}
             )
             """;
     }
@@ -237,13 +243,14 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
         var fieldPath = expression.Field.Path;
         var value = expression.Value;
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
-        var escapedValue = _dialect.EscapeLikeWildcards(value);
-        var valueParam = AddParameter($"value_{_parameterCounter}", $"{escapedValue}%");
-        _parameterCounter++;
-
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         var subqueryId = _subqueryCounter++;
         var itemIndexCond = ItemIndexCondition($"sv{subqueryId}", expression.Field);
+
+        var paramIndex = 0;
+        string AddPatternParam(object v) => AddParameter($"value_{_parameterCounter}_{paramIndex++}", v);
+        var predicate = _dialect.BuildPatternPredicate($"sv{subqueryId}.string_value", PatternMatchKind.StartsWith, value, negate: false, AddPatternParam);
+        _parameterCounter++;
 
         return $"""
             EXISTS (
@@ -253,7 +260,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
                   AND sv{subqueryId}.entity_id = {_alias}.entity_id
                   AND sv{subqueryId}.field_path = {fieldPathParam}
                   AND {itemIndexCond}
-                  AND sv{subqueryId}.string_value {_dialect.CaseInsensitiveLikeOperator} {valueParam}{_dialect.LikeEscapeClause}
+                  AND {predicate}
             )
             """;
     }
@@ -272,7 +279,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
             return $"{systemColumn} > {valueParam}";
         }
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         var valueParam2 = AddParameter($"value_{_parameterCounter}", paramValue);
         _parameterCounter++;
 
@@ -306,7 +313,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
             return $"{systemColumn} < {valueParam}";
         }
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         var valueParam2 = AddParameter($"value_{_parameterCounter}", paramValue);
         _parameterCounter++;
 
@@ -340,7 +347,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
             return $"{systemColumn} >= {valueParam}";
         }
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         var valueParam2 = AddParameter($"value_{_parameterCounter}", paramValue);
         _parameterCounter++;
 
@@ -374,7 +381,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
             return $"{systemColumn} <= {valueParam}";
         }
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         var valueParam2 = AddParameter($"value_{_parameterCounter}", paramValue);
         _parameterCounter++;
 
@@ -411,7 +418,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
             return $"{systemColumn} BETWEEN {minParam} AND {maxParam}";
         }
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         var minParam2 = AddParameter($"min_{_parameterCounter}", minParamValue);
         var maxParam2 = AddParameter($"max_{_parameterCounter}", maxParamValue);
         _parameterCounter++;
@@ -466,7 +473,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
         }
 
         var (columnName, _) = GetValueColumnAndParameter(valuesList[0]);
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
 
         // Add parameters for all values
         var valueParams = new List<string>();
@@ -547,13 +554,14 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
         var fieldPath = expression.Field.Path;
         var value = expression.Value;
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
-        var escapedValue = _dialect.EscapeLikeWildcards(value);
-        var valueParam = AddParameter($"value_{_parameterCounter}", $"%{escapedValue}");
-        _parameterCounter++;
-
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         var subqueryId = _subqueryCounter++;
         var itemIndexCond = ItemIndexCondition($"sv{subqueryId}", expression.Field);
+
+        var paramIndex = 0;
+        string AddPatternParam(object v) => AddParameter($"value_{_parameterCounter}_{paramIndex++}", v);
+        var predicate = _dialect.BuildPatternPredicate($"sv{subqueryId}.string_value", PatternMatchKind.EndsWith, value, negate: false, AddPatternParam);
+        _parameterCounter++;
 
         return $"""
             EXISTS (
@@ -563,7 +571,7 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
                   AND sv{subqueryId}.entity_id = {_alias}.entity_id
                   AND sv{subqueryId}.field_path = {fieldPathParam}
                   AND {itemIndexCond}
-                  AND sv{subqueryId}.string_value {_dialect.CaseInsensitiveLikeOperator} {valueParam}{_dialect.LikeEscapeClause}
+                  AND {predicate}
             )
             """;
     }
@@ -572,13 +580,13 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
     {
         var fieldPath = expression.Field.Path;
 
-        // System fields are NOT NULL columns on the entities table — they are always present.
+        // System fields are NOT NULL columns on the entities table, they are always present.
         if (SystemFields.IsSystemField(fieldPath))
         {
             return "1=1";
         }
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
         _parameterCounter++;
 
         var subqueryId = _subqueryCounter++;
@@ -616,11 +624,11 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
 
     public string Visit(ArrayContainsExpression expression)
     {
-        var fieldPath = expression.Field.Path;
         var value = expression.Value;
 
-        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(fieldPath));
-        var guidValue = DeterministicGuidGenerator.Create(value.ToUpperInvariant());
+        var fieldPathParam = AddParameter($"field_path_{_parameterCounter}", FieldPathToParam(expression.Field));
+        // The value is already normalized for the field's casing (StringNormalization.Value), so just hash it as-is.
+        var guidValue = DeterministicGuidGenerator.Create(value);
         var valueParam = AddParameter($"value_{_parameterCounter}", guidValue);
         _parameterCounter++;
 
@@ -780,7 +788,12 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
     }
 
     /// <summary>
-    /// Helper class for building SQL for array item filters with item_index correlation.
+    /// Helper class for building SQL for array (bracket / <c>valFilter</c>) filters. Translates the filter
+    /// recursively into a boolean SQL expression evaluated against a single correlated array item row ("it"),
+    /// so AND/OR/NOT and arbitrary parenthesized grouping nest exactly as RFC 7644 §3.4.2.2 allows. Each leaf
+    /// comparison becomes its own correlated <c>EXISTS</c> subquery against that same item (matched by
+    /// <c>item_index</c>), so a condition that references a sub-field the item doesn't have simply evaluates
+    /// to false for that leaf, the item itself is still a candidate.
     /// </summary>
     private sealed class ArrayItemSqlBuilder(
         string schemaName,
@@ -798,351 +811,338 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
         public int ParameterCounter => _parameterCounter;
         public int SubqueryCounter => _subqueryCounter;
 
-        public string BuildArrayItemFilter(IQueryFilterExpression filter)
+        /// <summary>
+        /// Builds the outer <c>EXISTS</c> that requires the recursively-translated boolean expression to
+        /// hold for one candidate array item. A filter with no <see cref="NotExpression"/> anywhere inside
+        /// it can only be satisfied by an item that has a row for at least one of the sub-fields the filter
+        /// references (every positive leaf requires a matching row to exist), so it drives the outer
+        /// <c>EXISTS</c> directly off those referenced <c>field_path</c> values - a plain, indexed lookup.
+        /// A filter containing a NOT can be satisfied by an item that has no row at all for the field(s) the
+        /// NOT negates (e.g. <c>not (value pr)</c> must match an item with no "value" row), so it instead
+        /// enumerates every row that belongs to this array, scoped by a prefix match against
+        /// <c>field_path_text</c>.
+        /// </summary>
+        public string BuildArrayItemFilter(IQueryFilterExpression filter) =>
+            ContainsNot(filter) ? BuildEnumeratedItemFilter(filter) : BuildIndexedItemFilter(filter);
+
+        /// <summary>
+        /// Returns whether the filter contains a <see cref="NotExpression"/> anywhere inside it, including
+        /// nested under AND/OR.
+        /// </summary>
+        private static bool ContainsNot(IQueryFilterExpression filter) => filter switch
         {
-            // Check if this is a top-level OR expression
-            if (filter is OrExpression orExpr)
-            {
-                return BuildOrFilter(orExpr);
-            }
+            NotExpression => true,
+            AndExpression and => and.Parts.Any(ContainsNot),
+            OrExpression or => or.Parts.Any(ContainsNot),
+            _ => false
+        };
 
-            // For AND and leaf expressions, collect all conditions
-            var conditions = new List<ArrayItemCondition>();
-            CollectConditions(filter, conditions);
-
-            if (conditions.Count == 0)
-            {
-                return dialect.FalseLiteral;
-            }
-
-            return BuildAndFilter(conditions);
-        }
-
-        private string BuildAndFilter(List<ArrayItemCondition> conditions)
+        /// <summary>
+        /// Fast path for a NOT-free filter: drives the outer <c>EXISTS</c> directly off the <c>field_path</c>
+        /// values the filter references (an exact, indexed lookup), instead of enumerating every row under
+        /// this array. Every leaf in a NOT-free filter is a positive match, which can only be true for an
+        /// item that has a row for that leaf's field, so any item satisfying the whole filter is guaranteed
+        /// to have at least one row whose field_path is in this set - same-item semantics (AND/OR nesting
+        /// of arbitrary depth) are then enforced by <see cref="TranslateItemExpression"/> exactly as before.
+        /// </summary>
+        private string BuildIndexedItemFilter(IQueryFilterExpression filter)
         {
-            // Build the correlated subquery with JOINs for AND conditions
             var subqueryId = _subqueryCounter++;
-            var sb = new StringBuilder();
+            var itemAlias = $"it{subqueryId}";
 
-            _ = sb.AppendLine("EXISTS (");
-            _ = sb.Append(CultureInfo.InvariantCulture, $"    SELECT 1 FROM {_qualifiedSearchValues} sv{subqueryId}_0");
+            var innerExpr = TranslateItemExpression(filter, itemAlias);
 
-            // Add JOINs for additional conditions (all correlating on item_index)
-            for (var i = 1; i < conditions.Count; i++)
+            var referencedFields = new List<Field>();
+            CollectReferencedFields(filter, referencedFields);
+
+            var seenPathIds = new HashSet<Guid>();
+            var fieldParams = new List<string>();
+            foreach (var field in referencedFields)
             {
-                _ = sb.Append(CultureInfo.InvariantCulture, $"""
+                var fullPath = $"{arrayFieldPath}.{field.Path}";
+                var pathId = StringNormalization.FieldPathId(fullPath, field.Casing);
+                if (!seenPathIds.Add(pathId))
+                {
+                    continue;
+                }
 
-                        INNER JOIN {_qualifiedSearchValues} sv{subqueryId}_{i}
-                          ON sv{subqueryId}_0.entity_type_id = sv{subqueryId}_{i}.entity_type_id
-                          AND sv{subqueryId}_0.pool_id = sv{subqueryId}_{i}.pool_id
-                          AND sv{subqueryId}_0.entity_id = sv{subqueryId}_{i}.entity_id
-                          AND sv{subqueryId}_0.item_index = sv{subqueryId}_{i}.item_index
-                    """);
-            }
-
-            // WHERE clause
-            _ = sb.Append(CultureInfo.InvariantCulture, $"""
-
-                        WHERE sv{subqueryId}_0.entity_type_id = {alias}.entity_type_id
-                          AND sv{subqueryId}_0.pool_id = {alias}.pool_id
-                          AND sv{subqueryId}_0.entity_id = {alias}.entity_id
-                          AND sv{subqueryId}_0.item_index IS NOT NULL
-                    """);
-
-            // Add conditions for each joined table
-            for (var i = 0; i < conditions.Count; i++)
-            {
-                var condition = conditions[i];
-                var fieldPath = $"{arrayFieldPath}.{condition.FieldPath}";
-                var fieldPathParam = AddParameter($"array_field_{_parameterCounter}_{i}", FieldPathToParam(dialect, fieldPath));
-
-                var conditionClause = BuildConditionClause(condition, subqueryId, i);
-                _ = sb.Append(CultureInfo.InvariantCulture, $"""
-
-                          AND sv{subqueryId}_{i}.field_path = {fieldPathParam}
-                          AND {conditionClause}
-                    """);
+                fieldParams.Add(AddParameter($"array_outer_field_{_parameterCounter}_{fieldParams.Count}", dialect.FieldPathToParameterValue(pathId)));
             }
 
             _parameterCounter++;
+            var inClause = string.Join(", ", fieldParams);
 
-            _ = sb.AppendLine();
-            _ = sb.Append(')');
-
-            return sb.ToString();
+            return $"""
+                EXISTS (
+                    SELECT 1 FROM {_qualifiedSearchValues} {itemAlias}
+                    WHERE {itemAlias}.entity_type_id = {alias}.entity_type_id
+                      AND {itemAlias}.pool_id = {alias}.pool_id
+                      AND {itemAlias}.entity_id = {alias}.entity_id
+                      AND {itemAlias}.item_index >= 0
+                      AND {itemAlias}.field_path IN ({inClause})
+                      AND ({innerExpr})
+                )
+                """;
         }
 
-        private string BuildOrFilter(OrExpression orExpr)
-        {
-            var parts = new List<string>();
-
-            foreach (var part in orExpr.Parts)
-            {
-                // Each OR branch might be AND or a leaf condition
-                if (part is AndExpression || IsLeafExpression(part))
-                {
-                    var conditions = new List<ArrayItemCondition>();
-                    CollectConditions(part, conditions);
-
-                    if (conditions.Count > 0)
-                    {
-                        parts.Add(BuildOrBranch(conditions));
-                    }
-                }
-                else if (part is OrExpression nestedOr)
-                {
-                    // Flatten nested OR expressions
-                    foreach (var nestedPart in nestedOr.Parts)
-                    {
-                        var conditions = new List<ArrayItemCondition>();
-                        CollectConditions(nestedPart, conditions);
-
-                        if (conditions.Count > 0)
-                        {
-                            parts.Add(BuildOrBranch(conditions));
-                        }
-                    }
-                }
-                else
-                {
-                    throw new NotSupportedException($"Expression type {part.GetType().Name} is not supported in OR expressions within array filters.");
-                }
-            }
-
-            if (parts.Count == 0)
-            {
-                return dialect.FalseLiteral;
-            }
-
-            // Combine branches with OR - each branch is already wrapped in EXISTS
-            return string.Join(" OR ", parts.Select(p => $"({p})"));
-        }
-
-        private string BuildOrBranch(List<ArrayItemCondition> conditions)
-        {
-            var subqueryId = _subqueryCounter++;
-            var sb = new StringBuilder();
-
-            _ = sb.AppendLine("EXISTS (");
-            _ = sb.Append(CultureInfo.InvariantCulture, $"    SELECT 1 FROM {_qualifiedSearchValues} sv{subqueryId}_0");
-
-            // Add JOINs for additional conditions in this branch
-            for (var i = 1; i < conditions.Count; i++)
-            {
-                _ = sb.Append(CultureInfo.InvariantCulture, $"""
-
-                        INNER JOIN {_qualifiedSearchValues} sv{subqueryId}_{i}
-                          ON sv{subqueryId}_0.entity_type_id = sv{subqueryId}_{i}.entity_type_id
-                          AND sv{subqueryId}_0.pool_id = sv{subqueryId}_{i}.pool_id
-                          AND sv{subqueryId}_0.entity_id = sv{subqueryId}_{i}.entity_id
-                          AND sv{subqueryId}_0.item_index = sv{subqueryId}_{i}.item_index
-                    """);
-            }
-
-            // WHERE clause
-            _ = sb.Append(CultureInfo.InvariantCulture, $"""
-
-                        WHERE sv{subqueryId}_0.entity_type_id = {alias}.entity_type_id
-                          AND sv{subqueryId}_0.pool_id = {alias}.pool_id
-                          AND sv{subqueryId}_0.entity_id = {alias}.entity_id
-                          AND sv{subqueryId}_0.item_index IS NOT NULL
-                    """);
-
-            // Add conditions for this branch
-            for (var i = 0; i < conditions.Count; i++)
-            {
-                var condition = conditions[i];
-                var fieldPath = $"{arrayFieldPath}.{condition.FieldPath}";
-                var fieldPathParam = AddParameter($"array_field_{_parameterCounter}_{i}", FieldPathToParam(dialect, fieldPath));
-
-                var conditionClause = BuildConditionClause(condition, subqueryId, i);
-                _ = sb.Append(CultureInfo.InvariantCulture, $"""
-
-                          AND sv{subqueryId}_{i}.field_path = {fieldPathParam}
-                          AND {conditionClause}
-                    """);
-            }
-
-            _parameterCounter++;
-
-            _ = sb.AppendLine();
-            _ = sb.Append(')');
-
-            return sb.ToString();
-        }
-
-        private static bool IsLeafExpression(IQueryFilterExpression expr) =>
-            expr is EqualExpression
-                or ContainsExpression
-                or StartsWithExpression
-                or EndsWithExpression
-                or GreaterThanExpression
-                or LessThanExpression
-                or GreaterOrEqualExpression
-                or LessOrEqualExpression
-                or BetweenExpression
-                or InExpression
-                or PresentExpression
-                or NotExpression;
-
-        private void CollectConditions(IQueryFilterExpression filter, List<ArrayItemCondition> conditions)
+        /// <summary>
+        /// Recursively collects every field a filter's leaves reference, in traversal order (callers dedupe).
+        /// </summary>
+        private static void CollectReferencedFields(IQueryFilterExpression filter, List<Field> fields)
         {
             switch (filter)
             {
-                case EqualExpression eq:
-                    conditions.Add(new ArrayItemCondition(eq.Field.Path, "=", eq.Value));
-                    break;
-                case ContainsExpression contains:
-                    {
-                        var escapedValue = dialect.EscapeLikeWildcards(contains.Value);
-                        conditions.Add(new ArrayItemCondition(contains.Field.Path, dialect.CaseInsensitiveLikeOperator, $"%{escapedValue}%"));
-                        break;
-                    }
-                case StartsWithExpression startsWith:
-                    {
-                        var escapedValue = dialect.EscapeLikeWildcards(startsWith.Value);
-                        conditions.Add(new ArrayItemCondition(startsWith.Field.Path, dialect.CaseInsensitiveLikeOperator, $"{escapedValue}%"));
-                        break;
-                    }
-                case EndsWithExpression endsWith:
-                    {
-                        var escapedValue = dialect.EscapeLikeWildcards(endsWith.Value);
-                        conditions.Add(new ArrayItemCondition(endsWith.Field.Path, dialect.CaseInsensitiveLikeOperator, $"%{escapedValue}"));
-                        break;
-                    }
-                case GreaterThanExpression gt:
-                    conditions.Add(new ArrayItemCondition(gt.Field.Path, ">", gt.Value));
-                    break;
-                case LessThanExpression lt:
-                    conditions.Add(new ArrayItemCondition(lt.Field.Path, "<", lt.Value));
-                    break;
-                case GreaterOrEqualExpression gte:
-                    conditions.Add(new ArrayItemCondition(gte.Field.Path, ">=", gte.Value));
-                    break;
-                case LessOrEqualExpression lte:
-                    conditions.Add(new ArrayItemCondition(lte.Field.Path, "<=", lte.Value));
-                    break;
-                case BetweenExpression between:
-                    // Split BETWEEN into two conditions
-                    conditions.Add(new ArrayItemCondition(between.Field.Path, ">=", between.Min));
-                    conditions.Add(new ArrayItemCondition(between.Field.Path, "<=", between.Max));
-                    break;
-                case InExpression inExpr:
-                    conditions.Add(new ArrayItemCondition(inExpr.Field.Path, "IN", inExpr.Values));
-                    break;
-                case NotExpression notExpr:
-                    CollectNotConditions(notExpr, conditions);
-                    break;
-                case PresentExpression present:
-                    conditions.Add(new ArrayItemCondition(present.Field.Path, "IS NOT NULL", present.Field.Type));
-                    break;
+                case EqualExpression eq: fields.Add(eq.Field); break;
+                case GreaterThanExpression gt: fields.Add(gt.Field); break;
+                case LessThanExpression lt: fields.Add(lt.Field); break;
+                case GreaterOrEqualExpression gte: fields.Add(gte.Field); break;
+                case LessOrEqualExpression lte: fields.Add(lte.Field); break;
+                case BetweenExpression between: fields.Add(between.Field); break;
+                case InExpression inExpr: fields.Add(inExpr.Field); break;
+                case ContainsExpression contains: fields.Add(contains.Field); break;
+                case StartsWithExpression startsWith: fields.Add(startsWith.Field); break;
+                case EndsWithExpression endsWith: fields.Add(endsWith.Field); break;
+                case PresentExpression present: fields.Add(present.Field); break;
                 case AndExpression and:
-                    // For AND within array filter, collect all conditions (they must all match the same item)
                     foreach (var part in and.Parts)
                     {
-                        CollectConditions(part, conditions);
+                        CollectReferencedFields(part, fields);
                     }
-                    break;
-                case OrExpression:
-                    // OR expressions should be handled at a higher level in BuildArrayItemFilter
-                    throw new InvalidOperationException("OR expressions should not reach CollectConditions. This is a bug.");
-                case ArrayFilterExpression:
-                    throw new NotSupportedException("Nested array filters are not supported.");
-                case LinkExistsExpression:
-                    throw new NotSupportedException("Link filters (LinkExistsExpression / LinkFilter.Exists) are not supported inside ArrayFilterExpression.");
-                default:
-                    throw new NotSupportedException($"Expression type {filter.GetType().Name} is not supported in array filters.");
-            }
-        }
 
-        private void CollectNotConditions(NotExpression notExpr, List<ArrayItemCondition> conditions)
-        {
-            switch (notExpr.Inner)
-            {
-                case EqualExpression eq:
-                    conditions.Add(new ArrayItemCondition(eq.Field.Path, "!=", eq.Value));
                     break;
-                case ContainsExpression contains:
+                case OrExpression or:
+                    foreach (var part in or.Parts)
                     {
-                        var escapedValue = dialect.EscapeLikeWildcards(contains.Value);
-                        conditions.Add(new ArrayItemCondition(contains.Field.Path, $"NOT {dialect.CaseInsensitiveLikeOperator}", $"%{escapedValue}%"));
-                        break;
+                        CollectReferencedFields(part, fields);
                     }
-                case StartsWithExpression startsWith:
-                    {
-                        var escapedValue = dialect.EscapeLikeWildcards(startsWith.Value);
-                        conditions.Add(new ArrayItemCondition(startsWith.Field.Path, $"NOT {dialect.CaseInsensitiveLikeOperator}", $"{escapedValue}%"));
-                        break;
-                    }
-                case EndsWithExpression endsWith:
-                    {
-                        var escapedValue = dialect.EscapeLikeWildcards(endsWith.Value);
-                        conditions.Add(new ArrayItemCondition(endsWith.Field.Path, $"NOT {dialect.CaseInsensitiveLikeOperator}", $"%{escapedValue}"));
-                        break;
-                    }
-                case PresentExpression present:
-                    conditions.Add(new ArrayItemCondition(present.Field.Path, "IS NULL", present.Field.Type));
+
                     break;
                 default:
-                    throw new NotSupportedException($"NOT wrapping {notExpr.Inner.GetType().Name} is not supported in array filters. Use NOT at the top level instead.");
+                    throw new FilterParseException($"Expression type {filter.GetType().Name} is not supported inside array (bracket) filters.");
             }
         }
 
-        private string BuildConditionClause(ArrayItemCondition condition, int subqueryId, int tableIndex)
+        /// <summary>
+        /// Enumeration path for a filter containing a NOT: scopes candidate items to rows that belong to
+        /// this array (by field_path_text prefix), rather than to only the fields referenced by the filter,
+        /// since an item that has a row for some other sub-field of this array, but none for the sub-field(s)
+        /// the filter references, must still be a candidate item, e.g. `not (value pr)` must match an item
+        /// that has no "value" row at all.
+        /// </summary>
+        private string BuildEnumeratedItemFilter(IQueryFilterExpression filter)
         {
-            if (condition.Operator is "IS NOT NULL" or "IS NULL")
-            {
-                // For presence checks, the Value holds the FieldType enum to determine the column
-                var fieldType = (FieldType)condition.Value;
-                var columnName = fieldType switch
-                {
-                    FieldType.String => "string_value",
-                    FieldType.Number => "number_value",
-                    FieldType.DateTime => "datetime_value",
-                    FieldType.Boolean => "boolean_value",
-                    FieldType.Guid => "guid_value",
-                    _ => throw new NotSupportedException($"Field type {fieldType} is not supported.")
-                };
-                return $"sv{subqueryId}_{tableIndex}.{columnName} {condition.Operator}";
-            }
+            var subqueryId = _subqueryCounter++;
+            var itemAlias = $"it{subqueryId}";
 
-            if (condition.Operator == "IN")
-            {
-                var valuesList = new List<object>();
-                foreach (var value in (IEnumerable)condition.Value)
-                {
-                    valuesList.Add(value);
-                }
+            var innerExpr = TranslateItemExpression(filter, itemAlias);
 
-                if (valuesList.Count == 0)
-                {
-                    return dialect.FalseLiteral;
-                }
+            // Request the predicate negated (NOT LIKE) and wrap it in NOT(): some dialects (PostgreSQL)
+            // optimize a non-negated StartsWith with an extra sargable `col >= lo AND col < hi` range check
+            // that assumes the column has a byte-ordered ("C") collation. string_value has that collation
+            // explicitly, but field_path_text does not, it uses the database's default collation, under
+            // which that range check can wrongly exclude matching rows. The negated form always takes the
+            // plain (unoptimized) `NOT LIKE` path, so double-negating it here is correct for every dialect
+            // and never hits the collation-sensitive optimization.
+            //
+            // OrdinalTextColumn wraps the column so the LIKE/NOT LIKE comparison itself is a byte-for-byte,
+            // case- and accent-sensitive match regardless of the database's default collation (field_path_text
+            // has no explicit binary collation, unlike string_value): without it, an accent- or
+            // case-insensitive database collation could make this prefix match also accept a differently
+            // cased or accented sibling array path.
+            var prefixValue = $"{StringNormalization.UpperPath(arrayFieldPath)}.";
+            var prefixParamIndex = 0;
+            string AddPrefixParam(object v) => AddParameter($"array_prefix_{_parameterCounter}_{prefixParamIndex++}", v);
+            var negatedPrefixPredicate = dialect.BuildPatternPredicate(dialect.OrdinalTextColumn($"{itemAlias}.field_path_text"), PatternMatchKind.StartsWith, prefixValue, negate: true, AddPrefixParam);
+            var prefixPredicate = $"NOT ({negatedPrefixPredicate})";
+            _parameterCounter++;
 
-                // Get column name from first value in the list
-                var (columnName, _) = GetValueColumnAndParameter(valuesList[0]);
-
-                var valueParams = new List<string>();
-                for (var i = 0; i < valuesList.Count; i++)
-                {
-                    var (_, val) = GetValueColumnAndParameter(valuesList[i]);
-                    var valueParam = AddParameter($"array_in_{_parameterCounter}_{tableIndex}_{i}", val);
-                    valueParams.Add(valueParam);
-                }
-
-                var inClause = string.Join(", ", valueParams);
-                return $"sv{subqueryId}_{tableIndex}.{columnName} IN ({inClause})";
-            }
-            else
-            {
-                var (columnName, paramValue) = GetValueColumnAndParameter(condition.Value);
-                var valueParam = AddParameter($"array_value_{_parameterCounter}_{tableIndex}", paramValue);
-                var likeEscape = condition.Operator.Contains("LIKE", StringComparison.OrdinalIgnoreCase)
-                    ? dialect.LikeEscapeClause
-                    : "";
-                return $"sv{subqueryId}_{tableIndex}.{columnName} {condition.Operator} {valueParam}{likeEscape}";
-            }
+            return $"""
+                EXISTS (
+                    SELECT 1 FROM {_qualifiedSearchValues} {itemAlias}
+                    WHERE {itemAlias}.entity_type_id = {alias}.entity_type_id
+                      AND {itemAlias}.pool_id = {alias}.pool_id
+                      AND {itemAlias}.entity_id = {alias}.entity_id
+                      AND {itemAlias}.item_index >= 0
+                      AND {prefixPredicate}
+                      AND ({innerExpr})
+                )
+                """;
         }
+
+        /// <summary>
+        /// Recursively translates a filter expression into a boolean SQL expression evaluated against the
+        /// single array item row <paramref name="itemAlias"/>. AND/OR/NOT map directly to their SQL
+        /// counterparts; every leaf comparison becomes its own correlated <c>EXISTS</c> against
+        /// <paramref name="itemAlias"/>'s <c>item_index</c>.
+        /// </summary>
+        private string TranslateItemExpression(IQueryFilterExpression filter, string itemAlias) => filter switch
+        {
+            EqualExpression eq => LeafComparison(eq.Field, "=", eq.Value, itemAlias),
+            GreaterThanExpression gt => LeafComparison(gt.Field, ">", gt.Value, itemAlias),
+            LessThanExpression lt => LeafComparison(lt.Field, "<", lt.Value, itemAlias),
+            GreaterOrEqualExpression gte => LeafComparison(gte.Field, ">=", gte.Value, itemAlias),
+            LessOrEqualExpression lte => LeafComparison(lte.Field, "<=", lte.Value, itemAlias),
+            BetweenExpression between => LeafBetween(between, itemAlias),
+            InExpression inExpr => LeafIn(inExpr, itemAlias),
+            ContainsExpression contains => LeafPattern(contains.Field, PatternMatchKind.Contains, contains.Value, itemAlias),
+            StartsWithExpression startsWith => LeafPattern(startsWith.Field, PatternMatchKind.StartsWith, startsWith.Value, itemAlias),
+            EndsWithExpression endsWith => LeafPattern(endsWith.Field, PatternMatchKind.EndsWith, endsWith.Value, itemAlias),
+            PresentExpression present => LeafPresent(present.Field, itemAlias),
+            NotExpression not => $"NOT ({TranslateItemExpression(not.Inner, itemAlias)})",
+            AndExpression and => string.Join(" AND ", and.Parts.Select(p => $"({TranslateItemExpression(p, itemAlias)})")),
+            OrExpression or => string.Join(" OR ", or.Parts.Select(p => $"({TranslateItemExpression(p, itemAlias)})")),
+            ArrayFilterExpression => throw new FilterParseException("Nested array filters (brackets within brackets) are not supported."),
+            LinkExistsExpression => throw new FilterParseException("Link filters are not supported inside array (bracket) filters."),
+            _ => throw new FilterParseException($"Expression type {filter.GetType().Name} is not supported inside array (bracket) filters.")
+        };
+
+        /// <summary>
+        /// Builds the full (array-prefixed) field path parameter for a leaf expression's field.
+        /// </summary>
+        private string AddLeafFieldPathParam(Field field)
+        {
+            var fullPath = $"{arrayFieldPath}.{field.Path}";
+            var param = AddParameter($"array_field_{_parameterCounter}", FieldPathToParam(dialect, fullPath, field.Casing));
+            return param;
+        }
+
+        private string LeafComparison(Field field, string op, object value, string itemAlias)
+        {
+            var fieldPathParam = AddLeafFieldPathParam(field);
+            var (columnName, paramValue) = GetValueColumnAndParameter(value);
+            var valueParam = AddParameter($"array_value_{_parameterCounter}", paramValue);
+            _parameterCounter++;
+
+            var subqueryId = _subqueryCounter++;
+            return $"""
+                EXISTS (
+                    SELECT 1 FROM {_qualifiedSearchValues} x{subqueryId}
+                    WHERE x{subqueryId}.entity_type_id = {itemAlias}.entity_type_id
+                      AND x{subqueryId}.pool_id = {itemAlias}.pool_id
+                      AND x{subqueryId}.entity_id = {itemAlias}.entity_id
+                      AND x{subqueryId}.item_index = {itemAlias}.item_index
+                      AND x{subqueryId}.field_path = {fieldPathParam}
+                      AND x{subqueryId}.{columnName} {op} {valueParam}
+                )
+                """;
+        }
+
+        private string LeafBetween(BetweenExpression between, string itemAlias)
+        {
+            var fieldPathParam = AddLeafFieldPathParam(between.Field);
+            var (columnName, minParamValue) = GetValueColumnAndParameter(between.Min);
+            var (_, maxParamValue) = GetValueColumnAndParameter(between.Max);
+            var minParam = AddParameter($"array_min_{_parameterCounter}", minParamValue);
+            var maxParam = AddParameter($"array_max_{_parameterCounter}", maxParamValue);
+            _parameterCounter++;
+
+            var subqueryId = _subqueryCounter++;
+            return $"""
+                EXISTS (
+                    SELECT 1 FROM {_qualifiedSearchValues} x{subqueryId}
+                    WHERE x{subqueryId}.entity_type_id = {itemAlias}.entity_type_id
+                      AND x{subqueryId}.pool_id = {itemAlias}.pool_id
+                      AND x{subqueryId}.entity_id = {itemAlias}.entity_id
+                      AND x{subqueryId}.item_index = {itemAlias}.item_index
+                      AND x{subqueryId}.field_path = {fieldPathParam}
+                      AND x{subqueryId}.{columnName} BETWEEN {minParam} AND {maxParam}
+                )
+                """;
+        }
+
+        private string LeafIn(InExpression inExpr, string itemAlias)
+        {
+            var valuesList = new List<object>();
+            foreach (var value in inExpr.Values)
+            {
+                valuesList.Add(value);
+            }
+
+            if (valuesList.Count == 0)
+            {
+                // IN with empty list never matches.
+                return dialect.FalseLiteral;
+            }
+
+            var fieldPathParam = AddLeafFieldPathParam(inExpr.Field);
+            var (columnName, _) = GetValueColumnAndParameter(valuesList[0]);
+
+            var valueParams = new List<string>();
+            for (var i = 0; i < valuesList.Count; i++)
+            {
+                var (_, val) = GetValueColumnAndParameter(valuesList[i]);
+                valueParams.Add(AddParameter($"array_in_{_parameterCounter}_{i}", val));
+            }
+
+            _parameterCounter++;
+            var inClause = string.Join(", ", valueParams);
+
+            var subqueryId = _subqueryCounter++;
+            return $"""
+                EXISTS (
+                    SELECT 1 FROM {_qualifiedSearchValues} x{subqueryId}
+                    WHERE x{subqueryId}.entity_type_id = {itemAlias}.entity_type_id
+                      AND x{subqueryId}.pool_id = {itemAlias}.pool_id
+                      AND x{subqueryId}.entity_id = {itemAlias}.entity_id
+                      AND x{subqueryId}.item_index = {itemAlias}.item_index
+                      AND x{subqueryId}.field_path = {fieldPathParam}
+                      AND x{subqueryId}.{columnName} IN ({inClause})
+                )
+                """;
+        }
+
+        private string LeafPattern(Field field, PatternMatchKind kind, string value, string itemAlias)
+        {
+            var fieldPathParam = AddLeafFieldPathParam(field);
+            var subqueryId = _subqueryCounter++;
+
+            var paramIndex = 0;
+            string AddPatternParam(object v) => AddParameter($"array_value_{_parameterCounter}_{paramIndex++}", v);
+            var predicate = dialect.BuildPatternPredicate($"x{subqueryId}.string_value", kind, value, negate: false, AddPatternParam);
+            _parameterCounter++;
+
+            return $"""
+                EXISTS (
+                    SELECT 1 FROM {_qualifiedSearchValues} x{subqueryId}
+                    WHERE x{subqueryId}.entity_type_id = {itemAlias}.entity_type_id
+                      AND x{subqueryId}.pool_id = {itemAlias}.pool_id
+                      AND x{subqueryId}.entity_id = {itemAlias}.entity_id
+                      AND x{subqueryId}.item_index = {itemAlias}.item_index
+                      AND x{subqueryId}.field_path = {fieldPathParam}
+                      AND {predicate}
+                )
+                """;
+        }
+
+        private string LeafPresent(Field field, string itemAlias)
+        {
+            var fieldPathParam = AddLeafFieldPathParam(field);
+            _parameterCounter++;
+            var columnName = GetColumnNameForFieldType(field.Type);
+
+            var subqueryId = _subqueryCounter++;
+            return $"""
+                EXISTS (
+                    SELECT 1 FROM {_qualifiedSearchValues} x{subqueryId}
+                    WHERE x{subqueryId}.entity_type_id = {itemAlias}.entity_type_id
+                      AND x{subqueryId}.pool_id = {itemAlias}.pool_id
+                      AND x{subqueryId}.entity_id = {itemAlias}.entity_id
+                      AND x{subqueryId}.item_index = {itemAlias}.item_index
+                      AND x{subqueryId}.field_path = {fieldPathParam}
+                      AND x{subqueryId}.{columnName} IS NOT NULL
+                )
+                """;
+        }
+
+        private static string GetColumnNameForFieldType(FieldType fieldType) => fieldType switch
+        {
+            FieldType.String => "string_value",
+            FieldType.Number => "number_value",
+            FieldType.DateTime => "datetime_value",
+            FieldType.Boolean => "boolean_value",
+            FieldType.Guid => "guid_value",
+            _ => throw new NotSupportedException($"Field type {fieldType} is not supported.")
+        };
 
         private static (string ColumnName, object ParameterValue) GetValueColumnAndParameter(object value) => value switch
         {
@@ -1152,7 +1152,6 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
             DateTimeOffset dto => ("datetime_value", dto),
             DateTime dt => ("datetime_value", new DateTimeOffset(dt.ToUniversalTime())),
             bool b => ("boolean_value", b),
-            IEnumerable => ("", value), // For IN operator, return the collection as-is
             _ => throw new NotSupportedException($"Value type {value.GetType().Name} is not supported.")
         };
 
@@ -1162,7 +1161,5 @@ internal sealed class SqlWhereClauseBuilder : IQueryExpressionVisitor<string>
             dialect.AddParameter(command, paramName, value);
             return paramName;
         }
-
-        private sealed record ArrayItemCondition(string FieldPath, string Operator, object Value);
     }
 }

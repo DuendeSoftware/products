@@ -12,6 +12,23 @@ public sealed class StorageCliEnvironment;
 public sealed class VerifyCommandTests
 {
     [Fact]
+    public async Task Verify_help_describes_operator_actions_for_each_exit_code()
+    {
+        var root = new RootCommand();
+        root.Subcommands.Add(new StorageCliPlugin().GetCommand());
+        await using var output = new StringWriter();
+        var configuration = new InvocationConfiguration { Output = output };
+
+        var result = await root.Parse(["storage", "verify", "--help"]).InvokeAsync(configuration);
+
+        result.ShouldBe(0);
+        var help = string.Join(' ', output.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        help.ShouldContain("0 = ready to deploy (schema current and valid)");
+        help.ShouldContain("2 = migration pending after verification completes; run 'duende storage migrate' before deploying");
+        help.ShouldContain("1 = error (verification failed, schema newer than this tool, or current schema has structural differences)");
+    }
+
+    [Fact]
     public async Task Plugin_exposes_verify_and_normalizes_provider_names()
     {
         var command = new StorageCliPlugin().GetCommand();

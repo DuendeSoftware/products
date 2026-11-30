@@ -21,6 +21,16 @@ public partial class FilterTranslatorIntegrationTests
 
     private readonly Ct _ct = TestContext.Current.CancellationToken;
 
+    private static readonly StringField NameField = new("name");
+    private static readonly NumberField ScoreField = new("score");
+    private static readonly NumberField PriceField = new("price");
+    private static readonly DateTimeField RecordedAtField = new("recordedAt");
+    private static readonly DateTimeField LastLoginField = new("lastLogin");
+    private static readonly BooleanField IsActiveField = new("isActive");
+    private static readonly StringField StatusField = new("status");
+
+    private static readonly StringField SensitiveNameField = new("sensitiveName", casing: StringCasing.Sensitive);
+
     private sealed class TestEntityAttributeResolver : IQueryAttributeTypeResolver
     {
         public Field ResolveField(string attributePath) => attributePath.ToLowerInvariant() switch
@@ -32,8 +42,25 @@ public partial class FilterTranslatorIntegrationTests
             "lastlogin" => new DateTimeField("lastLogin"),
             "isactive" => new BooleanField("isActive"),
             "status" => new StringField("status"),
+            "sensitivename" => new StringField("sensitiveName", casing: StringCasing.Sensitive),
+            "contacts.created_at" or "contacts.last_updated_at" => new StringField(attributePath),
             _ => throw new NotSupportedException($"Unknown attribute: {attributePath}")
         };
+    }
+
+    private static async Task<UuidV7> CreateSensitiveNamedEntityForFilterTestsAsync(
+        IPartitionedStorage partitionedStorage, string name, Ct ct)
+    {
+        var id = UuidV7.New();
+        var dso = new TestEntityDso { Name = name };
+
+        var searchFields = new SearchFieldsBuilder()
+            .Add(SensitiveNameField, name)
+            .Build();
+
+        var result = await partitionedStorage.CreateAsync(id, dso, [], searchFields, Expiration.NoExpiration, [], ct);
+        result.ShouldBe(CreateResult.Success);
+        return id;
     }
 
     private async Task<IStorageFixture> CreateProviderAsync() =>
@@ -68,35 +95,35 @@ public partial class FilterTranslatorIntegrationTests
         };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
+        _ = searchFieldsBuilder.Add(NameField, name);
         if (score.HasValue)
         {
-            _ = searchFieldsBuilder.Add("score", score.Value);
+            _ = searchFieldsBuilder.Add(ScoreField, score.Value);
         }
 
         if (price.HasValue)
         {
-            _ = searchFieldsBuilder.Add("price", price.Value);
+            _ = searchFieldsBuilder.Add(PriceField, price.Value);
         }
 
         if (createdAt.HasValue)
         {
-            _ = searchFieldsBuilder.Add("recordedAt", createdAt.Value);
+            _ = searchFieldsBuilder.Add(RecordedAtField, createdAt.Value);
         }
 
         if (lastLogin.HasValue)
         {
-            _ = searchFieldsBuilder.Add("lastLogin", lastLogin.Value);
+            _ = searchFieldsBuilder.Add(LastLoginField, lastLogin.Value);
         }
 
         if (isActive.HasValue)
         {
-            _ = searchFieldsBuilder.Add("isActive", isActive.Value);
+            _ = searchFieldsBuilder.Add(IsActiveField, isActive.Value);
         }
 
         if (status != null)
         {
-            _ = searchFieldsBuilder.Add("status", status);
+            _ = searchFieldsBuilder.Add(StatusField, status);
         }
 
         var searchFields = searchFieldsBuilder.Build();
@@ -114,6 +141,29 @@ public partial class FilterTranslatorIntegrationTests
         var filter = translator.Translate(filterString)!;
         var page = DataRange.FromPage(1, 10);
         return await partitionedStorage.QueryAsync(entityType, filter, SortParameter.Empty, page, Ct.None);
+    }
+
+    [Fact]
+    public async Task FilterAndQueryArraySubfieldNamedLikeSystemFieldAsync()
+    {
+        await using var fixture = await CreateProviderAsync();
+        var storage = fixture.PartitionedStorage;
+        var created = new StringField("contacts.created_at");
+        var updated = new StringField("contacts.last_updated_at");
+        foreach (var (name, createdLabel, updatedLabel) in new[]
+                 {
+                     ("Alice", "imported", "manual"),
+                     ("Bob", "manual", "imported")
+                 })
+        {
+            var fields = new SearchFieldsBuilder().Add(created, 0, createdLabel).Add(updated, 0, updatedLabel).Build();
+            var result = await storage.CreateAsync(UuidV7.New(), new TestEntityDso { Name = name }, [], fields, Expiration.NoExpiration, [], _ct);
+            result.ShouldBe(CreateResult.Success);
+        }
+        var byCreated = await TranslateAndQueryAsync(storage, """contacts[created_at eq "imported"]""", _testEntityType);
+        ((TestEntityDso)byCreated.Items.ShouldHaveSingleItem().Value).Name.ShouldBe("Alice");
+        var byUpdated = await TranslateAndQueryAsync(storage, """contacts[last_updated_at eq "imported"]""", _testEntityType);
+        ((TestEntityDso)byUpdated.Items.ShouldHaveSingleItem().Value).Name.ShouldBe("Bob");
     }
 
     [Fact]
@@ -387,5 +437,84 @@ public partial class FilterTranslatorIntegrationTests
         result.Items.Count.ShouldBe(2);
         result.Items.Select(e => (TestEntityDso)e.Value).ShouldContain(x => x.Name == "a");
         result.Items.Select(e => (TestEntityDso)e.Value).ShouldContain(x => x.Name == "b");
+    }
+
+    // Guards against the padded-string-equality bug (SQL Server's `=` ignores trailing spaces under ANSI
+    // padding): a SCIM `eq` filter must behave exactly like the typed StringField.Equals helper, matching
+    // only the literal value and never a trailing-space variant, for both Insensitive and Sensitive fields.
+
+    [Fact]
+    public async Task filter_and_query_equality_does_not_match_trailing_space_variant_insensitive()
+    {
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        _ = await CreateTestEntityAsync(partitionedStorage, "Bob");
+        _ = await CreateTestEntityAsync(partitionedStorage, "Bob ");
+
+        var result = await TranslateAndQueryAsync(partitionedStorage, "name eq \"Bob\"", _testEntityType);
+
+        result.Items.Count.ShouldBe(1);
+        ((TestEntityDso)result.Items[0].Value).Name.ShouldBe("Bob");
+
+        var typedFilterResult = await partitionedStorage.QueryAsync(
+            _testEntityType, NameField.Equals("Bob"), Duende.Storage.Internal.Querying.Sorting.SortParameter.Empty,
+            DataRange.FromPage(1, 10), _ct);
+        typedFilterResult.Items.Count.ShouldBe(1);
+        ((TestEntityDso)typedFilterResult.Items[0].Value).Name.ShouldBe("Bob");
+    }
+
+    [Fact]
+    public async Task filter_and_query_equality_does_not_match_trailing_space_variant_sensitive()
+    {
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        _ = await CreateSensitiveNamedEntityForFilterTestsAsync(partitionedStorage, "Bob", _ct);
+        _ = await CreateSensitiveNamedEntityForFilterTestsAsync(partitionedStorage, "Bob ", _ct);
+
+        var result = await TranslateAndQueryAsync(partitionedStorage, "sensitiveName eq \"Bob\"", _testEntityType);
+
+        result.Items.Count.ShouldBe(1);
+        ((TestEntityDso)result.Items[0].Value).Name.ShouldBe("Bob");
+
+        var typedFilterResult = await partitionedStorage.QueryAsync(
+            _testEntityType, SensitiveNameField.Equals("Bob"), Duende.Storage.Internal.Querying.Sorting.SortParameter.Empty,
+            DataRange.FromPage(1, 10), _ct);
+        typedFilterResult.Items.Count.ShouldBe(1);
+        ((TestEntityDso)typedFilterResult.Items[0].Value).Name.ShouldBe("Bob");
+    }
+
+    // A non-string literal (e.g. `name eq 3`) on a StringField must be converted to its invariant string
+    // form and go through the same deterministic-hash comparison as a quoted literal ("3"), never the raw
+    // string_value column - both so it finds the stored value at all, and so it still gets the ANSI-padding
+    // protection the quoted-literal case has (a stored "3 " must not match).
+
+    [Fact]
+    public async Task filter_and_query_equality_with_unquoted_numeric_literal_matches_string_field()
+    {
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        _ = await CreateTestEntityAsync(partitionedStorage, "3");
+        _ = await CreateTestEntityAsync(partitionedStorage, "4");
+
+        var result = await TranslateAndQueryAsync(partitionedStorage, "name eq 3", _testEntityType);
+
+        result.Items.Count.ShouldBe(1);
+        ((TestEntityDso)result.Items[0].Value).Name.ShouldBe("3");
+    }
+
+    [Fact]
+    public async Task filter_and_query_equality_with_unquoted_numeric_literal_does_not_match_trailing_space_variant()
+    {
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        _ = await CreateTestEntityAsync(partitionedStorage, "3 ");
+
+        var result = await TranslateAndQueryAsync(partitionedStorage, "name eq 3", _testEntityType);
+
+        result.Items.Count.ShouldBe(0);
     }
 }

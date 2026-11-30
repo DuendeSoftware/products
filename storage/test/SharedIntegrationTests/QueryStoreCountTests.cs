@@ -19,6 +19,9 @@ public partial class QueryStoreCountTests
 
     private readonly Ct _ct = TestContext.Current.CancellationToken;
 
+    private static readonly StringField NameField = new("name");
+    private static readonly NumberField ScoreField = new("score");
+
     private async Task<IStorageFixture> CreateProviderAsync() =>
         await FixtureFactory.CreateAsync(_ct, services => services.AddDsoRegistration<TestEntityDso>());
 
@@ -28,10 +31,10 @@ public partial class QueryStoreCountTests
         var dso = new TestEntityDso { Name = name, Score = score };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
+        _ = searchFieldsBuilder.Add(NameField, name);
         if (score.HasValue)
         {
-            _ = searchFieldsBuilder.Add("score", score.Value);
+            _ = searchFieldsBuilder.Add(ScoreField, score.Value);
         }
 
         var searchFields = searchFieldsBuilder.Build();

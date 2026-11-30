@@ -3,11 +3,11 @@
 
 using Duende.Storage.Internal.Operations;
 using Duende.Storage.Internal.Outbox;
+using Duende.Storage.Internal.Pagination;
 using Duende.Storage.Internal.Querying;
 using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Internal.Querying.Sorting;
-using Duende.Storage.Internal.Pagination;
 using OutboxEventId = Duende.Storage.Internal.Outbox.OutboxEventId;
 
 namespace Duende.Storage.Internal;
@@ -91,6 +91,30 @@ public interface IPartitionedStorage
     public Task<IReadOnlyList<StoreGetResult>> TryReadManyAsync(
         EntityType entityType,
         IReadOnlySet<UuidV7> ids,
+        int maximum,
+        Ct ct);
+
+    /// <summary>
+    /// Retrieves multiple entities from the store by alternate keys of one key type.
+    /// Only entities that exist in the store are included in the result;
+    /// keys that do not match any stored entity are silently omitted.
+    /// </summary>
+    /// <param name="entityType">The type of entities to retrieve.</param>
+    /// <param name="keys">The alternate keys to look up. All keys must have the same <see cref="DataStorageKey.DskVersion"/>;
+    /// otherwise an <see cref="ArgumentException"/> is thrown. Using a set ensures no duplicate keys are requested.</param>
+    /// <param name="maximum">The maximum number of keys allowed in a single request.
+    /// An <see cref="InvalidOperationException"/> is thrown if the count of <paramref name="keys"/> exceeds this value.
+    /// It may not exceed 1,000; an <see cref="ArgumentOutOfRangeException"/> is thrown above it.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>
+    /// A dictionary with one <see cref="StoreGetResult"/> per key that found an entity, under the key instance passed in.
+    /// The dictionary contains fewer items than <paramref name="keys"/> if some keys
+    /// do not exist in the store. Returns an empty dictionary if no matching entities are found
+    /// or if <paramref name="keys"/> is empty.
+    /// </returns>
+    public Task<IReadOnlyDictionary<DataStorageKey, StoreGetResult>> TryReadManyAsync(
+        EntityType entityType,
+        IReadOnlySet<DataStorageKey> keys,
         int maximum,
         Ct ct);
 

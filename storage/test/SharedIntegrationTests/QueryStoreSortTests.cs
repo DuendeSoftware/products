@@ -25,6 +25,12 @@ public partial class QueryStoreSortTests
 
     private readonly Ct _ct = TestContext.Current.CancellationToken;
 
+    private static readonly StringField NameField = new("name");
+    private static readonly NumberField RankField = new("rank");
+    private static readonly NumberField RatingField = new("rating");
+    private static readonly DateTimeField TimestampField = new("timestamp");
+    private static readonly StringField CategoryField = new("category");
+
     private async Task<IStorageFixture> CreateProviderAsync() =>
         await FixtureFactory.CreateAsync(_ct, services =>
         {
@@ -53,25 +59,25 @@ public partial class QueryStoreSortTests
         };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
+        _ = searchFieldsBuilder.Add(NameField, name);
         if (rank.HasValue)
         {
-            _ = searchFieldsBuilder.Add("rank", rank.Value);
+            _ = searchFieldsBuilder.Add(RankField, rank.Value);
         }
 
         if (rating.HasValue)
         {
-            _ = searchFieldsBuilder.Add("rating", rating.Value);
+            _ = searchFieldsBuilder.Add(RatingField, rating.Value);
         }
 
         if (timestamp.HasValue)
         {
-            _ = searchFieldsBuilder.Add("timestamp", timestamp.Value);
+            _ = searchFieldsBuilder.Add(TimestampField, timestamp.Value);
         }
 
         if (category != null)
         {
-            _ = searchFieldsBuilder.Add("category", category);
+            _ = searchFieldsBuilder.Add(CategoryField, category);
         }
 
         var searchFields = searchFieldsBuilder.Build();
@@ -879,6 +885,68 @@ public partial class QueryStoreSortTests
         page1.HasMoreData.ShouldBeFalse();
 
         page2.Items.Count.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(SortDirection.Ascending)]
+    [InlineData(SortDirection.Descending)]
+    public async Task Offset_paging_with_nulls_returns_each_item_exactly_once_in_requested_order(SortDirection direction)
+    {
+        // Arrange - a mix of null and non-null ranks, small page size so paging crosses the null/non-null boundary
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        var nonNullIds = new List<Guid>();
+        var nullIds = new List<Guid>();
+        for (var i = 1; i <= 6; i++)
+        {
+            nonNullIds.Add((await CreateEntityAsync(partitionedStorage, $"NonNull{i:D2}", rank: i * 10)).Value);
+        }
+
+        for (var i = 1; i <= 4; i++)
+        {
+            nullIds.Add((await CreateEntityAsync(partitionedStorage, $"Null{i:D2}")).Value);
+        }
+
+        var filter = Query.All();
+        var sort = new SortParameter(new NumberField("rank"), direction);
+
+        // Act - page through with a small page size so some pages straddle the null/non-null boundary
+        const int pageSize = 3;
+        var collected = new List<Guid>();
+        for (var pageNumber = 1; ; pageNumber++)
+        {
+            var page = await partitionedStorage.QueryAsync(_testEntityType, filter, sort, DataRange.FromPage(pageNumber, pageSize), Ct.None);
+            if (page.Items.Count == 0)
+            {
+                break;
+            }
+
+            collected.AddRange(page.Items.Select(i => i.Id));
+        }
+
+        // Assert - every item exactly once, and RFC 7644 3.4.2.3 null placement: ascending nulls
+        // last, descending nulls first (NULL treated as larger than any value).
+        collected.Count.ShouldBe(10);
+        collected.Distinct().Count().ShouldBe(10);
+        collected.ToHashSet().SetEquals(nonNullIds.Concat(nullIds)).ShouldBeTrue();
+
+        if (direction == SortDirection.Ascending)
+        {
+            var firstNullIndex = collected.FindIndex(nullIds.Contains);
+            for (var i = firstNullIndex; i < collected.Count; i++)
+            {
+                nullIds.ShouldContain(collected[i]);
+            }
+        }
+        else
+        {
+            var lastNullIndex = collected.FindLastIndex(nullIds.Contains);
+            for (var i = 0; i <= lastNullIndex; i++)
+            {
+                nullIds.ShouldContain(collected[i]);
+            }
+        }
     }
 
 }

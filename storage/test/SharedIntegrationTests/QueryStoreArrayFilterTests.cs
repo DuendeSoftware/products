@@ -36,6 +36,12 @@ public partial class QueryStoreArrayFilterTests
 
     private static readonly string[] WorkBusinessTypes = ["work", "business"];
 
+    private static readonly StringField NameField = new("name");
+    private static readonly StringField EmailsTypeField = new("emails.type");
+    private static readonly StringField EmailsValueField = new("emails.value");
+    private static readonly DateTimeField EmailsRecordedAtField = new("emails.recordedAt");
+    private static readonly NumberField EmailsPriorityField = new("emails.priority");
+
     private async Task<IStorageFixture> CreateProviderAsync() =>
         await FixtureFactory.CreateAsync(_ct, services =>
         {
@@ -58,19 +64,19 @@ public partial class QueryStoreArrayFilterTests
         };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
+        _ = searchFieldsBuilder.Add(NameField, name);
 
         for (var i = 0; i < emails.Length; i++)
         {
-            _ = searchFieldsBuilder.Add("emails.type", i, emails[i].Type);
-            _ = searchFieldsBuilder.Add("emails.value", i, emails[i].Value);
+            _ = searchFieldsBuilder.Add(EmailsTypeField, i, emails[i].Type);
+            _ = searchFieldsBuilder.Add(EmailsValueField, i, emails[i].Value);
             if (emails[i].CreatedAt is { } createdAt)
             {
-                _ = searchFieldsBuilder.Add("emails.recordedAt", i, createdAt);
+                _ = searchFieldsBuilder.Add(EmailsRecordedAtField, i, createdAt);
             }
             if (emails[i].Priority is { } priority)
             {
-                _ = searchFieldsBuilder.Add("emails.priority", i, priority);
+                _ = searchFieldsBuilder.Add(EmailsPriorityField, i, priority);
             }
         }
 
@@ -1118,6 +1124,235 @@ public partial class QueryStoreArrayFilterTests
         result.Items.Count.ShouldBe(2);
         result.Items.Select(e => (TestUserDso)e.Value).ShouldContain(x => x.Name == "Alice");
         result.Items.Select(e => (TestUserDso)e.Value).ShouldContain(x => x.Name == "Bob");
+    }
+
+    [Fact]
+    public async Task Not_with_and_inside_brackets_matches_item_where_inner_is_false_async()
+    {
+        // Arrange
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        // Alice's only email has both type="work" AND value="alice@work.com" - the AND is fully true for
+        // that item, so NOT(AND) is false for it, and Alice has no other item - she must not match.
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Alice", [
+            new EmailAddress { Type = "work", Value = "alice@work.com" }
+        ], Ct.None);
+
+        // Bob has a work email with a different value, so the AND is false for that item -> NOT(AND) is true.
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Bob", [
+            new EmailAddress { Type = "work", Value = "bob@other.com" }
+        ], Ct.None);
+
+        // Charlie has no emails at all - no candidate item exists, so he must not match.
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Charlie", [], Ct.None);
+
+        // Filter: emails[not (type eq "work" and value eq "alice@work.com")]
+        var filter = Query.ArrayFilter("emails",
+            Query.Not(new StringField("type").Equals("work")
+                .And(new StringField("value").Equals("alice@work.com"))));
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(_testEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert
+        result.Items.Count.ShouldBe(1);
+        ((TestUserDso)result.Items[0].Value).Name.ShouldBe("Bob");
+    }
+
+    [Fact]
+    public async Task Or_inside_brackets_matches_item_satisfying_either_branch_async()
+    {
+        // Arrange
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Alice", [
+            new EmailAddress { Type = "work", Value = "alice@work.com" }
+        ], Ct.None);
+
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Bob", [
+            new EmailAddress { Type = "personal", Value = "bob@home.com" }
+        ], Ct.None);
+
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Charlie", [
+            new EmailAddress { Type = "other", Value = "charlie@test.com" }
+        ], Ct.None);
+
+        // Filter: emails[type eq "work" or type eq "personal"]
+        var filter = Query.ArrayFilter("emails",
+            new StringField("type").Equals("work").Or(new StringField("type").Equals("personal")));
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(_testEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert
+        result.Items.Count.ShouldBe(2);
+        result.Items.Select(e => (TestUserDso)e.Value).ShouldContain(x => x.Name == "Alice");
+        result.Items.Select(e => (TestUserDso)e.Value).ShouldContain(x => x.Name == "Bob");
+    }
+
+    [Fact]
+    public async Task And_with_grouped_or_inside_brackets_matches_same_item_async()
+    {
+        // Arrange
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        // Alice: one item has type="work" and value contains "x" -> matches a and (b or c)
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Alice", [
+            new EmailAddress { Type = "work", Value = "alice@x.com" }
+        ], Ct.None);
+
+        // Bob: type="work" item has a value that satisfies neither b nor c -> no match
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Bob", [
+            new EmailAddress { Type = "work", Value = "bob@other.com" }
+        ], Ct.None);
+
+        // Charlie: value contains "y" but type is not "work" on that item -> same-item semantics fail
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Charlie", [
+            new EmailAddress { Type = "personal", Value = "charlie@y.com" }
+        ], Ct.None);
+
+        // Filter: emails[type eq "work" and (value co "x" or value co "y")]
+        var filter = Query.ArrayFilter("emails",
+            new StringField("type").Equals("work")
+                .And(new StringField("value").Contains("x").Or(new StringField("value").Contains("y"))));
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(_testEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert
+        result.Items.Count.ShouldBe(1);
+        ((TestUserDso)result.Items[0].Value).Name.ShouldBe("Alice");
+    }
+
+    [Fact]
+    public async Task Not_nested_inside_or_inside_brackets_matches_expected_items_async()
+    {
+        // Arrange
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        // Alice: type="personal" -> satisfies not(type eq "work")
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Alice", [
+            new EmailAddress { Type = "personal", Value = "alice@home.com" }
+        ], Ct.None);
+
+        // Bob: type="work" and value contains "example" -> satisfies the OR's second branch
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Bob", [
+            new EmailAddress { Type = "work", Value = "bob@example.com" }
+        ], Ct.None);
+
+        // Charlie: type="work" and value does not contain "example" -> satisfies neither branch
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Charlie", [
+            new EmailAddress { Type = "work", Value = "charlie@other.com" }
+        ], Ct.None);
+
+        // Filter: emails[not (type eq "work") or value co "example"]
+        var filter = Query.ArrayFilter("emails",
+            Query.Not(new StringField("type").Equals("work"))
+                .Or(new StringField("value").Contains("example")));
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(_testEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert
+        result.Items.Count.ShouldBe(2);
+        result.Items.Select(e => (TestUserDso)e.Value).ShouldContain(x => x.Name == "Alice");
+        result.Items.Select(e => (TestUserDso)e.Value).ShouldContain(x => x.Name == "Bob");
+    }
+
+    [Fact]
+    public async Task Not_with_present_inside_brackets_matches_item_missing_sub_attribute_async()
+    {
+        // Arrange
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        // Alice has an email item with a priority set -> not(priority pr) is false for that item, and she
+        // has no other item, so she must not match.
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Alice", [
+            new EmailAddress { Type = "work", Value = "alice@work.com", Priority = 1 }
+        ], Ct.None);
+
+        // Bob has an email item with type/value set but no priority -> not(priority pr) is true for that
+        // item, even though no search_values row exists at all for "emails.priority" on this item.
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Bob", [
+            new EmailAddress { Type = "work", Value = "bob@work.com" }
+        ], Ct.None);
+
+        // Charlie has no emails at all -> no candidate item exists, so he must not match.
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Charlie", [], Ct.None);
+
+        // Filter: emails[not (priority pr)]
+        var filter = Query.ArrayFilter("emails", Query.Not(new NumberField("priority").Present()));
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(_testEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert
+        result.Items.Count.ShouldBe(1);
+        ((TestUserDso)result.Items[0].Value).Name.ShouldBe("Bob");
+    }
+
+    [Fact]
+    public async Task Bracket_filter_requires_same_item_even_when_parts_match_different_items_async()
+    {
+        // Arrange
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        // Alice has a "work" item and a separate "contains x" item, but no single item satisfies both -
+        // same-item semantics must reject her.
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Alice", [
+            new EmailAddress { Type = "work", Value = "alice@other.com" },
+            new EmailAddress { Type = "personal", Value = "alice@x.com" }
+        ], Ct.None);
+
+        // Bob has one item satisfying both conditions at once.
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Bob", [
+            new EmailAddress { Type = "work", Value = "bob@x.com" }
+        ], Ct.None);
+
+        // Filter: emails[type eq "work" and value co "x"]
+        var filter = Query.ArrayFilter("emails",
+            new StringField("type").Equals("work").And(new StringField("value").Contains("x")));
+        var page = DataRange.FromPage(1, 10);
+
+        // Act
+        var result = await partitionedStorage.QueryAsync(_testEntityType, filter, SortParameter.Empty, page, Ct.None);
+
+        // Assert - only Bob has one item matching both conditions
+        result.Items.Count.ShouldBe(1);
+        ((TestUserDso)result.Items[0].Value).Name.ShouldBe("Bob");
+    }
+
+    [Fact]
+    public async Task Nested_array_filter_inside_brackets_fails_with_filter_parse_exception_async()
+    {
+        // Arrange
+        await using var fixture = await CreateProviderAsync();
+        var partitionedStorage = fixture.PartitionedStorage;
+
+        _ = await CreateUserWithEmailsAsync(partitionedStorage, "Alice", [
+            new EmailAddress { Type = "work", Value = "alice@work.com" }
+        ], Ct.None);
+
+        // A bracket filter that itself contains another bracket filter is not translatable - it must fail
+        // with the library's documented filter error (FilterParseException), never an unexpected
+        // NotSupportedException or InvalidOperationException.
+        var filter = Query.ArrayFilter("emails", Query.ArrayFilter("nested", new StringField("type").Equals("work")));
+        var page = DataRange.FromPage(1, 10);
+
+        // Act & Assert
+        _ = await Should.ThrowAsync<FilterParseException>(() =>
+            partitionedStorage.QueryAsync(_testEntityType, filter, SortParameter.Empty, page, Ct.None));
     }
 
 }

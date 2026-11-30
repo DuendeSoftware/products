@@ -185,7 +185,7 @@ public sealed class SqlWhereClauseBuilderLinkFilterTests : VerifyBase
         var (builder, _) = CreateBuilder();
         var expression = new ArrayFilterExpression("emails", LinkFilter.ToRight(CascadeDefinition));
 
-        _ = Should.Throw<NotSupportedException>(() => builder.BuildWhereClause(expression));
+        _ = Should.Throw<FilterParseException>(() => builder.BuildWhereClause(expression));
     }
 
     /// <summary>

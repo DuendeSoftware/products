@@ -26,6 +26,12 @@ public partial class QueryStoreCursorTraversalTests
 
     private readonly Ct _ct = TestContext.Current.CancellationToken;
 
+    private static readonly StringField NameField = new("name");
+    private static readonly NumberField RankField = new("rank");
+    private static readonly DateTimeField RecordedAtField = new("recordedAt");
+    private static readonly BooleanField IsActiveField = new("isActive");
+    private static readonly NumberField RatingField = new("rating");
+
     private async Task<IStorageFixture> CreateProviderAsync() =>
         await FixtureFactory.CreateAsync(_ct, services =>
         {
@@ -56,14 +62,14 @@ public partial class QueryStoreCursorTraversalTests
         };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
+        _ = searchFieldsBuilder.Add(NameField, name);
         if (rank.HasValue)
         {
-            _ = searchFieldsBuilder.Add("rank", rank.Value);
+            _ = searchFieldsBuilder.Add(RankField, rank.Value);
         }
 
-        _ = searchFieldsBuilder.Add("recordedAt", dso.CreatedAt);
-        _ = searchFieldsBuilder.Add("isActive", dso.IsActive);
+        _ = searchFieldsBuilder.Add(RecordedAtField, dso.CreatedAt);
+        _ = searchFieldsBuilder.Add(IsActiveField, dso.IsActive);
 
         var searchFields = searchFieldsBuilder.Build();
 
@@ -82,10 +88,10 @@ public partial class QueryStoreCursorTraversalTests
         var dso = ((TestCursorDso)existing.Dso) with { Rank = newRank };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", dso.Name);
-        _ = searchFieldsBuilder.Add("rank", newRank);
-        _ = searchFieldsBuilder.Add("recordedAt", dso.CreatedAt);
-        _ = searchFieldsBuilder.Add("isActive", dso.IsActive);
+        _ = searchFieldsBuilder.Add(NameField, dso.Name);
+        _ = searchFieldsBuilder.Add(RankField, newRank);
+        _ = searchFieldsBuilder.Add(RecordedAtField, dso.CreatedAt);
+        _ = searchFieldsBuilder.Add(IsActiveField, dso.IsActive);
 
         var result = await partitionedStorage.UpdateAsync(UuidV7.From(id), dso, existing.Version!.Value, [], searchFieldsBuilder.Build(), Expiration.NoExpiration, [], ct);
         result.ShouldBe(UpdateResult.Success);
@@ -101,8 +107,8 @@ public partial class QueryStoreCursorTraversalTests
         var dso = new TestSortDso { Name = name, Rating = rating };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
-        _ = searchFieldsBuilder.Add("rating", rating);
+        _ = searchFieldsBuilder.Add(NameField, name);
+        _ = searchFieldsBuilder.Add(RatingField, rating);
 
         var result = await partitionedStorage.CreateAsync(id, dso, Array.Empty<DataStorageKey>(), searchFieldsBuilder.Build(), Expiration.NoExpiration, [], ct);
         result.ShouldBe(CreateResult.Success);
@@ -195,7 +201,7 @@ public partial class QueryStoreCursorTraversalTests
     [Theory]
     [InlineData(SortDirection.Ascending)]
     [InlineData(SortDirection.Descending)]
-    public async Task Null_sort_values_come_last_in_requested_order_with_no_gaps_or_duplicates(SortDirection direction)
+    public async Task Null_sort_values_come_last_for_ascending_and_first_for_descending_with_no_gaps_or_duplicates(SortDirection direction)
     {
         // Arrange - a mix of null and non-null ranks
         await using var fixture = await CreateProviderAsync();
@@ -219,14 +225,26 @@ public partial class QueryStoreCursorTraversalTests
         // Act
         var collected = await ReadAllForwardAsync(partitionedStorage, filter, sort, 3);
 
-        // Assert - no gaps, no duplicates, nulls last regardless of direction
+        // Assert - no gaps, no duplicates. RFC 7644 3.4.2.3: ascending puts nulls last, descending
+        // puts nulls first (NULL is treated as larger than any value).
         collected.Count.ShouldBe(10);
         collected.ToHashSet().SetEquals(nonNullIds.Concat(nullIds)).ShouldBeTrue();
 
-        var firstNullIndex = collected.FindIndex(nullIds.Contains);
-        for (var i = firstNullIndex; i < collected.Count; i++)
+        if (direction == SortDirection.Ascending)
         {
-            nullIds.ShouldContain(collected[i]);
+            var firstNullIndex = collected.FindIndex(nullIds.Contains);
+            for (var i = firstNullIndex; i < collected.Count; i++)
+            {
+                nullIds.ShouldContain(collected[i]);
+            }
+        }
+        else
+        {
+            var lastNullIndex = collected.FindLastIndex(nullIds.Contains);
+            for (var i = 0; i <= lastNullIndex; i++)
+            {
+                nullIds.ShouldContain(collected[i]);
+            }
         }
     }
 

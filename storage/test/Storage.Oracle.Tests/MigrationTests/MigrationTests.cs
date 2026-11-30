@@ -11,7 +11,6 @@ using Oracle.ManagedDataAccess.Client;
 
 namespace Duende.Storage.IntegrationTests;
 
-[Collection("OracleIntegration")]
 public partial class MigrationTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new OracleMigrationFixtureFactory(fixture);
@@ -343,27 +342,28 @@ public partial class MigrationTests(AspireFixture fixture)
         """;
 }
 
-[Collection("OracleIntegration")]
 public partial class StoreLinkConcurrencyTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new OracleMigrationFixtureFactory(fixture);
 }
 
-[Collection("OracleIntegration")]
 public partial class StoreLinkDeadlockStressTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new OracleMigrationFixtureFactory(fixture);
 }
 
-[Collection("OracleIntegration")]
 public partial class LinkMigrationTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new OracleMigrationFixtureFactory(fixture);
 }
 
-[Collection("OracleIntegration")]
 public partial class StoreLinkDeterministicConcurrencyTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new OracleMigrationFixtureFactory(fixture);
     private IConcurrencyTestFixture ConcurrencyTestFixture { get; } = new OracleConcurrencyTestFixture();
+}
+
+public partial class StoreLinkDeadlockStressRestrictTests(AspireFixture fixture)
+{
+    private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new OracleMigrationFixtureFactory(fixture);
 }

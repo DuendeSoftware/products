@@ -7,6 +7,7 @@ using Duende.Storage.Internal;
 using Duende.Storage.Internal.Builder;
 using Duende.Storage.Internal.Operations;
 using Duende.Storage.Internal.Querying;
+using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Internal.Querying.Sorting;
 using Duende.Storage.Internal.Pagination;
@@ -47,8 +48,10 @@ public sealed class EvolveDsoHowToTests
     }
     // end-snippet
 
+    private static readonly StringField NameField = new("name");
+
     private static SearchFieldCollection BuildSearchFields(string name) =>
-        new SearchFieldsBuilder().Add("name", name).Build();
+        new SearchFieldsBuilder().Add(NameField, name).Build();
 
     private static async Task<IStorageFixture> CreateFixtureAsync(Ct ct) =>
         await new SqliteStorageEngineFixtureFactory()
@@ -235,8 +238,9 @@ public sealed class EvolveDsoHowToTests
         // begin-snippet: evolve-dso-lazy-upconvert-on-write
         // Rebuild search fields from the upgraded shape: the "name" search field path stays
         // the same across V1 and V2, but its value now comes from the split fields.
+        var nameField = new StringField("name");
         var searchFields = new SearchFieldsBuilder()
-            .Add("name", $"{upgraded.FirstName} {upgraded.LastName}")
+            .Add(nameField, $"{upgraded.FirstName} {upgraded.LastName}")
             .Build();
 
         var updateResult = await storage.UpdateAsync(

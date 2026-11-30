@@ -11,7 +11,7 @@ namespace Duende.Storage.Internal;
 /// <remarks>
 /// This type is for usage by Duende Software products, is not supported for end user consumption, and not subject to semantic versioning rules.
 /// </remarks>
-public sealed class DataStorageKey
+public sealed class DataStorageKey : IEquatable<DataStorageKey>
 {
     private DataStorageKey(DataStorageKeyVersion version, Guid value, string? keyJsonValue)
     {
@@ -53,4 +53,14 @@ public sealed class DataStorageKey
 
         return new DataStorageKey(T.DskVersion, guid, json);
     }
+
+    /// <inheritdoc />
+    public bool Equals(DataStorageKey? other) =>
+        other is not null && DskVersion == other.DskVersion && Value == other.Value;
+
+    /// <inheritdoc />
+    public override bool Equals(object? obj) => Equals(obj as DataStorageKey);
+
+    /// <inheritdoc />
+    public override int GetHashCode() => HashCode.Combine(DskVersion, Value);
 }

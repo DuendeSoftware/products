@@ -127,7 +127,7 @@ public partial class LinkMigrationTests
         schemaResult.Errors.ShouldBeEmpty();
 
         var versionResult = await fixture.StorageInstanceSchema.CheckVersionAsync(_ct);
-        versionResult.CurrentVersion.ShouldBe(3u);
+        versionResult.CurrentVersion.ShouldBe(fixture.RequiredVersion);
     }
 
     [Fact]

@@ -27,6 +27,7 @@ public sealed class StorageFixture : IStorageFixture
         Action<IServiceCollection>? configureServices = null,
         Func<IServiceProvider, Ct, Task>? beforeMigrate = null,
         OnDisposeAction? onDispose = null,
+        Func<IServiceProvider, bool>? needsMigration = null,
         Ct ct = default)
     {
         var services = new ServiceCollection();
@@ -46,11 +47,13 @@ public sealed class StorageFixture : IStorageFixture
 
             var storageInstanceSchemaFactory = provider.GetRequiredService<IStorageInstanceSchemaFactory>();
             var storageInstanceRouter = provider.GetRequiredService<IStorageInstanceRouter>();
-            foreach (var configuredStorageInstanceId in storageInstanceRouter.GetAll())
+            if (needsMigration?.Invoke(provider) ?? true)
             {
-
-                var configuredStorageInstanceSchema = await storageInstanceSchemaFactory.GetStorageInstanceSchema(configuredStorageInstanceId, ct);
-                await configuredStorageInstanceSchema.MigrateAsync(ct);
+                foreach (var configuredStorageInstanceId in storageInstanceRouter.GetAll())
+                {
+                    var configuredStorageInstanceSchema = await storageInstanceSchemaFactory.GetStorageInstanceSchema(configuredStorageInstanceId, ct);
+                    await configuredStorageInstanceSchema.MigrateAsync(ct);
+                }
             }
 
             var partitionedStorageFactory = provider.GetRequiredService<IPartitionedStorageFactory>();

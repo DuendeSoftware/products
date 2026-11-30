@@ -13,10 +13,6 @@ namespace Duende.Storage.Oracle.Internal;
 /// </summary>
 internal sealed class OracleDialect : ISqlDialect
 {
-    // Oracle has no ILIKE. The store sets NLS_COMP=LINGUISTIC / NLS_SORT=BINARY_CI on the
-    // session when opening a connection, which makes a plain LIKE case-insensitive.
-    public string CaseInsensitiveLikeOperator => "LIKE";
-
     // Oracle requires a boolean predicate (it has no SQL boolean literal), so use 1=1 / 1=0.
     public string TrueLiteral => "1=1";
 
@@ -24,17 +20,33 @@ internal sealed class OracleDialect : ISqlDialect
 
     public bool SupportsNullsOrdering => true;
 
-    // Oracle LIKE requires an explicit ESCAPE clause to treat backslash as the escape character.
-    public string LikeEscapeClause => " ESCAPE '\\'";
+    // Oracle has no per-column collation; the session pins NLS_COMP/NLS_SORT=BINARY (see
+    // OracleStorageEngine.OpenConnectionAsync), so plain LIKE is already a byte-for-byte
+    // case-sensitive match. Oracle LIKE requires an explicit ESCAPE clause for a non-default
+    // escape character.
+    public string BuildPatternPredicate(string columnExpression, PatternMatchKind kind, string value, bool negate, Func<object, string> addParameter)
+    {
+        var escaped = EscapeLikeWildcards(value);
+        var pattern = kind switch
+        {
+            PatternMatchKind.Contains => $"%{escaped}%",
+            PatternMatchKind.StartsWith => $"{escaped}%",
+            _ => $"%{escaped}"
+        };
 
-    public string EscapeLikeWildcards(string value)
+        var param = addParameter(pattern);
+        var op = negate ? "NOT LIKE" : "LIKE";
+        return $"{columnExpression} {op} {param} ESCAPE '\\'";
+    }
+
+    private static string EscapeLikeWildcards(string value)
     {
         if (string.IsNullOrEmpty(value))
         {
             return value;
         }
 
-        // Oracle uses the ESCAPE character (backslash, see LikeEscapeClause) to escape wildcards.
+        // Oracle uses the ESCAPE character (backslash, see BuildPatternPredicate) to escape wildcards.
         // Replace backslash first to avoid double-escaping.
         return value
             .Replace("\\", "\\\\", StringComparison.OrdinalIgnoreCase)

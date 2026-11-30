@@ -96,13 +96,27 @@ public sealed class SqlWhereClauseBuilderIdentifierQuotingTests : VerifyBase
     /// </summary>
     private sealed class BracketQuotingDialect : ISqlDialect
     {
-        public string CaseInsensitiveLikeOperator => "LIKE";
         public string TrueLiteral => "1=1";
         public string FalseLiteral => "1=0";
 
         public string QuoteIdentifier(string identifier) => $"[{identifier.Replace("]", "]]", StringComparison.Ordinal)}]";
 
-        public string EscapeLikeWildcards(string value) => value
+        public string BuildPatternPredicate(string columnExpression, PatternMatchKind kind, string value, bool negate, Func<object, string> addParameter)
+        {
+            var escaped = EscapeLikeWildcards(value);
+            var pattern = kind switch
+            {
+                PatternMatchKind.Contains => $"%{escaped}%",
+                PatternMatchKind.StartsWith => $"{escaped}%",
+                _ => $"%{escaped}"
+            };
+
+            var param = addParameter(pattern);
+            var op = negate ? "NOT LIKE" : "LIKE";
+            return $"{columnExpression} {op} {param}";
+        }
+
+        private static string EscapeLikeWildcards(string value) => value
             .Replace("[", "[[]", StringComparison.OrdinalIgnoreCase)
             .Replace("%", "[%]", StringComparison.OrdinalIgnoreCase)
             .Replace("_", "[_]", StringComparison.OrdinalIgnoreCase);
@@ -127,13 +141,27 @@ public sealed class SqlWhereClauseBuilderIdentifierQuotingTests : VerifyBase
     /// </summary>
     private sealed class DoubleQuoteDialect : ISqlDialect
     {
-        public string CaseInsensitiveLikeOperator => "ILIKE";
         public string TrueLiteral => "TRUE";
         public string FalseLiteral => "FALSE";
 
         public string QuoteIdentifier(string identifier) => $"\"{identifier.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 
-        public string EscapeLikeWildcards(string value) => value
+        public string BuildPatternPredicate(string columnExpression, PatternMatchKind kind, string value, bool negate, Func<object, string> addParameter)
+        {
+            var escaped = EscapeLikeWildcards(value);
+            var pattern = kind switch
+            {
+                PatternMatchKind.Contains => $"%{escaped}%",
+                PatternMatchKind.StartsWith => $"{escaped}%",
+                _ => $"%{escaped}"
+            };
+
+            var param = addParameter(pattern);
+            var op = negate ? "NOT LIKE" : "LIKE";
+            return $"{columnExpression} {op} {param}";
+        }
+
+        private static string EscapeLikeWildcards(string value) => value
             .Replace("\\", "\\\\", StringComparison.OrdinalIgnoreCase)
             .Replace("%", "\\%", StringComparison.OrdinalIgnoreCase)
             .Replace("_", "\\_", StringComparison.OrdinalIgnoreCase);

@@ -18,7 +18,9 @@ public sealed record StringField : Field
     /// </summary>
     /// <param name="path">The field path.</param>
     /// <param name="isMultiValued">Whether the field is multi-valued.</param>
-    public StringField(string path, bool isMultiValued = false) : base(path, FieldType.String, isMultiValued)
+    /// <param name="casing">The casing this field's values are compared with.</param>
+    public StringField(string path, bool isMultiValued = false, StringCasing casing = StringCasing.Insensitive)
+        : base(path, FieldType.String, isMultiValued, casing)
     {
     }
 
@@ -27,27 +29,27 @@ public sealed record StringField : Field
     /// Uses the guid_value column via a deterministic hash for faster exact-match lookup.
     /// </summary>
     public IQueryFilterExpression Equals(string value) =>
-        new EqualExpression(this, DeterministicGuidGenerator.Create(value.ToUpperInvariant()));
+        new EqualExpression(this, StringNormalization.ValueHash(value, Casing));
 
     /// <summary>
     /// Creates an expression that checks if the field contains the specified substring.
     /// </summary>
-    public IQueryFilterExpression Contains(string value) => new ContainsExpression(this, value.ToUpperInvariant());
+    public IQueryFilterExpression Contains(string value) => new ContainsExpression(this, StringNormalization.Value(value, Casing));
 
     /// <summary>
     /// Creates an expression that checks if the field starts with the specified value.
     /// </summary>
-    public IQueryFilterExpression StartsWith(string value) => new StartsWithExpression(this, value.ToUpperInvariant());
+    public IQueryFilterExpression StartsWith(string value) => new StartsWithExpression(this, StringNormalization.Value(value, Casing));
 
     /// <summary>
     /// Creates an expression that checks if the field ends with the specified suffix.
     /// </summary>
-    public IQueryFilterExpression EndsWith(string value) => new EndsWithExpression(this, value.ToUpperInvariant());
+    public IQueryFilterExpression EndsWith(string value) => new EndsWithExpression(this, StringNormalization.Value(value, Casing));
 
     /// <summary>
     /// Creates an expression that checks if the field value is in the specified collection.
     /// Uses the guid_value column via deterministic hashes for faster exact-match lookup.
     /// </summary>
     public IQueryFilterExpression In(IReadOnlyCollection<string> values) =>
-        new InExpression(this, values.Select(v => DeterministicGuidGenerator.Create(v.ToUpperInvariant())).ToList());
+        new InExpression(this, values.Select(v => StringNormalization.ValueHash(v, Casing)).ToList());
 }

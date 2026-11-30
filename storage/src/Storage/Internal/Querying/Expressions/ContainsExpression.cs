@@ -24,7 +24,7 @@ public sealed record ContainsExpression : IQueryFilterExpression
     /// </summary>
     /// <param name="field">The string field to search.</param>
     /// <param name="value">The substring to search for.</param>
-    public ContainsExpression(StringField field, string value)
+    internal ContainsExpression(StringField field, string value)
     {
         Field = field ?? throw new ArgumentNullException(nameof(field));
         Value = value ?? throw new ArgumentNullException(nameof(value));

@@ -34,7 +34,7 @@ public static class MsSqlStorageEngineServiceCollectionExtensions
             builder.MarkProviderSelected("SQL Server");
 
             var services = builder.Services;
-            _ = services.AddStore<MsSqlStorageEngine>(builder.StorageInstanceId, StorageTelemetryConstants.DatabaseProviders.MsSql);
+            _ = services.AddStore<MsSqlStorageEngine>(builder.StorageInstanceId, StorageTelemetryConstants.DatabaseProviders.MsSql, "MsSql", typeof(MsSqlStorageEngine).Assembly);
             _ = services.AddKeyedTransient<MsSqlStorageEngine>(builder.StorageInstanceId, (sp, _) =>
             {
                 var createConnection = ResolveCreateConnection(resolver, sp, builder.StorageInstanceId);

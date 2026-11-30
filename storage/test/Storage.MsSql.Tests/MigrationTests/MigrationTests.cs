@@ -7,7 +7,6 @@ using Duende.Storage.Schema;
 
 namespace Duende.Storage.IntegrationTests;
 
-[Collection("MsSqlIntegration")]
 public partial class MigrationTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new MsSqlMigrationFixtureFactory(fixture);
@@ -154,6 +153,129 @@ public partial class MigrationTests(AspireFixture fixture)
         return fixture.ExecuteMigrationScriptAsync(script, ct);
     }
 
+    [Fact]
+    public async Task migrate_from_v3_preserves_mixed_case_string_values_and_applies_binary_collation()
+    {
+        await using var migrationFixture = await MigrationFixtureFactory.CreateAsync(_ct);
+        await migrationFixture.MigrateToAsync(3, _ct);
+        await migrationFixture.ExecuteSqlAsync(InsertMixedCaseSearchValueRowSql(migrationFixture), _ct);
+
+        var beforeValue = await migrationFixture.ExecuteScalarAsync(
+            $"SELECT string_value FROM [{migrationFixture.SchemaName}].search_values WHERE entity_id = '{V004TestEntityId}'", _ct);
+        beforeValue.ShouldBe("MixedCase");
+
+        await migrationFixture.StorageInstanceSchema.MigrateAsync(_ct);
+
+        var afterValue = await migrationFixture.ExecuteScalarAsync(
+            $"SELECT string_value FROM [{migrationFixture.SchemaName}].search_values WHERE entity_id = '{V004TestEntityId}'", _ct);
+        afterValue.ShouldBe("MixedCase");
+
+        var collation = await migrationFixture.ExecuteScalarAsync(
+            $"""
+            SELECT c.collation_name FROM sys.columns c
+            WHERE c.object_id = OBJECT_ID('{migrationFixture.SchemaName}.search_values') AND c.name = 'string_value'
+            """, _ct);
+        collation.ShouldBe("Latin1_General_100_BIN2");
+
+        var result = await migrationFixture.StorageInstanceSchema.VerifySchemaAsync(_ct);
+        result.IsValid.ShouldBeTrue();
+        result.Errors.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task verify_rejects_non_binary_collation_on_string_value()
+    {
+        await using var migrationFixture = await MigrationFixtureFactory.CreateAsync(_ct);
+        await migrationFixture.StorageInstanceSchema.MigrateAsync(_ct);
+        await migrationFixture.ExecuteSqlAsync(SetNonBinaryCollationSql(migrationFixture), _ct);
+
+        var result = await migrationFixture.StorageInstanceSchema.VerifySchemaAsync(_ct);
+
+        result.IsValid.ShouldBeFalse();
+        result.Errors.ShouldContain(error =>
+            error.Table == "search_values" && error.Column == "string_value" &&
+            error.ErrorMessage.Contains("expected a '_BIN2' collation", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task rerunning_v004_on_a_v4_database_is_a_no_op_keeping_collation_indexes_and_data_intact()
+    {
+        // A version-4 database already has the binary collation and both filtered string_value indexes
+        // from V004 (migration_script_is_idempotent exercises the whole script generically; this asserts
+        // the V004-specific state explicitly). Rerunning the full migration script must change none of it.
+        await using var migrationFixture = await MigrationFixtureFactory.CreateAsync(_ct);
+        await migrationFixture.MigrateToAsync(3, _ct);
+        await migrationFixture.ExecuteSqlAsync(InsertMixedCaseSearchValueRowSql(migrationFixture), _ct);
+        await migrationFixture.StorageInstanceSchema.MigrateAsync(_ct);
+
+        var schema = migrationFixture.SchemaName;
+
+        async Task<(object? Collation, long StringValueIndexCount, long ArrayStringValueIndexCount, object? Value)> CaptureStateAsync()
+        {
+            var collation = await migrationFixture.ExecuteScalarAsync(
+                $"""
+                SELECT c.collation_name FROM sys.columns c
+                WHERE c.object_id = OBJECT_ID('{schema}.search_values') AND c.name = 'string_value'
+                """, _ct);
+            var stringValueIndexCount = await migrationFixture.ExecuteScalarCountAsync(
+                $"""
+                SELECT COUNT(*) FROM sys.indexes
+                WHERE object_id = OBJECT_ID('{schema}.search_values') AND name = 'IX_{schema}_search_values_string_value'
+                """, _ct);
+            var arrayStringValueIndexCount = await migrationFixture.ExecuteScalarCountAsync(
+                $"""
+                SELECT COUNT(*) FROM sys.indexes
+                WHERE object_id = OBJECT_ID('{schema}.search_values') AND name = 'IX_{schema}_search_values_array_string_value'
+                """, _ct);
+            var value = await migrationFixture.ExecuteScalarAsync(
+                $"SELECT string_value FROM [{schema}].search_values WHERE entity_id = '{V004TestEntityId}'", _ct);
+            return (collation, stringValueIndexCount, arrayStringValueIndexCount, value);
+        }
+
+        var before = await CaptureStateAsync();
+        before.Collation.ShouldBe("Latin1_General_100_BIN2");
+        before.StringValueIndexCount.ShouldBe(1);
+        before.ArrayStringValueIndexCount.ShouldBe(1);
+        before.Value.ShouldBe("MixedCase");
+
+        // Act: rerun the full migration script (migrate_is_idempotent does the same, generically).
+        await migrationFixture.StorageInstanceSchema.MigrateAsync(_ct);
+
+        var after = await CaptureStateAsync();
+        after.ShouldBe(before);
+
+        var result = await migrationFixture.StorageInstanceSchema.VerifySchemaAsync(_ct);
+        result.IsValid.ShouldBeTrue();
+        result.Errors.ShouldBeEmpty();
+    }
+
+    private const string V004TestEntityId = "018f06d3-5170-7bee-a0e3-9197ab10bce0";
+
+    private static string InsertMixedCaseSearchValueRowSql(IMigrationFixture fixture) =>
+        $$"""
+        INSERT INTO [{{fixture.SchemaName}}].entities
+            (pool_id, entity_type_id, entity_id, original_entity_id, entity_type_name, value, dso_type_schema_version, value_version)
+        VALUES (7, 12, '{{V004TestEntityId}}', '{{V004TestEntityId}}', 'LegacyEntity', '{"value":"preserved"}', 1, 1);
+
+        INSERT INTO [{{fixture.SchemaName}}].search_values
+            (pool_id, entity_type_id, entity_id, field_path, field_path_text, item_index, string_value)
+        VALUES (7, 12, '{{V004TestEntityId}}', '018f06d3-5170-7bee-a0e3-9197ab10bce1', 'Name', -1, 'MixedCase');
+        """;
+
+    private static string SetNonBinaryCollationSql(IMigrationFixture fixture) =>
+        $"""
+        DROP INDEX IX_{fixture.SchemaName}_search_values_string_value ON [{fixture.SchemaName}].search_values;
+        DROP INDEX IX_{fixture.SchemaName}_search_values_array_string_value ON [{fixture.SchemaName}].search_values;
+        ALTER TABLE [{fixture.SchemaName}].search_values
+            ALTER COLUMN string_value NVARCHAR(500) COLLATE Latin1_General_100_CI_AS NULL;
+        CREATE INDEX IX_{fixture.SchemaName}_search_values_string_value
+            ON [{fixture.SchemaName}].search_values (pool_id, entity_type_id, field_path, string_value)
+            WHERE string_value IS NOT NULL AND item_index = -1;
+        CREATE INDEX IX_{fixture.SchemaName}_search_values_array_string_value
+            ON [{fixture.SchemaName}].search_values (pool_id, entity_type_id, entity_id, field_path, item_index, string_value)
+            WHERE string_value IS NOT NULL AND item_index >= 0;
+        """;
+
     private static string InsertLegacyOutboxSql(IMigrationFixture fixture) =>
         $$"""
         INSERT INTO {{fixture.SchemaName}}.outbox_subscriber_queue
@@ -227,27 +349,28 @@ public partial class MigrationTests(AspireFixture fixture)
         """;
 }
 
-[Collection("MsSqlIntegration")]
 public partial class StoreLinkConcurrencyTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new MsSqlMigrationFixtureFactory(fixture);
 }
 
-[Collection("MsSqlIntegration")]
 public partial class StoreLinkDeadlockStressTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new MsSqlMigrationFixtureFactory(fixture);
 }
 
-[Collection("MsSqlIntegration")]
 public partial class LinkMigrationTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new MsSqlMigrationFixtureFactory(fixture);
 }
 
-[Collection("MsSqlIntegration")]
 public partial class StoreLinkDeterministicConcurrencyTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new MsSqlMigrationFixtureFactory(fixture);
     private IConcurrencyTestFixture ConcurrencyTestFixture { get; } = new MsSqlConcurrencyTestFixture();
+}
+
+public partial class StoreLinkDeadlockStressRestrictTests(AspireFixture fixture)
+{
+    private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new MsSqlMigrationFixtureFactory(fixture);
 }

@@ -16,6 +16,11 @@ internal sealed class ProvisionedTestDatabase(OracleTestDatabaseProvisioner prov
 
     public string ConnectionString { get; } = connectionString;
 
+    /// <summary>
+    /// Whether the schema came back from the pool, so an earlier fixture in this run already migrated and verified it.
+    /// </summary>
+    public bool IsReused { get; } = exists;
+
     public CreateOracleConnection Connect => () => new OracleConnection(ConnectionString);
 
     public async Task CreateAsync(Ct ct)

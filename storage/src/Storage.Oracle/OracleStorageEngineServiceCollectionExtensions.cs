@@ -42,7 +42,7 @@ public static class OracleStorageEngineServiceCollectionExtensions
             builder.MarkProviderSelected("Oracle");
 
             var services = builder.Services;
-            _ = services.AddStore<OracleStorageEngine>(builder.StorageInstanceId, StorageTelemetryConstants.DatabaseProviders.Oracle);
+            _ = services.AddStore<OracleStorageEngine>(builder.StorageInstanceId, StorageTelemetryConstants.DatabaseProviders.Oracle, "Oracle", typeof(OracleStorageEngine).Assembly);
             _ = services.AddKeyedTransient<OracleStorageEngine>(builder.StorageInstanceId, (sp, _) =>
             {
                 var createConnection = ResolveCreateConnection(resolver, sp, builder.StorageInstanceId);

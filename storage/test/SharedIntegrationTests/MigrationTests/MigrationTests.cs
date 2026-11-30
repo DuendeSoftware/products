@@ -327,6 +327,21 @@ public partial class MigrationTests
     }
 
     [Fact]
+    public async Task read_many_by_key_before_migrate_explains_how_to_migrate()
+    {
+        await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct);
+        var dataCategory = DataCategoryName.Create("some_category");
+        HashSet<DataStorageKey> keys = [DataStorageKey.Create(new TestJsonKeyDsk("some_key"))];
+        var partitionedStorage = await fixture.PartitionedStorageFactory.GetPartitionedStorageAsync(dataCategory, _ct);
+
+        var exception = await Should.ThrowAsync<InvalidOperationException>(
+            () => partitionedStorage.TryReadManyAsync(TestDso.DsoVersion.EntityType, keys, maximum: 10, _ct));
+
+        exception.Message.ShouldBe(SchemaMissingMessage);
+        _ = exception.InnerException.ShouldBeAssignableTo<DbException>();
+    }
+
+    [Fact]
     public async Task read_outbox_before_migrate_explains_how_to_migrate()
     {
         await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct);

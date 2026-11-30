@@ -29,6 +29,14 @@ public partial class QueryStoreGuidFieldTests
 
     private readonly Ct _ct = TestContext.Current.CancellationToken;
 
+    private static readonly StringField NameField = new("name");
+    private static readonly GuidField ResourceIdField = new("resourceId");
+    private static readonly ExactMatchField ApiKeyField = new("apiKey");
+    private static readonly StringField TagField = new("tag");
+    private static readonly StringField EmailsTypeField = new("emails.type");
+    private static readonly StringField EmailsValueField = new("emails.value");
+    private static readonly GuidField EmailsCorrelationIdField = new("emails.correlationId");
+
     private async Task<IStorageFixture> CreateProviderAsync() =>
         await FixtureFactory.CreateAsync(_ct, services =>
         {
@@ -54,21 +62,21 @@ public partial class QueryStoreGuidFieldTests
         };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
+        _ = searchFieldsBuilder.Add(NameField, name);
 
         if (resourceId.HasValue)
         {
-            _ = searchFieldsBuilder.Add("resourceId", resourceId.Value);
+            _ = searchFieldsBuilder.Add(ResourceIdField, resourceId.Value);
         }
 
         if (apiKey != null)
         {
-            _ = searchFieldsBuilder.AddExactMatch("apiKey", apiKey);
+            _ = searchFieldsBuilder.Add(ApiKeyField, apiKey);
         }
 
         if (tag != null)
         {
-            _ = searchFieldsBuilder.Add("tag", tag);
+            _ = searchFieldsBuilder.Add(TagField, tag);
         }
 
         var searchFields = searchFieldsBuilder.Build();
@@ -92,15 +100,15 @@ public partial class QueryStoreGuidFieldTests
         };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
+        _ = searchFieldsBuilder.Add(NameField, name);
 
         for (var i = 0; i < emails.Length; i++)
         {
-            _ = searchFieldsBuilder.Add("emails.type", i, emails[i].type);
-            _ = searchFieldsBuilder.Add("emails.value", i, emails[i].value);
+            _ = searchFieldsBuilder.Add(EmailsTypeField, i, emails[i].type);
+            _ = searchFieldsBuilder.Add(EmailsValueField, i, emails[i].value);
             if (emails[i].correlationId is { } correlationId)
             {
-                _ = searchFieldsBuilder.Add("emails.correlationId", i, correlationId);
+                _ = searchFieldsBuilder.Add(EmailsCorrelationIdField, i, correlationId);
             }
         }
 

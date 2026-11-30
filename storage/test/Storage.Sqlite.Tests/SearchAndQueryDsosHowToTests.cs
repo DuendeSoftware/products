@@ -48,20 +48,23 @@ public sealed class SearchAndQueryDsosHowToTests
         public static readonly ExactMatchField Author = new("author");
         public static readonly DateTimeField PublishedAt = new("publishedAt");
         public static readonly StringArrayField Tags = new("tags");
+
+        // Case-sensitive by declaration: "Bob" and "bob" are different values for this field.
+        public static readonly StringField ReviewerHandle = new("reviewerHandle", casing: StringCasing.Sensitive);
     }
     // end-snippet
 
     private static SearchFieldCollection BuildSearchFields(ArticleDso.V1 article)
     {
         var builder = new SearchFieldsBuilder()
-            .Add(Fields.Title.Path, article.Title)
-            .Add(Fields.PublishedAt.Path, article.PublishedAt);
-        _ = builder.AddExactMatch(Fields.Author.Path, article.Author);
+            .Add(Fields.Title, article.Title)
+            .Add(Fields.PublishedAt, article.PublishedAt);
+        _ = builder.Add(Fields.Author, article.Author);
 
         var tagIndex = 0;
         foreach (var tag in article.Tags)
         {
-            _ = builder.Add(Fields.Tags.Path, tagIndex++, tag);
+            _ = builder.Add(Fields.Tags, tagIndex++, tag);
         }
 
         return builder.Build();
@@ -86,19 +89,19 @@ public sealed class SearchAndQueryDsosHowToTests
         var builder = new SearchFieldsBuilder()
             // StringField: substring/prefix/suffix search, but the stored value is
             // upper-invariant, not the raw string (see SearchFieldValue).
-            .Add(Fields.Title.Path, article.Title)
+            .Add(Fields.Title, article.Title)
             // DateTimeField: range and equality comparisons.
-            .Add(Fields.PublishedAt.Path, article.PublishedAt);
+            .Add(Fields.PublishedAt, article.PublishedAt);
 
         // ExactMatchField: only equality/"in" lookups are needed, so store a deterministic
         // hash instead of the full string. Cheaper to index and to compare than StringField.
-        _ = builder.AddExactMatch(Fields.Author.Path, article.Author);
+        _ = builder.Add(Fields.Author, article.Author);
 
         // StringArrayField: one row per array item, all sharing the same field path.
         var tagIndex = 0;
         foreach (var tag in article.Tags)
         {
-            _ = builder.Add(Fields.Tags.Path, tagIndex++, tag);
+            _ = builder.Add(Fields.Tags, tagIndex++, tag);
         }
 
         var searchFields = builder.Build();
@@ -143,6 +146,83 @@ public sealed class SearchAndQueryDsosHowToTests
 
         result.Items.Count.ShouldBe(1);
         ToArticle(result.Items[0].Value).Title.ShouldBe(article.Title);
+    }
+
+    [Fact]
+    public async Task A_field_declared_StringCasing_Sensitive_only_matches_the_exact_casing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await new SqliteStorageEngineFixtureFactory()
+            .CreateAsync(ct, services => services.AddDsoRegistration<ArticleDso.V1>());
+        var storage = fixture.PartitionedStorage;
+
+        var article = new ArticleDso.V1(
+            "Configuring Duende Storage",
+            "Ada Lovelace",
+            new DateTimeOffset(2026, 1, 15, 0, 0, 0, TimeSpan.Zero),
+            ["storage"],
+            new Dictionary<string, string>());
+
+        // begin-snippet: sensitive-string-field
+        var searchFields = new SearchFieldsBuilder()
+            .Add(Fields.Title, article.Title)
+            .Add(Fields.ReviewerHandle, "Bob")
+            .Build();
+
+        var id = UuidV7.New();
+        _ = await storage.CreateAsync(id, article, [], searchFields, Expiration.NoExpiration, [], ct);
+
+        // Sensitive: the stored value is "Bob", so a query for "bob" matches nothing.
+        var exactCase = await storage.QueryAsync(
+            ArticleDso.EntityType, Fields.ReviewerHandle.Equals("Bob"), SortParameter.Empty, DataRange.FromPage(1, 10), ct);
+        var differentCase = await storage.QueryAsync(
+            ArticleDso.EntityType, Fields.ReviewerHandle.Equals("bob"), SortParameter.Empty, DataRange.FromPage(1, 10), ct);
+        // end-snippet
+
+        exactCase.Items.Count.ShouldBe(1);
+        differentCase.Items.Count.ShouldBe(0);
+    }
+
+    // begin-snippet: case-insensitive-key
+    private enum ReviewerKeyType
+    {
+        // Illustrative id only. Real key types must use an unused id from the owning product's reserved range.
+        Reviewer = 9101,
+    }
+
+    private sealed record ReviewerKeyDsk([property: CaseInsensitive] string Handle) : IDataStorageKey
+    {
+        public static DataStorageKeyVersion DskVersion { get; } = new(ReviewerKeyType.Reviewer, 1);
+    }
+    // end-snippet
+
+    [Fact]
+    public async Task A_CaseInsensitive_key_finds_the_entity_regardless_of_lookup_casing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await new SqliteStorageEngineFixtureFactory()
+            .CreateAsync(ct, services => services.AddDsoRegistration<ArticleDso.V1>());
+        var storage = fixture.PartitionedStorage;
+
+        var article = new ArticleDso.V1(
+            "Configuring Duende Storage",
+            "Ada Lovelace",
+            new DateTimeOffset(2026, 1, 15, 0, 0, 0, TimeSpan.Zero),
+            [],
+            new Dictionary<string, string>());
+
+        // begin-snippet: case-insensitive-key-write-and-find
+        var id = UuidV7.New();
+        var writeKey = DataStorageKey.Create(new ReviewerKeyDsk("Ada"));
+        _ = await storage.CreateAsync(id, article, [writeKey], [], Expiration.NoExpiration, [], ct);
+
+        // [CaseInsensitive] folds the value before writing and before comparing, so a
+        // differently-cased lookup still finds the entity.
+        var lookupKey = DataStorageKey.Create(new ReviewerKeyDsk("ADA"));
+        var result = await storage.TryReadAsync(ArticleDso.EntityType, lookupKey, ct);
+        // end-snippet
+
+        result.Found.ShouldBeTrue();
     }
 
     [Fact]
@@ -207,8 +287,8 @@ public sealed class SearchAndQueryDsosHowToTests
         // search fields, even though the document still has it.
         var updated = original with { Title = "Published title" };
         var searchFieldsWithoutAuthor = new SearchFieldsBuilder()
-            .Add(Fields.Title.Path, updated.Title)
-            .Add(Fields.PublishedAt.Path, updated.PublishedAt)
+            .Add(Fields.Title, updated.Title)
+            .Add(Fields.PublishedAt, updated.PublishedAt)
             .Build();
         var updateResult = await storage.UpdateAsync(
             id, updated, 1, [], searchFieldsWithoutAuthor, expiration: null, outboxEvents: [], ct);
@@ -255,14 +335,14 @@ public sealed class SearchAndQueryDsosHowToTests
 
         // begin-snippet: dynamic-search-fields
         var builder = new SearchFieldsBuilder()
-            .Add(Fields.Title.Path, article.Title)
-            .Add(Fields.PublishedAt.Path, article.PublishedAt);
-        _ = builder.AddExactMatch(Fields.Author.Path, article.Author);
+            .Add(Fields.Title, article.Title)
+            .Add(Fields.PublishedAt, article.PublishedAt);
+        _ = builder.Add(Fields.Author, article.Author);
 
         var tagIndex = 0;
         foreach (var tag in article.Tags)
         {
-            _ = builder.Add(Fields.Tags.Path, tagIndex++, tag);
+            _ = builder.Add(Fields.Tags, tagIndex++, tag);
         }
 
         // article.CustomFields holds every customer-defined value, indexed or not.
@@ -271,7 +351,7 @@ public sealed class SearchAndQueryDsosHowToTests
         // Here, only "priority" is searchable; other custom fields stay in the document only.
         if (article.CustomFields.TryGetValue("priority", out var priority))
         {
-            _ = builder.Add("customFields.priority", priority);
+            _ = builder.Add(new StringField("customFields.priority"), priority);
         }
 
         var searchFields = builder.Build();
@@ -761,9 +841,9 @@ public sealed class SearchAndQueryDsosHowToTests
         var acmePress = UuidV7.New();
         var othersPress = UuidV7.New();
         _ = await storage.CreateAsync(acmePress, new PublisherDso.V1("Acme Press"), [],
-            new SearchFieldsBuilder().Add(PublisherFields.Name.Path, "Acme Press").Build(), Expiration.NoExpiration, [], ct);
+            new SearchFieldsBuilder().Add(PublisherFields.Name, "Acme Press").Build(), Expiration.NoExpiration, [], ct);
         _ = await storage.CreateAsync(othersPress, new PublisherDso.V1("Others Press"), [],
-            new SearchFieldsBuilder().Add(PublisherFields.Name.Path, "Others Press").Build(), Expiration.NoExpiration, [], ct);
+            new SearchFieldsBuilder().Add(PublisherFields.Name, "Others Press").Build(), Expiration.NoExpiration, [], ct);
 
         var article = new ArticleDso.V1(
             "Configuring Duende Storage", "Ada Lovelace",
@@ -819,7 +899,7 @@ public sealed class SearchAndQueryDsosHowToTests
 
         var acmePress = UuidV7.New();
         _ = await storage.CreateAsync(acmePress, new PublisherDso.V1("Acme Press"), [],
-            new SearchFieldsBuilder().Add(PublisherFields.Name.Path, "Acme Press").Build(), Expiration.NoExpiration, [], ct);
+            new SearchFieldsBuilder().Add(PublisherFields.Name, "Acme Press").Build(), Expiration.NoExpiration, [], ct);
 
         var published = new ArticleDso.V1(
             "Configuring Duende Storage", "Ada Lovelace",

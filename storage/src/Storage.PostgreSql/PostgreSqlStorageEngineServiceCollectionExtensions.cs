@@ -35,7 +35,7 @@ public static class PostgreSqlStorageEngineServiceCollectionExtensions
             builder.MarkProviderSelected("PostgreSQL");
 
             var services = builder.Services;
-            _ = services.AddStore<PostgreSqlStorageEngine>(builder.StorageInstanceId, StorageTelemetryConstants.DatabaseProviders.PostgreSql);
+            _ = services.AddStore<PostgreSqlStorageEngine>(builder.StorageInstanceId, StorageTelemetryConstants.DatabaseProviders.PostgreSql, "PostgreSql", typeof(PostgreSqlStorageEngine).Assembly);
             _ = services.AddKeyedTransient<PostgreSqlStorageEngine>(builder.StorageInstanceId, (sp, _) =>
             {
                 var dataSource = ResolveDataSource(resolver, sp, builder.StorageInstanceId);

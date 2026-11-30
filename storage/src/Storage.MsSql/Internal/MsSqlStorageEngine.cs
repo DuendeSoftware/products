@@ -35,7 +35,7 @@ internal sealed class MsSqlStorageEngine(
     OutboxSubscriptions outboxSubscriptions,
     ILogger<MsSqlStorageEngine> logger) : StoreBase, IPartitionedStorage, ICrossPartitionStorage, IStorageInstanceSchema
 {
-    private const int RequiredSchemaVersion = 3;
+    private const int RequiredSchemaVersion = 4;
     private readonly string _schemaName = options.SchemaName;
 
     private SqlConnection OpenConnection() => createConnection();
@@ -295,6 +295,31 @@ internal sealed class MsSqlStorageEngine(
                             errors, tableName, columnName, actualColumnNullability[actualTable][actualColumn]);
                     }
                 }
+            }
+        }
+
+        // Verify search_values.string_value uses a binary (_BIN2) collation, so a single plain
+        // LIKE path is correct for both case-sensitive and case-insensitive fields without relying
+        // on session state.
+        if (actualColumns.TryGetValue("search_values", out var searchValuesColumns) &&
+            searchValuesColumns.Contains("string_value"))
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandType = CommandType.Text;
+            cmd.CommandText = $"""
+                SELECT c.collation_name
+                FROM sys.columns c
+                WHERE c.object_id = OBJECT_ID('{_schemaName}.search_values')
+                  AND c.name = 'string_value'
+                """;
+            Log.ExecutingSql(logger, cmd.CommandText);
+            var collation = await cmd.ExecuteScalarAsync(ct);
+            if (collation is string collationName && !collationName.EndsWith("_BIN2", StringComparison.Ordinal))
+            {
+                errors.Add(new SchemaVerificationError(
+                    "search_values", "string_value",
+                    $"Column 'string_value' in table '{_schemaName}.search_values' has collation '{collationName}', expected a '_BIN2' collation.",
+                    SchemaVerificationErrorKind.Other));
             }
         }
 
@@ -747,6 +772,102 @@ internal sealed class MsSqlStorageEngine(
                 var item = (IDataStorageObject)JsonSerializer.Deserialize(jsonValue, dsoType)!;
 
                 results.Add(StoreGetResult.IsFound(item, entityId, valueVersion, created, lastUpdated));
+            }
+
+            return results;
+        }
+        catch (SqlException ex) when (IsMissingStorageTable(ex))
+        {
+            throw StorageSchemaMissing(ex);
+        }
+    }
+
+    async Task<IReadOnlyDictionary<DataStorageKey, StoreGetResult>> IPartitionedStorage.TryReadManyAsync(
+        EntityType entityType,
+        IReadOnlySet<DataStorageKey> keys,
+        int maximum,
+        Ct ct)
+    {
+        try
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(maximum, StorageConstants.ReadManyByKeyMaxKeys);
+
+            if (keys.Count > maximum)
+            {
+                throw new InvalidOperationException(
+                    $"The number of requested keys ({keys.Count}) exceeds the maximum allowed ({maximum}).");
+            }
+
+            if (keys.Count == 0)
+            {
+                return new Dictionary<DataStorageKey, StoreGetResult>();
+            }
+
+            var keyVersions = keys.Select(key => key.DskVersion).Distinct().ToList();
+            if (keyVersions.Count > 1)
+            {
+                throw new ArgumentException("All keys must have the same key version.", nameof(keys));
+            }
+
+            var keyVersion = keyVersions[0];
+            var keysByValue = keys.ToDictionary(key => key.Value);
+
+            Log.ReadingDsos(logger, entityType, keys.Count);
+
+            await using var connection = OpenConnection();
+            await connection.OpenAsync(ct);
+
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandType = CommandType.Text;
+            cmd.CommandText = $"""
+                SELECT i.key_value, v.entity_id, v.value, v.dso_type_schema_version, v.value_version, v.created_at, v.last_updated_at
+                FROM [{_schemaName}].[entity_keys] i
+                INNER JOIN @keyValues k ON i.key_value = k.entity_id
+                INNER JOIN [{_schemaName}].[entities] v
+                    ON i.entity_type_id = v.entity_type_id
+                    AND i.entity_id = v.entity_id
+                    AND i.pool_id = v.pool_id
+                WHERE i.entity_type_id = @entityTypeId
+                  AND i.key_type_id = @keyTypeId
+                  AND i.key_type_version = @keyTypeVersion
+                  AND i.pool_id = @poolId
+                """;
+
+            _ = cmd.Parameters.AddWithValue("@entityTypeId", (int)entityType.Id);
+            _ = cmd.Parameters.AddWithValue("@keyTypeId", (int)keyVersion.KeyType.Id);
+            _ = cmd.Parameters.AddWithValue("@keyTypeVersion", (int)keyVersion.SchemaVersion);
+            _ = cmd.Parameters.AddWithValue("@poolId", PoolId.Value);
+
+            var keyValuesTable = new DataTable();
+            _ = keyValuesTable.Columns.Add("entity_id", typeof(Guid));
+            foreach (var keyValue in keysByValue.Keys)
+            {
+                _ = keyValuesTable.Rows.Add(keyValue);
+            }
+
+            var keyValuesParam = cmd.Parameters.AddWithValue("@keyValues", keyValuesTable);
+            keyValuesParam.SqlDbType = SqlDbType.Structured;
+            keyValuesParam.TypeName = $"[{_schemaName}].[EntityIdTableType]";
+
+            Log.ExecutingSql(logger, cmd.CommandText);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+            var results = new Dictionary<DataStorageKey, StoreGetResult>();
+            while (await reader.ReadAsync(ct))
+            {
+                var key = keysByValue[reader.GetGuid(0)];
+                var entityId = SqlServerGuidConverter.ToUuidV7(reader.GetGuid(1));
+                var jsonValue = reader.GetString(2);
+                var dsoTypeVersion = reader.GetInt32(3);
+                var valueVersion = reader.GetInt32(4);
+                var created = reader.GetDateTimeOffset(5);
+                var lastUpdated = reader.GetDateTimeOffset(6);
+
+                var version = new DataStorageObjectVersion(entityType, (uint)dsoTypeVersion);
+                var dsoType = dataStorageTypeRegistry.Get(version);
+                var item = (IDataStorageObject)JsonSerializer.Deserialize(jsonValue, dsoType)!;
+
+                results[key] = StoreGetResult.IsFound(item, entityId, valueVersion, created, lastUpdated);
             }
 
             return results;
@@ -1284,10 +1405,11 @@ internal sealed class MsSqlStorageEngine(
             {
                 var sortColumn = GetSortColumnName(sort.Field!);
                 var sortDirection = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
+                var nullsCaseOrder = sort.Direction == SortDirection.Ascending ? "ASC" : "DESC";
                 allMatchesSelect = $"SELECT v.entity_id, v.value, v.dso_type_schema_version, v.value_version, v.created_at, v.last_updated_at, {sortColumn} AS sort_value";
-                // MsSql doesn't support NULLS LAST — use CASE to push NULLs to end
-                pagedOrderBy = $"ORDER BY CASE WHEN sort_value IS NULL THEN 1 ELSE 0 END, sort_value {sortDirection}, entity_id ASC";
-                outerOrderBy = $"ORDER BY CASE WHEN p.sort_value IS NULL THEN 1 ELSE 0 END, p.sort_value {sortDirection}, p.entity_id ASC";
+                // MsSql doesn't support NULLS FIRST/LAST — use CASE to push NULLs to the end requested by the sort direction
+                pagedOrderBy = $"ORDER BY CASE WHEN sort_value IS NULL THEN 1 ELSE 0 END {nullsCaseOrder}, sort_value {sortDirection}, entity_id ASC";
+                outerOrderBy = $"ORDER BY CASE WHEN p.sort_value IS NULL THEN 1 ELSE 0 END {nullsCaseOrder}, p.sort_value {sortDirection}, p.entity_id ASC";
             }
             else
             {
@@ -1504,17 +1626,17 @@ internal sealed class MsSqlStorageEngine(
 
             // Use a CTE to get filtered IDs, then join to get field values
             // Use "select_field_" prefix to avoid collision with WHERE clause parameters that use "field_path_"
-            var fieldPaths = fields.Select(f => f.Path).ToList();
+            var fieldsList = fields.ToList();
             var fieldConditions = new List<string>();
             var paramIndex = 0;
-            for (var i = 0; i < fieldPaths.Count; i++)
+            for (var i = 0; i < fieldsList.Count; i++)
             {
-                if (SystemFields.IsSystemField(fieldPaths[i]))
+                if (SystemFields.IsSystemField(fieldsList[i].Path))
                 {
                     continue;
                 }
 
-                _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", DeterministicGuidGenerator.Create(fieldPaths[i].ToUpperInvariant()));
+                _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", fieldsList[i].PathId);
                 fieldConditions.Add($"field_sv.field_path = @select_field_{paramIndex}");
                 paramIndex++;
             }
@@ -1711,17 +1833,17 @@ internal sealed class MsSqlStorageEngine(
 
         // Use a CTE to get filtered IDs with cursor paging, then join to get field values
         // Use "select_field_" prefix to avoid collision with WHERE clause parameters that use "field_path_"
-        var fieldPaths = fields.Select(f => f.Path).ToList();
+        var fieldsList = fields.ToList();
         var fieldConditions = new List<string>();
         var paramIndex = 0;
-        for (var i = 0; i < fieldPaths.Count; i++)
+        for (var i = 0; i < fieldsList.Count; i++)
         {
-            if (SystemFields.IsSystemField(fieldPaths[i]))
+            if (SystemFields.IsSystemField(fieldsList[i].Path))
             {
                 continue;
             }
 
-            _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", DeterministicGuidGenerator.Create(fieldPaths[i].ToUpperInvariant()));
+            _ = cmd.Parameters.AddWithValue($"@select_field_{paramIndex}", fieldsList[i].PathId);
             fieldConditions.Add($"field_sv.field_path = @select_field_{paramIndex}");
             paramIndex++;
         }
@@ -2531,15 +2653,15 @@ internal sealed class MsSqlStorageEngine(
                       AND sort_sv.item_index = -1
                     """;
 
-                _ = cmd.Parameters.AddWithValue("@sort_field_path", DeterministicGuidGenerator.Create(sortFieldPath.ToUpperInvariant()));
+                _ = cmd.Parameters.AddWithValue("@sort_field_path", sort.Field!.PathId);
             }
 
-            // Use CASE expression to handle NULLS LAST behavior
+            // Use CASE expression to handle NULLS FIRST/LAST behavior: ascending puts nulls last, descending puts nulls first
             if (sort.Direction == SortDirection.Ascending)
             {
                 orderByClause = $"""
                     ORDER BY
-                      CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END,
+                      CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END ASC,
                       {sortColumn} ASC,
                       v.entity_id ASC
                     """;
@@ -2548,7 +2670,7 @@ internal sealed class MsSqlStorageEngine(
             {
                 orderByClause = $"""
                     ORDER BY
-                      CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END,
+                      CASE WHEN {sortColumn} IS NULL THEN 1 ELSE 0 END DESC,
                       {sortColumn} DESC,
                       v.entity_id ASC
                     """;
@@ -2624,7 +2746,7 @@ internal sealed class MsSqlStorageEngine(
                   AND sort_sv.item_index = -1
                 """;
 
-            _ = cmd.Parameters.AddWithValue("@sort_field_path", DeterministicGuidGenerator.Create(sortFieldPath.ToUpperInvariant()));
+            _ = cmd.Parameters.AddWithValue("@sort_field_path", sort.Field!.PathId);
         }
 
         return (whereClause, joinClause, sortColumn);

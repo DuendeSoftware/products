@@ -31,21 +31,16 @@ public partial class StoreLinkDeadlockStressTests
         OperationOutcome.AlreadyLinked
     ];
 
+    // The Restrict variants live in StoreLinkDeadlockStressRestrictTests. These are the slowest tests
+    // in the suite, and xUnit runs the tests of one class one after another, so splitting them over
+    // two classes lets the Cascade and Restrict runs overlap.
     [Fact]
     public async Task Crossed_order_link_and_delete_batches_reach_a_consistent_end_state_CascadeAsync() =>
-        await RunCrossedOrderAsync(TestLinkData.TestLink);
-
-    [Fact]
-    public async Task Crossed_order_link_and_delete_batches_reach_a_consistent_end_state_RestrictAsync() =>
-        await RunCrossedOrderAsync(TestLinkData.TestLinkRestrict);
+        await RunCrossedOrderAsync(MigrationFixtureFactory, TestLinkData.TestLink, _ct);
 
     [Fact]
     public async Task Batched_link_vs_delete_of_the_same_entity_reaches_a_consistent_end_state_CascadeAsync() =>
-        await RunSameEntityAsync(TestLinkData.TestLink);
-
-    [Fact]
-    public async Task Batched_link_vs_delete_of_the_same_entity_reaches_a_consistent_end_state_RestrictAsync() =>
-        await RunSameEntityAsync(TestLinkData.TestLinkRestrict);
+        await RunSameEntityAsync(MigrationFixtureFactory, TestLinkData.TestLink, _ct);
 
     /// <summary>
     /// Batch 1 links (A, X1) then (A, X2); batch 2 deletes X2 then X1 — the reverse order, so any
@@ -54,17 +49,17 @@ public partial class StoreLinkDeadlockStressTests
     /// entity it needed was concurrently deleted) is a valid, consistent outcome as long as no link
     /// ever survives without both its entities.
     /// </summary>
-    private async Task RunCrossedOrderAsync(LinkDefinition definition)
+    internal static async Task RunCrossedOrderAsync(IMigrationFixtureFactory migrationFixtureFactory, LinkDefinition definition, Ct ct)
     {
-        await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct, services =>
+        await using var fixture = await migrationFixtureFactory.CreateAsync(ct, services =>
         {
             services.AddDsoRegistration<TestDso>();
             services.AddDsoRegistration<TestDso2>();
         });
-        await fixture.StorageInstanceSchema.MigrateAsync(_ct);
+        await fixture.StorageInstanceSchema.MigrateAsync(ct);
 
         var dataCategory = DataCategoryName.Create("link-deadlock-crossed");
-        var storage = await fixture.PartitionedStorageFactory.GetPartitionedStorageAsync(dataCategory, _ct);
+        var storage = await fixture.PartitionedStorageFactory.GetPartitionedStorageAsync(dataCategory, ct);
 
         for (var i = 0; i < Iterations; i++)
         {
@@ -72,11 +67,11 @@ public partial class StoreLinkDeadlockStressTests
             var x1 = UuidV7.New();
             var x2 = UuidV7.New();
 
-            (await storage.CreateAsync(a, new TestDso($"a-{i}"), [], [], Expiration.NoExpiration, [], _ct))
+            (await storage.CreateAsync(a, new TestDso($"a-{i}"), [], [], Expiration.NoExpiration, [], ct))
                 .ShouldBe(CreateResult.Success);
-            (await storage.CreateAsync(x1, new TestDso2($"x1-{i}"), [], [], Expiration.NoExpiration, [], _ct))
+            (await storage.CreateAsync(x1, new TestDso2($"x1-{i}"), [], [], Expiration.NoExpiration, [], ct))
                 .ShouldBe(CreateResult.Success);
-            (await storage.CreateAsync(x2, new TestDso2($"x2-{i}"), [], [], Expiration.NoExpiration, [], _ct))
+            (await storage.CreateAsync(x2, new TestDso2($"x2-{i}"), [], [], Expiration.NoExpiration, [], ct))
                 .ShouldBe(CreateResult.Success);
 
             var linkBatch = new IStorageOperation[]
@@ -90,8 +85,8 @@ public partial class StoreLinkDeadlockStressTests
                 DeleteOperation.ById(definition.Right, x1)
             };
 
-            var linkTask = storage.ExecuteBatchAsync(linkBatch, [], _ct);
-            var deleteTask = storage.ExecuteBatchAsync(deleteBatch, [], _ct);
+            var linkTask = storage.ExecuteBatchAsync(linkBatch, [], ct);
+            var deleteTask = storage.ExecuteBatchAsync(deleteBatch, [], ct);
 
             var unexpected = await RunBothAsync(linkTask, deleteTask);
             unexpected.ShouldBeNull($"Iteration {i}: no unhandled exception is expected from crossed-order batches, got: {unexpected}");
@@ -109,30 +104,30 @@ public partial class StoreLinkDeadlockStressTests
     /// <see cref="StoreLinkConcurrencyTests"/> but through <c>ExecuteBatchAsync</c>'s whole-transaction
     /// path instead of a single-operation call.
     /// </summary>
-    private async Task RunSameEntityAsync(LinkDefinition definition)
+    internal static async Task RunSameEntityAsync(IMigrationFixtureFactory migrationFixtureFactory, LinkDefinition definition, Ct ct)
     {
-        await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct, services =>
+        await using var fixture = await migrationFixtureFactory.CreateAsync(ct, services =>
         {
             services.AddDsoRegistration<TestDso>();
             services.AddDsoRegistration<TestDso2>();
         });
-        await fixture.StorageInstanceSchema.MigrateAsync(_ct);
+        await fixture.StorageInstanceSchema.MigrateAsync(ct);
 
         var dataCategory = DataCategoryName.Create("link-deadlock-same-entity");
-        var storage = await fixture.PartitionedStorageFactory.GetPartitionedStorageAsync(dataCategory, _ct);
+        var storage = await fixture.PartitionedStorageFactory.GetPartitionedStorageAsync(dataCategory, ct);
 
         for (var i = 0; i < Iterations; i++)
         {
             var left = UuidV7.New();
             var right = UuidV7.New();
 
-            (await storage.CreateAsync(left, new TestDso($"left-{i}"), [], [], Expiration.NoExpiration, [], _ct))
+            (await storage.CreateAsync(left, new TestDso($"left-{i}"), [], [], Expiration.NoExpiration, [], ct))
                 .ShouldBe(CreateResult.Success);
-            (await storage.CreateAsync(right, new TestDso2($"right-{i}"), [], [], Expiration.NoExpiration, [], _ct))
+            (await storage.CreateAsync(right, new TestDso2($"right-{i}"), [], [], Expiration.NoExpiration, [], ct))
                 .ShouldBe(CreateResult.Success);
 
-            var linkTask = storage.ExecuteBatchAsync([LinkOperation.For(definition, left, right)], [], _ct);
-            var deleteTask = storage.ExecuteBatchAsync([DeleteOperation.ById(definition.Right, right)], [], _ct);
+            var linkTask = storage.ExecuteBatchAsync([LinkOperation.For(definition, left, right)], [], ct);
+            var deleteTask = storage.ExecuteBatchAsync([DeleteOperation.ById(definition.Right, right)], [], ct);
 
             var unexpected = await RunBothAsync(linkTask, deleteTask);
             unexpected.ShouldBeNull($"Iteration {i}: no unhandled exception is expected from a batched Link/Delete race, got: {unexpected}");
@@ -143,7 +138,7 @@ public partial class StoreLinkDeadlockStressTests
             AssertAllowedOutcomes(i, linkBatchResult);
             AssertAllowedOutcomes(i, deleteBatchResult);
 
-            var rightStillExists = (await storage.TryReadAsync(definition.Right, right, _ct)).Found;
+            var rightStillExists = (await storage.TryReadAsync(definition.Right, right, ct)).Found;
 
             // Raw entity_links row count, not QueryLinksAsync: QueryLinksAsync joins entities, so
             // once the right entity is gone it reports "no link" whether or not a dangling link row
@@ -152,7 +147,7 @@ public partial class StoreLinkDeadlockStressTests
             // sides, so this raw count is also what proves a dangling link is actually impossible,
             // not merely invisible to the join.
             var linkExists = await fixture.CountEntityLinksAsync(
-                PoolId.Default.Value, (int)definition.Link.Id, (int)definition.Left.Id, left.Value, (int)definition.Right.Id, right.Value, _ct) > 0;
+                PoolId.Default.Value, (int)definition.Link.Id, (int)definition.Left.Id, left.Value, (int)definition.Right.Id, right.Value, ct) > 0;
 
             // The right entity's existence and the link's existence must agree: a link can't outlive
             // its right entity (both delete behaviours forbid that), and the right entity can't be gone
@@ -200,4 +195,17 @@ public partial class StoreLinkDeadlockStressTests
                 $"Iteration {iteration}: operation {operationResult.Index} returned unexpected outcome {operationResult.Outcome}.");
         }
     }
+}
+
+public partial class StoreLinkDeadlockStressRestrictTests
+{
+    private readonly Ct _ct = TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Crossed_order_link_and_delete_batches_reach_a_consistent_end_state_RestrictAsync() =>
+        await StoreLinkDeadlockStressTests.RunCrossedOrderAsync(MigrationFixtureFactory, TestLinkData.TestLinkRestrict, _ct);
+
+    [Fact]
+    public async Task Batched_link_vs_delete_of_the_same_entity_reaches_a_consistent_end_state_RestrictAsync() =>
+        await StoreLinkDeadlockStressTests.RunSameEntityAsync(MigrationFixtureFactory, TestLinkData.TestLinkRestrict, _ct);
 }

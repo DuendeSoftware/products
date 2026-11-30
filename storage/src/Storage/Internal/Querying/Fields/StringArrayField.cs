@@ -18,7 +18,8 @@ public sealed record StringArrayField : Field
     /// Initializes a new instance of <see cref="StringArrayField"/>.
     /// </summary>
     /// <param name="path">The field path.</param>
-    public StringArrayField(string path) : base(path, FieldType.String, isMultiValued: true)
+    /// <param name="casing">The casing this field's values are compared with.</param>
+    public StringArrayField(string path, StringCasing casing = StringCasing.Insensitive) : base(path, FieldType.String, isMultiValued: true, casing: casing)
     {
     }
 
@@ -27,5 +28,5 @@ public sealed record StringArrayField : Field
     /// Uses the guid_value column via a deterministic hash for faster exact-match lookup.
     /// </summary>
     public IQueryFilterExpression Contains(string value) =>
-        new EqualExpression(this, DeterministicGuidGenerator.Create(value.ToUpperInvariant()));
+        new EqualExpression(this, StringNormalization.ValueHash(value, Casing));
 }

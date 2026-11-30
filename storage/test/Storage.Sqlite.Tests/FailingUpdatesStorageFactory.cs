@@ -4,11 +4,11 @@
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Operations;
 using Duende.Storage.Internal.Outbox;
+using Duende.Storage.Internal.Pagination;
 using Duende.Storage.Internal.Querying;
 using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Internal.Querying.Sorting;
-using Duende.Storage.Internal.Pagination;
 
 namespace Duende.Storage.Sqlite;
 
@@ -52,6 +52,9 @@ internal sealed class FailingUpdatesStorageFactory(IPartitionedStorageFactory in
 
         public Task<IReadOnlyList<StoreGetResult>> TryReadManyAsync(EntityType entityType, IReadOnlySet<UuidV7> ids, int maximum, Ct ct) =>
             inner.TryReadManyAsync(entityType, ids, maximum, ct);
+
+        public Task<IReadOnlyDictionary<DataStorageKey, StoreGetResult>> TryReadManyAsync(EntityType entityType, IReadOnlySet<DataStorageKey> keys, int maximum, Ct ct) =>
+            inner.TryReadManyAsync(entityType, keys, maximum, ct);
 
         public Task<DeleteResult> DeleteAsync(EntityType entityType, UuidV7 id, IReadOnlyList<OutboxEvent> outboxEvents, Ct ct) =>
             inner.DeleteAsync(entityType, id, outboxEvents, ct);

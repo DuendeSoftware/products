@@ -24,7 +24,7 @@ public sealed record StartsWithExpression : IQueryFilterExpression
     /// </summary>
     /// <param name="field">The string field to check.</param>
     /// <param name="value">The prefix to match.</param>
-    public StartsWithExpression(StringField field, string value)
+    internal StartsWithExpression(StringField field, string value)
     {
         Field = field ?? throw new ArgumentNullException(nameof(field));
         Value = value ?? throw new ArgumentNullException(nameof(value));

@@ -1,6 +1,7 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using System.Reflection;
 using Duende.Storage.Internal.Builder;
 using Duende.Storage.Internal.Outbox;
 using Duende.Storage.Internal.Telemetry;
@@ -18,10 +19,22 @@ internal static class StoreServiceCollectionExtensions
         /// <summary>
         /// Registers store services with a specific service key for multi-store scenarios.
         /// </summary>
-        internal IServiceCollection AddStore<TStoreBase>(StorageInstanceId storageInstanceId, string dbSystem)
+        /// <param name="storageInstanceId">The storage instance being configured.</param>
+        /// <param name="dbSystem">The lowercase telemetry database system identifier.</param>
+        /// <param name="engine">
+        /// The display name of the engine (e.g. "Sqlite"), reported in <see cref="StorageInstanceDescription"/>.
+        /// </param>
+        /// <param name="engineAssembly">
+        /// The engine package's assembly, whose informational version is reported in
+        /// <see cref="StorageInstanceDescription"/>.
+        /// </param>
+        internal IServiceCollection AddStore<TStoreBase>(StorageInstanceId storageInstanceId, string dbSystem, string engine, Assembly engineAssembly)
             where TStoreBase : class, IPartitionedStorage, IStorageInstanceSchema, ICrossPartitionStorage
         {
-            services.GetOrAddStorageInstanceRouter().RegisterInstance(storageInstanceId);
+            var router = (StorageInstanceRouter)services.GetOrAddStorageInstanceRouter();
+            router.RegisterInstance(storageInstanceId);
+            router.SetEngineInfo(storageInstanceId, engine, StorageDescriptionProvider.GetInformationalVersion(engineAssembly));
+            services.TryAddSingleton<IStorageDescriptionProvider>(_ => new StorageDescriptionProvider(router));
 
             _ = services.AddMetrics();
             services.TryAddSingleton<StorageMetrics>();

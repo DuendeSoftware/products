@@ -20,7 +20,8 @@ public sealed record ExactMatchField : Field
     /// Initializes a new instance of <see cref="ExactMatchField"/>.
     /// </summary>
     /// <param name="path">The field path.</param>
-    public ExactMatchField(string path) : base(path, FieldType.Guid)
+    /// <param name="casing">The casing this field's values are compared with.</param>
+    public ExactMatchField(string path, StringCasing casing = StringCasing.Insensitive) : base(path, FieldType.Guid, casing: casing)
     {
     }
 
@@ -28,11 +29,11 @@ public sealed record ExactMatchField : Field
     /// Creates an expression that checks if the field equals the deterministic hash of the specified value.
     /// </summary>
     public IQueryFilterExpression Equals(string value) =>
-        new EqualExpression(this, DeterministicGuidGenerator.Create(value.ToUpperInvariant()));
+        new EqualExpression(this, StringNormalization.ValueHash(value, Casing));
 
     /// <summary>
     /// Creates an expression that checks if the field value hash is in the specified collection.
     /// </summary>
     public IQueryFilterExpression In(IReadOnlyCollection<string> values) =>
-        new InExpression(this, values.Select(v => DeterministicGuidGenerator.Create(v.ToUpperInvariant())).ToList());
+        new InExpression(this, values.Select(v => StringNormalization.ValueHash(v, Casing)).ToList());
 }

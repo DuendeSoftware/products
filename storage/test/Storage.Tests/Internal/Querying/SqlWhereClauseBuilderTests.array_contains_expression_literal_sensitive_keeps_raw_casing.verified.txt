@@ -1,0 +1,14 @@
+﻿SQL:
+EXISTS (
+    SELECT 1 FROM main.search_values sv0
+    WHERE sv0.entity_type_id = v.entity_type_id
+      AND sv0.pool_id = v.pool_id
+      AND sv0.entity_id = v.entity_id
+      AND sv0.field_path = @field_path_0
+      AND sv0.item_index >= 0
+      AND sv0.guid_value = @value_0
+)
+
+Parameters:
+@field_path_0 = 26aae022-dae1-91bc-1af4-b65edf193cf8
+@value_0 = 859c4864-2fdc-78e0-7b85-cd87214b3810

@@ -30,9 +30,14 @@ internal static class SortFingerprint
     /// <returns>The first 8 bytes of <c>SHA256(UTF8(formula))</c>.</returns>
     public static byte[] Compute(EntityType entityType, SortParameter sort)
     {
+        // Sensitive fields get a distinct suffix so their fingerprint differs from the equivalent
+        // insensitive field; insensitive fields keep the original formula so existing cursor tokens
+        // for them keep decoding unchanged.
+        var casingSuffix = !sort.IsEmpty && sort.Field.Casing == StringCasing.Sensitive ? "|cs" : "";
+
         var formula = sort.IsEmpty
             ? $"o1|{entityType.Id}|default"
-            : $"o1|{entityType.Id}|{sort.Field.Path.ToUpperInvariant()}|{MapValueKind(sort.Field):D}|{sort.Direction:D}";
+            : $"o1|{entityType.Id}|{StringNormalization.UpperPath(sort.Field.Path)}|{MapValueKind(sort.Field):D}|{sort.Direction:D}{casingSuffix}";
 
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(formula));
         return hash[..Length];

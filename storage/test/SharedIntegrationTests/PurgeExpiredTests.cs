@@ -537,7 +537,7 @@ public partial class PurgeExpiredTests
         var id = UuidV7.New();
         var key = new TestJsonKeyDsk($"purge-expiry-key-{Guid.NewGuid()}");
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("tag", "purge-expiry-searchable");
+        _ = searchFieldsBuilder.Add(new StringField("tag"), "purge-expiry-searchable");
         var searchFields = searchFieldsBuilder.Build();
 
         (await partitionedStorage.CreateAsync(id, new TestDso($"keyed-{Guid.NewGuid()}"),

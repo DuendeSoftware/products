@@ -21,7 +21,7 @@ internal sealed class MsSqlMigrationFixtureFactory(AspireFixture aspire) : IMigr
     {
         var db = aspire.DatabaseProvisioner.Provision(caseSensitiveIdentifiers);
         await db.CreateAsync(ct);
-        var schemaName = "s_" + DateTime.Now.Ticks.ToString(CultureInfo.InvariantCulture);
+        var schemaName = "s_" + Guid.NewGuid().ToString("N");
 
         var services = new ServiceCollection();
         _ = services.AddLogging();
@@ -40,7 +40,7 @@ internal sealed class MsSqlMigrationFixture(
     IStorageInstanceSchema storageInstanceSchema,
     ProvisionedTestDatabase db) : IMigrationFixture
 {
-    public uint RequiredVersion => 3u;
+    public uint RequiredVersion => 4u;
     public string SchemaName => schemaName;
     public IStorageInstanceSchema StorageInstanceSchema => storageInstanceSchema;
     public IPartitionedStorageFactory PartitionedStorageFactory => provider.GetRequiredService<IPartitionedStorageFactory>();

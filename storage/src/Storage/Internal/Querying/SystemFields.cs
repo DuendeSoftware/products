@@ -1,6 +1,7 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using System.Diagnostics.CodeAnalysis;
 using Duende.Storage.Internal.Querying.Fields;
 
 namespace Duende.Storage.Internal.Querying;
@@ -53,6 +54,35 @@ public static class SystemFields
         string.Equals(fieldPath, LastUpdated, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(fieldPath, CreatedAttributeName, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(fieldPath, LastUpdatedAttributeName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Attempts to resolve the given field path to its ready-made system <see cref="Field"/>
+    /// (<see cref="CreatedAtField"/> or <see cref="LastUpdatedAtField"/>), matching both internal
+    /// paths (CREATEDAT, LASTUPDATEDAT) and public attribute names (created_at, last_updated_at),
+    /// case-insensitively.
+    /// </summary>
+    /// <param name="fieldPath">The field path to resolve.</param>
+    /// <param name="field">The resolved system field, if <paramref name="fieldPath"/> is a system field path.</param>
+    /// <returns>True if <paramref name="fieldPath"/> is a system field path, otherwise false.</returns>
+    public static bool TryGetField(string fieldPath, [NotNullWhen(true)] out Field? field)
+    {
+        if (string.Equals(fieldPath, Created, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fieldPath, CreatedAttributeName, StringComparison.OrdinalIgnoreCase))
+        {
+            field = CreatedAtField;
+            return true;
+        }
+
+        if (string.Equals(fieldPath, LastUpdated, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fieldPath, LastUpdatedAttributeName, StringComparison.OrdinalIgnoreCase))
+        {
+            field = LastUpdatedAtField;
+            return true;
+        }
+
+        field = null;
+        return false;
+    }
 
     /// <summary>
     /// Returns true if the given attribute name is a reserved system attribute.

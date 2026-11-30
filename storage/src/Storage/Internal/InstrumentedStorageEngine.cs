@@ -4,12 +4,12 @@
 using System.Diagnostics;
 using Duende.Storage.Internal.Operations;
 using Duende.Storage.Internal.Outbox;
+using Duende.Storage.Internal.Pagination;
 using Duende.Storage.Internal.Querying;
 using Duende.Storage.Internal.Querying.Fields;
 using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.Storage.Internal.Querying.Sorting;
 using Duende.Storage.Internal.Telemetry;
-using Duende.Storage.Internal.Pagination;
 
 namespace Duende.Storage.Internal;
 
@@ -123,6 +123,36 @@ internal sealed class InstrumentedStorageEngine<TInner>(TInner inner, StorageMet
         try
         {
             var result = await inner.TryReadManyAsync(entityType, ids, maximum, ct);
+            metrics.RecordSuccess(StorageTelemetryConstants.Operations.ReadMany, dbSystem, entityTypeName);
+            succeeded = true;
+            return result;
+        }
+        catch (Exception ex)
+        {
+            RecordException(activity, ex);
+            metrics.RecordError(StorageTelemetryConstants.Operations.ReadMany, dbSystem, ex, entityTypeName);
+            throw;
+        }
+        finally
+        {
+            var result = succeeded ? StorageTelemetryConstants.TagValues.Success : StorageTelemetryConstants.TagValues.Error;
+            metrics.RecordDuration(StorageTelemetryConstants.Operations.ReadMany, Elapsed(start), dbSystem, result, entityTypeName);
+        }
+    }
+
+    public async Task<IReadOnlyDictionary<DataStorageKey, StoreGetResult>> TryReadManyAsync(
+        EntityType entityType,
+        IReadOnlySet<DataStorageKey> keys,
+        int maximum,
+        Ct ct)
+    {
+        var entityTypeName = entityType.Name;
+        using var activity = StartActivity("Store.ReadMany", entityTypeName, StorageTelemetryConstants.Operations.ReadMany);
+        var start = Stopwatch.GetTimestamp();
+        var succeeded = false;
+        try
+        {
+            var result = await inner.TryReadManyAsync(entityType, keys, maximum, ct);
             metrics.RecordSuccess(StorageTelemetryConstants.Operations.ReadMany, dbSystem, entityTypeName);
             succeeded = true;
             return result;
@@ -441,6 +471,8 @@ internal sealed class InstrumentedStorageEngine<TInner>(TInner inner, StorageMet
         DataRange dataRange,
         Ct ct)
     {
+        ProjectionFieldValidator.ValidateNoCasingCollisions(fields);
+
         var entityTypeName = entityType.Name;
         using var activity = StartActivity("QueryStore.QueryFields", entityTypeName, StorageTelemetryConstants.Operations.QueryFields);
         var start = Stopwatch.GetTimestamp();

@@ -23,6 +23,11 @@ public partial class QueryStoreCursorPagingTests
 
     private readonly Ct _ct = TestContext.Current.CancellationToken;
 
+    private static readonly StringField NameField = new("name");
+    private static readonly NumberField RankField = new("rank");
+    private static readonly DateTimeField RecordedAtField = new("recordedAt");
+    private static readonly BooleanField IsActiveField = new("isActive");
+
     private async Task<IStorageFixture> CreateProviderAsync() =>
         await FixtureFactory.CreateAsync(_ct, services =>
         {
@@ -47,10 +52,10 @@ public partial class QueryStoreCursorPagingTests
         };
 
         var searchFieldsBuilder = new SearchFieldsBuilder();
-        _ = searchFieldsBuilder.Add("name", name);
-        _ = searchFieldsBuilder.Add("rank", rank);
-        _ = searchFieldsBuilder.Add("recordedAt", dso.CreatedAt);
-        _ = searchFieldsBuilder.Add("isActive", dso.IsActive);
+        _ = searchFieldsBuilder.Add(NameField, name);
+        _ = searchFieldsBuilder.Add(RankField, rank);
+        _ = searchFieldsBuilder.Add(RecordedAtField, dso.CreatedAt);
+        _ = searchFieldsBuilder.Add(IsActiveField, dso.IsActive);
 
         var searchFields = searchFieldsBuilder.Build();
 
