@@ -15,6 +15,42 @@ public partial class MigrationTests(AspireFixture fixture)
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new PostgreSqlMigrationFixtureFactory(fixture);
 
     [Fact]
+    public async Task migrate_with_a_connection_pool_of_one_from_empty_succeeds()
+    {
+        // Proves MigrateCoreAsync never opens a second connection while still holding the first
+        // (the advisory-lock connection): with Maximum Pool Size=1, a second connection attempt
+        // would either block forever (no connection ever becomes free while the first is open
+        // and holding the lock) or fail once the pool's own timeout elapses. Verification used
+        // to run via dataSource.CreateCommand (which, for Npgsql, transparently opens and closes
+        // its own pooled connection per command) - this reproduces that regression directly
+        // against a database, rather than only asserting call counts or mocks.
+        var db = fixture.DatabaseProvisioner.Provision();
+        await db.CreateAsync(_ct);
+        try
+        {
+            var schemaName = "s_" + Guid.NewGuid().ToString("N");
+            var dataSourceBuilder = new NpgsqlDataSourceBuilder(db.ConnectionString) { ConnectionStringBuilder = { MaxPoolSize = 1 } };
+            await using var dataSource = dataSourceBuilder.Build();
+
+            var services = new ServiceCollection();
+            _ = services.AddLogging();
+            _ = services.AddStorageInternal(storage => storage.AddPostgreSql(_ => dataSource, o => o.SchemaName = schemaName));
+            await using var provider = services.BuildServiceProvider();
+
+            var storageInstanceSchema = await provider.GetRequiredService<IStorageInstanceSchemaFactory>().GetStorageInstanceSchema(_ct);
+
+            await storageInstanceSchema.MigrateAsync(_ct).WaitAsync(TimeSpan.FromSeconds(30), _ct);
+
+            var version = await storageInstanceSchema.CheckVersionAsync(_ct);
+            version.IsCompatible.ShouldBeTrue();
+        }
+        finally
+        {
+            await db.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task verify_allows_included_index_columns()
     {
         await using var migrationFixture = await MigrationFixtureFactory.CreateAsync(_ct);

@@ -3,6 +3,7 @@
 
 using System.Data;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Duende.Storage.Internal;
@@ -42,10 +43,14 @@ internal sealed class MsSqlStorageEngine(
 
     async Task<CheckSchemaVersionResult> IStorageInstanceSchema.CheckVersionAsync(Ct ct)
     {
-        Log.CheckingSchemaVersion(logger);
-
         await using var connection = OpenConnection();
         await connection.OpenAsync(ct);
+        return await CheckVersionCoreAsync(connection, ct);
+    }
+
+    private async Task<CheckSchemaVersionResult> CheckVersionCoreAsync(SqlConnection connection, Ct ct)
+    {
+        Log.CheckingSchemaVersion(logger);
 
         await using var cmd = connection.CreateCommand();
         cmd.CommandType = CommandType.Text;
@@ -69,72 +74,353 @@ internal sealed class MsSqlStorageEngine(
         return new CheckSchemaVersionResult(version, RequiredSchemaVersion);
     }
 
+    /// <summary>
+    /// Computes the sp_getapplock resource name for this schema's migration lock. Including the
+    /// schema name means two different Storage schemas in the same database migrate independently
+    /// instead of serializing on a single shared resource name.
+    ///
+    /// sp_getapplock/sp_releaseapplock compare @Resource binary, case-sensitively, regardless of
+    /// the database's own collation (per sp_getapplock's own docs: "@Resource is binary-compared,
+    /// thus is case-sensitive regardless of the collation settings of the current database").
+    /// Schema name resolution elsewhere in this engine (SCHEMA_ID(), every table/schema
+    /// reference) instead follows the database's catalog collation, so on a case-insensitive
+    /// database two SchemaName configurations differing only by case (for example 'dbo' and
+    /// 'DBO') name the SAME schema but, without this normalization, would take two DIFFERENT
+    /// locks - letting two MigrateAsync calls against that one schema run concurrently instead
+    /// of serializing, defeating the whole point of the lock. Querying the database's own
+    /// collation here (rather than assuming one) keeps the lock resource consistent with what
+    /// SQL Server itself considers "the same schema" for this database specifically; it is
+    /// computed once per MigrateAsync run and reused for both the acquire and the release below,
+    /// so a connection's view of its own database's collation can't change mid-run. Deliberately
+    /// scoped to case only, not the accent/width-insensitivity bits ComparisonStyle also reports:
+    /// Storage schema names are plain, ASCII-range identifiers in practice, so accent/width
+    /// differences are not a realistic way for two configurations to collide on the same schema
+    /// the way case is - unlike case, which is a documented, common case-insensitive-default
+    /// scenario (SQL Server's own default collations are case-insensitive).
+    /// </summary>
+    private async Task<string> ComputeMigrationLockResourceAsync(SqlConnection connection, Ct ct)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandType = CommandType.Text;
+        cmd.CommandText = """
+            SELECT CASE
+                WHEN CONVERT(INT, COLLATIONPROPERTY(CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), N'Collation')), N'ComparisonStyle')) & 1 = 1
+                THEN UPPER(@schema)
+                ELSE @schema
+            END;
+            """;
+        _ = cmd.Parameters.AddWithValue("@schema", _schemaName);
+        Log.ExecutingSql(logger, cmd.CommandText);
+        var normalizedSchema = (string)(await cmd.ExecuteScalarAsync(ct))!;
+
+        var resource = $"__schema_migration__:{normalizedSchema}";
+
+        // sp_getapplock's @Resource is nvarchar(255): if an unusually long schema name pushes the
+        // resource past that, hash it instead (matching the approach OracleStorageEngine's own
+        // MigrationLockName uses for the same reason), keeping the resource both deterministic
+        // and within the limit regardless of schema name length.
+        if (resource.Length > 255)
+        {
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(resource));
+            resource = "__schema_migration__:" + Convert.ToHexString(hash);
+        }
+
+        return resource;
+    }
+
     async Task IStorageInstanceSchema.MigrateAsync(Ct ct)
+    {
+        try
+        {
+            await MigrateCoreAsync(ct);
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            // Normalizes whatever exception type the driver throws when a blocked command is
+            // cancelled (for example a SqlException wrapping the cancellation) to
+            // OperationCanceledException, so callers can handle "this run was cancelled" the same
+            // way regardless of which step (the lock wait, a script, or verification) was in
+            // progress when ct fired.
+            throw new OperationCanceledException("The migration was cancelled.", ex, ct);
+        }
+    }
+
+    /// <summary>
+    /// Acquires this schema's migration lock, logging at Information if another session already
+    /// holds it before falling back to an indefinite wait: a quick, non-blocking attempt
+    /// (@LockTimeout = 0) runs first, so the common, uncontended case acquires the lock in one
+    /// round trip with no log noise. Only if that attempt times out (meaning another session
+    /// holds the lock right now) does this log once and then wait indefinitely for it
+    /// (@LockTimeout = -1; the command's own timeout is set to infinite too so a 30-second
+    /// default command timeout doesn't abort the wait before the caller's Ct does).
+    /// </summary>
+    private async Task AcquireMigrationLockAsync(SqlConnection connection, string lockResource, Ct ct)
+    {
+        var acquired = await TryAcquireMigrationLockAsync(connection, lockResource, ct);
+        if (acquired)
+        {
+            return;
+        }
+
+        Log.WaitingForMigrationLock(logger, _schemaName);
+
+        await using var lockCmd = connection.CreateCommand();
+        lockCmd.CommandType = CommandType.Text;
+        lockCmd.CommandTimeout = 0;
+        lockCmd.CommandText = """
+            DECLARE @result INT;
+            EXEC @result = sp_getapplock
+               @Resource = @resource,
+               @LockMode = N'Exclusive',
+               @LockOwner = N'Session',
+               @LockTimeout = -1;
+
+            IF @result < 0
+            BEGIN
+              THROW 50000, 'Failed to acquire application lock for migration', 1;
+            END
+            """;
+        _ = lockCmd.Parameters.AddWithValue("@resource", lockResource);
+        Log.ExecutingSql(logger, lockCmd.CommandText);
+        _ = await lockCmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// Tries to acquire the lock without waiting (@LockTimeout = 0). Returns true if it was
+    /// granted immediately (result 0, or 1 - sp_getapplock's own docs: 1 means it had to wait
+    /// internally for other locks it already held, not contention from another session, and with
+    /// @LockTimeout = 0 that is the only way a positive wait could even occur), false if it timed
+    /// out immediately (-1), meaning another session currently holds it.
+    /// </summary>
+    private async Task<bool> TryAcquireMigrationLockAsync(SqlConnection connection, string lockResource, Ct ct)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandType = CommandType.Text;
+        cmd.CommandTimeout = 30;
+        cmd.CommandText = """
+            DECLARE @result INT;
+            EXEC @result = sp_getapplock
+               @Resource = @resource,
+               @LockMode = N'Exclusive',
+               @LockOwner = N'Session',
+               @LockTimeout = 0;
+            SELECT @result;
+            """;
+        _ = cmd.Parameters.AddWithValue("@resource", lockResource);
+        Log.ExecutingSql(logger, cmd.CommandText);
+        var resultValue = await cmd.ExecuteScalarAsync(ct);
+        var result = Convert.ToInt32(resultValue, CultureInfo.InvariantCulture);
+        return result is 0 or 1;
+    }
+
+    private async Task MigrateCoreAsync(Ct ct)
     {
         Log.MigratingSchema(logger, _schemaName);
 
-        var versionResult = await ((IStorageInstanceSchema)this).CheckVersionAsync(ct);
-        var currentVersion = new DatabaseSchemaVersion((int)versionResult.CurrentVersion);
-
-        var scripts = MigrationScriptLoader.GetScripts(typeof(MsSqlStorageEngine).Assembly, currentVersion, _schemaName).ToList();
-
+        // This connection stays pooled, like every other connection this engine opens: the
+        // app's own CreateSqlConnection factory can carry configuration a connection string
+        // alone cannot reproduce (an AccessToken/AccessTokenCallback for Entra ID auth, a
+        // SqlCredential, custom options set on the SqlConnection object itself), so rebuilding
+        // an "equivalent" unpooled connection from ConnectionString would silently drop that
+        // configuration. The guarantee against leaking a Session-owned applock back into the
+        // pool is the explicit release below (run with Ct.None so a cancelled caller doesn't
+        // skip it, and a bounded 30s CommandTimeout so a wedged server can't hang it forever),
+        // which treats both "released" and "sp_releaseapplock says it wasn't held" as confirmed
+        // the lock is gone. Only when the release attempt itself fails unexpectedly (an
+        // unrelated SqlException, or a result this code doesn't recognize) is the connection
+        // evicted from the pool (SqlConnection.ClearPool) as a best-effort fallback - per
+        // ClearPool's own docs, an in-use connection is only discarded instead of returned to
+        // the pool "when Close is called on them", so it is not a guarantee by itself.
         await using var connection = OpenConnection();
         await connection.OpenAsync(ct);
 
-        foreach (var (_, sql) in scripts)
+        // Double-checked locking: read the version without the lock first. If the schema is
+        // already at the required version (the common case for every instance after the first
+        // one to start up against an already-migrated database), verify and return without ever
+        // taking the lock - so an account that only ever finds an up-to-date schema never needs
+        // whatever privilege acquiring the lock might require (this engine's sp_getapplock needs
+        // none, but the same shape is shared with Oracle, where it matters: see
+        // OracleStorageEngine's own copy of this comment). If the version is behind OR ahead of
+        // what's required, fall through to the locked path below, which re-reads the version
+        // under the lock before deciding what (if anything) to do - unchanged from before for
+        // both of those cases.
+        var initialVersion = await CheckVersionCoreAsync(connection, ct);
+        if (initialVersion.CurrentVersion == initialVersion.RequiredVersion)
         {
-            await using var transaction = await connection.BeginTransactionAsync(ct);
-            // Acquire application lock for safe concurrent migration
-            await using (var lockCmd = connection.CreateCommand())
+            var initialVerifyResult = await VerifySchemaCoreAsync(connection, ct);
+            if (!initialVerifyResult.IsValid)
             {
-                lockCmd.Transaction = (SqlTransaction)transaction;
-                lockCmd.CommandType = CommandType.Text;
-                lockCmd.CommandText = """
-                    DECLARE @result INT;
-                    EXEC @result = sp_getapplock
-                       @Resource = N'__schema_migration__',
-                       @LockMode = N'Exclusive',
-                       @LockOwner = N'Transaction',
-                       @LockTimeout = 60000;
-
-                    IF @result < 0
-                    BEGIN
-                      THROW 50000, 'Failed to acquire application lock for migration', 1;
-                    END
-                    """;
-                Log.ExecutingSql(logger, lockCmd.CommandText);
-                _ = await lockCmd.ExecuteNonQueryAsync(ct);
+                var initialErrors = string.Join("; ", initialVerifyResult.Errors.Select(e => e.ErrorMessage));
+                throw new InvalidOperationException($"Schema verification failed after migration: {initialErrors}");
             }
 
-            // Execute the migration script (version gate and version bump are inside the SQL)
-            await using (var stepCmd = connection.CreateCommand())
-            {
-                stepCmd.Transaction = (SqlTransaction)transaction;
-                stepCmd.CommandType = CommandType.Text;
-                stepCmd.CommandText = sql;
-                Log.ExecutingSql(logger, stepCmd.CommandText);
-                _ = await stepCmd.ExecuteNonQueryAsync(ct);
-            }
-
-            await transaction.CommitAsync(ct);
+            return;
         }
 
-        var verifyResult = await ((IStorageInstanceSchema)this).VerifySchemaAsync(ct);
-        if (!verifyResult.IsValid)
+        var lockResource = await ComputeMigrationLockResourceAsync(connection, ct);
+
+        // Set before the acquire command is awaited, not after: a cancellation can arrive on
+        // the client after sp_getapplock has already granted the lock server-side but before
+        // ExecuteNonQueryAsync's result reaches this method, so "we started trying to acquire
+        // it" is the only safe signal for "treat the lock as possibly held" in the finally
+        // below, not "we observed success".
+        var lockMayBeHeld = false;
+
+        try
         {
-            var errors = string.Join("; ", verifyResult.Errors.Select(e => e.ErrorMessage));
-            throw new InvalidOperationException($"Schema verification failed after migration: {errors}");
+            // The lock is acquired once, on this connection, for the whole migration run
+            // (CheckVersion, every step and Verify), with LockOwner Session rather than Transaction:
+            // a per-step transaction-owned lock would be released and re-acquired between steps,
+            // leaving a window where another instance could read the version and start applying the
+            // same step.
+            lockMayBeHeld = true;
+            await AcquireMigrationLockAsync(connection, lockResource, ct);
+
+            var versionResult = await CheckVersionCoreAsync(connection, ct);
+            var currentVersion = new DatabaseSchemaVersion((int)versionResult.CurrentVersion);
+
+            var scripts = MigrationScriptLoader.GetScripts(typeof(MsSqlStorageEngine).Assembly, currentVersion, _schemaName).ToList();
+
+            foreach (var (_, sql) in scripts)
+            {
+                await using var transaction = await connection.BeginTransactionAsync(ct);
+
+                await using (var stepCmd = connection.CreateCommand())
+                {
+                    stepCmd.Transaction = (SqlTransaction)transaction;
+                    stepCmd.CommandType = CommandType.Text;
+                    stepCmd.CommandText = sql;
+                    Log.ExecutingSql(logger, stepCmd.CommandText);
+                    _ = await stepCmd.ExecuteNonQueryAsync(ct);
+                }
+
+                await transaction.CommitAsync(ct);
+            }
+
+            // Verify while still holding the lock, on the SAME connection the lock is held on
+            // (not a second, separately-pooled connection): with a small connection pool (for
+            // example Maximum Pool Size=1), opening a second connection here while this one is
+            // still open and holding the applock would exhaust the pool and hang/fail, since
+            // nothing else in the pool can ever free up while this run holds the lock.
+            // VerifySchemaCoreAsync only reads catalog metadata and takes no lock of its own, so
+            // running it on this connection is safe.
+            var verifyResult = await VerifySchemaCoreAsync(connection, ct);
+            if (!verifyResult.IsValid)
+            {
+                var errors = string.Join("; ", verifyResult.Errors.Select(e => e.ErrorMessage));
+                throw new InvalidOperationException($"Schema verification failed after migration: {errors}");
+            }
+        }
+        finally
+        {
+            if (lockMayBeHeld)
+            {
+                // The entire release path (command creation, parameter setup, execution, result
+                // conversion, logging, eviction) is guarded here: any unrecognized exception
+                // from any of those steps must never escape this finally block and replace
+                // whatever exception is already propagating out of the try block above (or, if
+                // the try block completed normally, turn an otherwise-successful migration into
+                // a failure). An unrecognized exception is treated the same as an unconfirmed
+                // release result: log a warning and fall back to evicting the connection.
+                try
+                {
+                    // Always attempted, even if ct is already cancelled: this is the actual
+                    // guarantee against leaking the lock, so it runs with Ct.None (not the
+                    // caller's, possibly cancelled, ct) and a bounded 30-second CommandTimeout of
+                    // its own, so a wedged server can't hang this release forever either.
+                    var released = false;
+
+                    await using (var releaseCmd = connection.CreateCommand())
+                    {
+                        releaseCmd.CommandType = CommandType.Text;
+                        releaseCmd.CommandTimeout = 30;
+                        releaseCmd.CommandText = """
+                            DECLARE @result INT;
+                            EXEC @result = sp_releaseapplock @Resource = @resource, @LockOwner = N'Session';
+                            SELECT @result;
+                            """;
+                        _ = releaseCmd.Parameters.AddWithValue("@resource", lockResource);
+                        try
+                        {
+                            var resultValue = await releaseCmd.ExecuteScalarAsync(Ct.None);
+                            var result = Convert.ToInt32(resultValue, CultureInfo.InvariantCulture);
+                            // 0 (and, per sp_releaseapplock's own docs, any value >= 0) means the
+                            // lock was released by this call.
+                            released = result >= 0;
+                            if (!released)
+                            {
+                                Log.FailedToReleaseMigrationLock(logger, result);
+                            }
+                        }
+                        catch (SqlException ex) when (ex.Number == 1223)
+                        {
+                            // Error 1223: "Cannot release the application lock ... because it is
+                            // not currently held" (confirmed by a live query against SQL Server
+                            // 2022, reproduced via a release call for a resource that was never
+                            // acquired). This means sp_getapplock above never actually granted
+                            // the lock on this session (for example ct was cancelled while the
+                            // acquire command was still in flight, before the server's grant
+                            // reached this method) - there is nothing left to leak, so this is
+                            // just as confirmed as result 0 above, not a failure.
+                            released = true;
+                        }
+                        catch (SqlException ex)
+                        {
+                            Log.FailedToReleaseMigrationLock(logger, ex.Number);
+                        }
+                    }
+
+                    if (!released)
+                    {
+                        // The release attempt itself failed in a way that isn't the confirmed
+                        // "wasn't held" case above, so whether the lock is actually held is now
+                        // unknown. Evicting this physical connection from the pool is a
+                        // best-effort fallback, not a guarantee by itself: per
+                        // SqlConnection.ClearPool's own docs, an in-use connection "is marked
+                        // appropriately and discarded (instead of being returned to the pool)
+                        // when Close is called on them", i.e. only once this connection is
+                        // actually closed/disposed, which happens right after this finally block
+                        // returns.
+                        SqlConnection.ClearPool(connection);
+                    }
+                }
+#pragma warning disable CA1031 // By design: this is the last-resort guard that nothing from the
+                // release/eviction path may ever escape finally and replace an already-propagating
+                // exception, so every exception type must be caught here.
+                catch (Exception ex)
+                {
+                    // Something in the release path itself failed in a way none of the handling
+                    // above expected (for example a transport-level exception that isn't a
+                    // SqlException, or ClearPool itself throwing). Still never let it escape:
+                    // log it and make a final, separately-guarded attempt to evict the
+                    // connection, since its release state is now completely unknown.
+                    Log.UnexpectedErrorReleasingMigrationLock(logger, ex);
+                    try
+                    {
+                        SqlConnection.ClearPool(connection);
+                    }
+                    catch (Exception clearPoolEx)
+                    {
+                        Log.UnexpectedErrorReleasingMigrationLock(logger, clearPoolEx);
+                    }
+                }
+#pragma warning restore CA1031
+            }
         }
     }
 
     async Task<SchemaVerificationResult> IStorageInstanceSchema.VerifySchemaAsync(Ct ct)
     {
+        await using var connection = OpenConnection();
+        await connection.OpenAsync(ct);
+        return await VerifySchemaCoreAsync(connection, ct);
+    }
+
+    private async Task<SchemaVerificationResult> VerifySchemaCoreAsync(SqlConnection connection, Ct ct)
+    {
         Log.VerifyingSchema(logger, _schemaName);
 
         var errors = new List<SchemaVerificationError>();
-
-        await using var connection = OpenConnection();
-        await connection.OpenAsync(ct);
 
         // Expected tables and their required columns (table -> column -> data_type)
         var expectedColumns = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)

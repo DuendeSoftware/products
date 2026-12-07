@@ -62,9 +62,13 @@ internal sealed class SqliteStorageEngine(
 
     async Task<CheckSchemaVersionResult> IStorageInstanceSchema.CheckVersionAsync(Ct ct)
     {
-        Log.CheckingSchemaVersion(logger);
-
         await using var connection = await OpenConnectionAsync(ct);
+        return await CheckVersionCoreAsync(connection, ct);
+    }
+
+    private async Task<CheckSchemaVersionResult> CheckVersionCoreAsync(SqliteConnection connection, Ct ct)
+    {
+        Log.CheckingSchemaVersion(logger);
 
         // Check if __schema_info table exists
         await using var checkCmd = connection.CreateCommand();
@@ -100,40 +104,175 @@ internal sealed class SqliteStorageEngine(
 
     async Task IStorageInstanceSchema.MigrateAsync(Ct ct)
     {
-        Log.MigratingSchema(logger, "sqlite");
+        try
+        {
+            await MigrateCoreAsync(ct);
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            // Normalizes whatever exception type the driver throws when a blocked command is
+            // cancelled (for example a SqliteException wrapping SQLITE_INTERRUPT) to
+            // OperationCanceledException, so callers can handle "this run was cancelled" the same
+            // way regardless of which step (the lock wait, a script, or verification) was in
+            // progress when ct fired.
+            throw new OperationCanceledException("The migration was cancelled.", ex, ct);
+        }
+    }
 
-        var versionResult = await ((IStorageInstanceSchema)this).CheckVersionAsync(ct);
-        var currentVersion = new DatabaseSchemaVersion((int)versionResult.CurrentVersion);
+    private async Task MigrateCoreAsync(Ct ct)
+    {
+        Log.MigratingSchema(logger, "sqlite");
 
         await using var connection = await OpenConnectionAsync(ct);
 
-        foreach (var (_, sql) in MigrationScriptLoader.GetScripts(typeof(SqliteStorageEngine).Assembly, currentVersion))
+        // Double-checked locking: read the version without the lock first. If the schema is
+        // already at the required version, verify and return without ever taking SQLite's write
+        // lock. See MsSqlStorageEngine.MigrateCoreAsync's copy of this comment for the fuller
+        // reasoning (applies equally here); if behind OR ahead, fall through to the locked path
+        // below, which re-reads the version under BEGIN IMMEDIATE before deciding what (if
+        // anything) to do, unchanged from before for both cases.
+        var initialVersionResult = await CheckVersionCoreAsync(connection, ct);
+        if (initialVersionResult.CurrentVersion == initialVersionResult.RequiredVersion)
         {
-            await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
-            await using var cmd = connection.CreateCommand();
-            cmd.Transaction = transaction;
-            cmd.CommandText = sql;
-            Log.ExecutingSql(logger, cmd.CommandText);
-            _ = await cmd.ExecuteNonQueryAsync(ct);
+            var initialVerifyResult = await VerifySchemaCoreAsync(connection, ct);
+            if (!initialVerifyResult.IsValid)
+            {
+                var initialErrors = string.Join("; ", initialVerifyResult.Errors.Select(e => e.ErrorMessage));
+                throw new InvalidOperationException($"Schema verification failed after migration: {initialErrors}");
+            }
 
-            await transaction.CommitAsync(ct);
+            return;
         }
 
-        var verifyResult = await ((IStorageInstanceSchema)this).VerifySchemaAsync(ct);
-        if (!verifyResult.IsValid)
+        // BEGIN IMMEDIATE takes SQLite's reserved (write) lock up front instead of on first
+        // write, so it is held for the whole migration run: reading the current version,
+        // applying every pending script, verifying and committing happen while no other
+        // connection to this same database file can write. SQLite's write lock is already per
+        // database file, so this is naturally scoped per storage instance when each instance
+        // has its own file. None of the storage migration scripts use a statement that cannot
+        // run inside a transaction (PRAGMA, VACUUM), so one transaction covers the whole run
+        // instead of one per step.
+        await BeginImmediateAsync(connection, logger, ct);
+
+        try
         {
-            var errors = string.Join("; ", verifyResult.Errors.Select(e => e.ErrorMessage));
-            throw new InvalidOperationException($"Schema verification failed after migration: {errors}");
+            var versionResult = await CheckVersionCoreAsync(connection, ct);
+            var currentVersion = new DatabaseSchemaVersion((int)versionResult.CurrentVersion);
+
+            foreach (var (_, sql) in MigrationScriptLoader.GetScripts(typeof(SqliteStorageEngine).Assembly, currentVersion))
+            {
+                await using var cmd = connection.CreateCommand();
+                cmd.CommandText = sql;
+                Log.ExecutingSql(logger, cmd.CommandText);
+                _ = await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            // Verify while the write lock from BEGIN IMMEDIATE is still held, before COMMIT, on
+            // this same connection: this is what the how-to doc promises ("the whole run,
+            // including verification, happens under the lock"). A separate connection would
+            // risk deadlocking with itself on a shared-cache in-memory database (the kind the
+            // test fixtures use), where a second connection's reads can block on this
+            // connection's uncommitted write lock instead of seeing the pre-transaction snapshot
+            // the way a rollback-journal file database would.
+            var verifyResult = await VerifySchemaCoreAsync(connection, ct);
+            if (!verifyResult.IsValid)
+            {
+                var errors = string.Join("; ", verifyResult.Errors.Select(e => e.ErrorMessage));
+                throw new InvalidOperationException($"Schema verification failed after migration: {errors}");
+            }
+
+            await using var commitCmd = connection.CreateCommand();
+            commitCmd.CommandText = "COMMIT";
+            Log.ExecutingSql(logger, commitCmd.CommandText);
+            _ = await commitCmd.ExecuteNonQueryAsync(ct);
+        }
+        catch
+        {
+            await using var rollbackCmd = connection.CreateCommand();
+            rollbackCmd.CommandText = "ROLLBACK";
+            try
+            {
+                _ = await rollbackCmd.ExecuteNonQueryAsync(Ct.None);
+            }
+            catch (SqliteException)
+            {
+                // Ignored: the connection dispose below ends the session, which releases the lock anyway.
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Takes SQLite's write lock with BEGIN IMMEDIATE, retrying on SQLITE_BUSY/SQLITE_LOCKED
+    /// until ct is cancelled, instead of relying on Microsoft.Data.Sqlite's own busy-retry loop.
+    /// That built-in loop is bounded by <see cref="SqliteCommand.CommandTimeout"/> alone (seconds,
+    /// default 30) and is not interruptible by a cancellation token while it's blocked waiting on
+    /// SQLite's own busy handler, so a long-running migration held by another instance would abort
+    /// this wait on a timer instead of on ct, however large CommandTimeout is set. Each attempt
+    /// instead uses a short CommandTimeout, so a busy database fails the attempt quickly, and the
+    /// retry delay itself is a cancellable <see cref="Task.Delay(TimeSpan, Ct)"/>. This CommandTimeout
+    /// is set on the BEGIN IMMEDIATE command only, a fresh <see cref="SqliteCommand"/> created inside
+    /// this method: it does not apply to the migration scripts, COMMIT/ROLLBACK or verification
+    /// commands that run afterwards on the same connection (CommandTimeout is a per-command
+    /// property, not a connection-wide setting), so those keep their normal default timeout.
+    /// Because of the short per-attempt CommandTimeout, cancelling ct while this method is waiting
+    /// can take up to about one second to be observed: ct is only checked between attempts (at the
+    /// top of the loop and via the cancellable delay), not while a single BEGIN IMMEDIATE attempt is
+    /// itself in flight.
+    ///
+    /// SQLITE_BUSY (5) and SQLITE_LOCKED (6) are both treated as contention and retried the same
+    /// way: a file-backed database returns SQLITE_BUSY when another connection holds the write
+    /// lock; a shared-cache database (the kind the in-memory test fixtures use) instead returns
+    /// SQLITE_LOCKED for the same situation, since shared-cache mode detects the conflict at the
+    /// table/schema level rather than the file level.
+    ///
+    /// Logs once, at Information, the first time an attempt is contended (another connection
+    /// currently holds the write lock) before retrying - so an operator watching logs understands
+    /// why this instance appears to be doing nothing yet, instead of mistaking it for a hang.
+    /// </summary>
+    private static async Task BeginImmediateAsync(SqliteConnection connection, ILogger logger, Ct ct)
+    {
+        var loggedContention = false;
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            await using var beginCmd = connection.CreateCommand();
+            beginCmd.CommandTimeout = 1;
+            beginCmd.CommandText = "BEGIN IMMEDIATE";
+            Log.ExecutingSql(logger, beginCmd.CommandText);
+
+            try
+            {
+                _ = await beginCmd.ExecuteNonQueryAsync(ct);
+                return;
+            }
+            catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6) // SQLITE_BUSY, SQLITE_LOCKED
+            {
+                if (!loggedContention)
+                {
+                    loggedContention = true;
+                    Log.WaitingForMigrationLock(logger, connection.DataSource);
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+            }
         }
     }
 
     async Task<SchemaVerificationResult> IStorageInstanceSchema.VerifySchemaAsync(Ct ct)
     {
+        await using var connection = await OpenConnectionAsync(ct);
+        return await VerifySchemaCoreAsync(connection, ct);
+    }
+
+    private async Task<SchemaVerificationResult> VerifySchemaCoreAsync(SqliteConnection connection, Ct ct)
+    {
         Log.VerifyingSchema(logger, "sqlite");
 
         var errors = new List<SchemaVerificationError>();
-
-        await using var connection = await OpenConnectionAsync(ct);
 
         // Expected tables and their required columns (name -> affinity/type hint)
         var expectedTables = new Dictionary<string, IReadOnlyList<(string Column, string TypeHint)>>

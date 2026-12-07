@@ -1,7 +1,10 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using System.Data;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Duende.Storage.IntegrationTests;
 using Duende.Storage.Internal;
@@ -43,6 +46,19 @@ internal sealed class MsSqlMigrationFixture(
     public uint RequiredVersion => 4u;
     public string SchemaName => schemaName;
     public IStorageInstanceSchema StorageInstanceSchema => storageInstanceSchema;
+
+    private readonly List<ServiceProvider> _additionalProviders = [];
+
+    public async Task<IStorageInstanceSchema> CreateAdditionalSchemaInstanceAsync(Ct ct)
+    {
+        var services = new ServiceCollection();
+        _ = services.AddLogging();
+        _ = services.AddStorageInternal(storage => storage.AddMsSql(_ => db.Connect, o => o.SchemaName = schemaName));
+        var additionalProvider = services.BuildServiceProvider();
+        _additionalProviders.Add(additionalProvider);
+        return await additionalProvider.GetRequiredService<IStorageInstanceSchemaFactory>().GetStorageInstanceSchema(ct);
+    }
+
     public IPartitionedStorageFactory PartitionedStorageFactory => provider.GetRequiredService<IPartitionedStorageFactory>();
     public ICrossPartitionStorageFactory CrossPartitionStorageFactory => provider.GetRequiredService<ICrossPartitionStorageFactory>();
 
@@ -181,6 +197,11 @@ internal sealed class MsSqlMigrationFixture(
 
     public async ValueTask DisposeAsync()
     {
+        foreach (var additionalProvider in _additionalProviders)
+        {
+            await additionalProvider.DisposeAsync();
+        }
+
         await provider.DisposeAsync();
 
         await using var connection = new SqlConnection(db.ConnectionString);
@@ -224,6 +245,88 @@ internal sealed class MsSqlMigrationFixture(
         // Intentionally not released back to the provisioner's pool: the database
         // stays checked out until DropAllAsync cleans it up at suite teardown,
         // matching the original migration fixture behaviour.
+    }
+
+    public async Task<IAsyncDisposable> HoldMigrationLockAsync(Ct ct)
+    {
+        var connection = new SqlConnection(db.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var resource = await ComputeMigrationLockResourceAsync(connection, ct);
+
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandTimeout = 0;
+            cmd.CommandText = """
+                DECLARE @result INT;
+                EXEC @result = sp_getapplock
+                   @Resource = @resource,
+                   @LockMode = N'Exclusive',
+                   @LockOwner = N'Session',
+                   @LockTimeout = -1;
+
+                IF @result < 0
+                BEGIN
+                  THROW 50000, 'Failed to acquire application lock for migration', 1;
+                END
+                """;
+            _ = cmd.Parameters.AddWithValue("@resource", resource);
+            _ = await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        return new MigrationLockHandle(connection, resource);
+    }
+
+    // Computed the same way MsSqlStorageEngine's own (private) lock-resource computation is: a
+    // SQL query against the database's own collation, so a test holding the lock "manually" uses
+    // the exact same resource name production code would for the same schema name, including the
+    // case-insensitive-database normalization.
+    private async Task<string> ComputeMigrationLockResourceAsync(SqlConnection connection, Ct ct)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandType = CommandType.Text;
+        cmd.CommandText = """
+            SELECT CASE
+                WHEN CONVERT(INT, COLLATIONPROPERTY(CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), N'Collation')), N'ComparisonStyle')) & 1 = 1
+                THEN UPPER(@schema)
+                ELSE @schema
+            END;
+            """;
+        _ = cmd.Parameters.AddWithValue("@schema", schemaName);
+        var normalizedSchema = (string)(await cmd.ExecuteScalarAsync(ct))!;
+
+        var resource = $"__schema_migration__:{normalizedSchema}";
+        if (resource.Length > 255)
+        {
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(resource));
+            resource = "__schema_migration__:" + Convert.ToHexString(hash);
+        }
+
+        return resource;
+    }
+
+    private sealed class MigrationLockHandle(SqlConnection connection, string resource) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await using (var cmd = connection.CreateCommand())
+            {
+                cmd.CommandText = "EXEC sp_releaseapplock @Resource = @resource, @LockOwner = N'Session'";
+                _ = cmd.Parameters.AddWithValue("@resource", resource);
+                try
+                {
+                    _ = await cmd.ExecuteNonQueryAsync(Ct.None);
+                }
+#pragma warning disable CA1031
+                catch (Exception)
+#pragma warning restore CA1031
+                {
+                    // Ignored: the connection dispose below ends the session, which releases the lock anyway.
+                }
+            }
+
+            await connection.DisposeAsync();
+        }
     }
 
     public async Task InsertLegacyLinkAsync(int poolId, int linkTypeId, int leftEntityTypeId, Guid leftEntityId, int rightEntityTypeId, Guid rightEntityId, Ct ct)

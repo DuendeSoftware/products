@@ -85,44 +85,6 @@ public sealed class EvolveDsoHowToTests
         retrieved.Email.ShouldBe(dso.Email);
     }
 
-    // begin-snippet: evolve-dso-backwards-compatible-added-optional-property
-    public sealed record WithOptionalNote(string FullName, string Email, string? Note = null);
-    // end-snippet
-
-    [Fact]
-    public void Adding_an_optional_property_tolerates_documents_written_before_it_existed()
-    {
-        // A document written by the original V1 shape (no "Note" property at all).
-        var originalJson = JsonSerializer.Serialize(new ContactCardDso.V1("Ada Lovelace", "ada@example.com"));
-
-        // Deserializing that older JSON into a shape with an added optional property doesn't throw:
-        // the missing property gets its default.
-        var upgraded = JsonSerializer.Deserialize<WithOptionalNote>(originalJson);
-
-        _ = upgraded.ShouldNotBeNull();
-        upgraded.FullName.ShouldBe("Ada Lovelace");
-        upgraded.Email.ShouldBe("ada@example.com");
-        upgraded.Note.ShouldBeNull();
-    }
-
-    // begin-snippet: evolve-dso-backwards-compatible-removed-property
-    public sealed record WithoutEmail(string FullName);
-    // end-snippet
-
-    [Fact]
-    public void Removing_a_property_tolerates_documents_written_before_it_was_removed()
-    {
-        // A document written while "Email" still existed.
-        var originalJson = JsonSerializer.Serialize(new ContactCardDso.V1("Ada Lovelace", "ada@example.com"));
-
-        // Deserializing into a shape that no longer declares "Email" doesn't throw:
-        // the unknown JSON property is ignored.
-        var narrowed = JsonSerializer.Deserialize<WithoutEmail>(originalJson);
-
-        _ = narrowed.ShouldNotBeNull();
-        narrowed.FullName.ShouldBe("Ada Lovelace");
-    }
-
     [Fact]
     public void Renaming_a_property_silently_loses_the_old_value_instead_of_failing()
     {

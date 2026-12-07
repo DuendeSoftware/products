@@ -84,6 +84,10 @@ public partial class MigrationTests
         // Only that one, specific SQLite failure is tolerated here: any exception on another engine,
         // or any other exception on SQLite, means something broke (e.g. a provider's version gate)
         // and must fail the test instead of being swallowed.
+        //
+        // This test reruns the script sequentially on one connection — it is not a test of several
+        // app instances racing each other. For that, see the Concurrent_migrate_* tests below, which
+        // run several independent IStorageInstanceSchema instances against the same database at once.
         await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct);
 
         var script = fixture.StorageInstanceSchema.BuildMigrationScript(DatabaseSchemaVersion.Zero);
@@ -105,6 +109,221 @@ public partial class MigrationTests
         var result = await fixture.StorageInstanceSchema.VerifySchemaAsync(_ct);
         result.IsValid.ShouldBeTrue();
         result.Errors.ShouldBeEmpty();
+    }
+
+    /// <summary>
+    /// How many independent <see cref="IStorageInstanceSchema"/> instances race against the same
+    /// database in the concurrent migration tests below. Each instance stands in for a separate
+    /// application instance starting up at the same time, with its own DI container and connections.
+    /// </summary>
+    private const int ConcurrentMigrationInstanceCount = 10;
+
+    [Fact]
+    public async Task Concurrent_migrate_calls_from_an_empty_database_all_succeed()
+    {
+        await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct);
+
+        var schemas = new List<IStorageInstanceSchema> { fixture.StorageInstanceSchema };
+        for (var i = 1; i < ConcurrentMigrationInstanceCount; i++)
+        {
+            schemas.Add(await fixture.CreateAdditionalSchemaInstanceAsync(_ct));
+        }
+
+        using var ready = new Barrier(schemas.Count);
+        var tasks = schemas.Select(schema => Task.Run(async () =>
+        {
+            ready.SignalAndWait(_ct);
+            await schema.MigrateAsync(_ct);
+        }, _ct)).ToArray();
+
+        var exception = await Record.ExceptionAsync(() => Task.WhenAll(tasks));
+        exception.ShouldBeNull(
+            $"All {ConcurrentMigrationInstanceCount} concurrent MigrateAsync calls against a fresh database must succeed: {exception}");
+
+        var version = await fixture.StorageInstanceSchema.CheckVersionAsync(_ct);
+        version.CurrentVersion.ShouldBe(fixture.RequiredVersion);
+        version.IsCompatible.ShouldBeTrue();
+
+        var result = await fixture.StorageInstanceSchema.VerifySchemaAsync(_ct);
+        result.IsValid.ShouldBeTrue();
+        result.Errors.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Concurrent_migrate_calls_from_a_partially_migrated_database_all_succeed()
+    {
+        // Seed the database at V1 rather than one step behind latest: later steps (e.g. SQLite's
+        // V004) can be pure version bumps with no DDL, so racing from one step behind latest would
+        // not exercise an unguarded ALTER TABLE at all. V1 guarantees every remaining step, including
+        // the ones with unguarded DDL (SQLite's V002/V003), still has to run during the race.
+        await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct);
+        await fixture.MigrateToAsync(1, _ct);
+
+        var versionBeforeRace = await fixture.StorageInstanceSchema.CheckVersionAsync(_ct);
+        versionBeforeRace.CurrentVersion.ShouldBe(1u,
+            "Before the race, the database must be at V1 with later steps still pending");
+
+        var schemas = new List<IStorageInstanceSchema> { fixture.StorageInstanceSchema };
+        for (var i = 1; i < ConcurrentMigrationInstanceCount; i++)
+        {
+            schemas.Add(await fixture.CreateAdditionalSchemaInstanceAsync(_ct));
+        }
+
+        using var ready = new Barrier(schemas.Count);
+        var tasks = schemas.Select(schema => Task.Run(async () =>
+        {
+            ready.SignalAndWait(_ct);
+            await schema.MigrateAsync(_ct);
+        }, _ct)).ToArray();
+
+        var exception = await Record.ExceptionAsync(() => Task.WhenAll(tasks));
+        exception.ShouldBeNull(
+            $"All {ConcurrentMigrationInstanceCount} concurrent MigrateAsync calls from a partially migrated database must succeed: {exception}");
+
+        var version = await fixture.StorageInstanceSchema.CheckVersionAsync(_ct);
+        version.CurrentVersion.ShouldBe(fixture.RequiredVersion);
+        version.IsCompatible.ShouldBeTrue();
+
+        var result = await fixture.StorageInstanceSchema.VerifySchemaAsync(_ct);
+        result.IsValid.ShouldBeTrue();
+        result.Errors.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Migrate_call_blocked_on_the_lock_waits_until_the_lock_is_released_then_succeeds()
+    {
+        // Seed the database at V1, one step behind latest, so the second MigrateAsync call below
+        // actually has something to migrate and so takes the lock: with double-checked locking, a
+        // MigrateAsync call against an already-current schema verifies without ever taking the
+        // lock, so it would never be blocked by a lock someone else holds. Then hold the lock
+        // externally on a raw connection, simulating another instance's MigrateAsync run still in
+        // progress.
+        await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct);
+        await fixture.MigrateToAsync(1, _ct);
+
+        var heldLock = await fixture.HoldMigrationLockAsync(_ct);
+
+        var additionalSchema = await fixture.CreateAdditionalSchemaInstanceAsync(_ct);
+        var migrateTask = additionalSchema.MigrateAsync(_ct);
+
+        // Prove the second MigrateAsync is actually blocked waiting for the lock, not just fast:
+        // with nothing scheduled to cancel it and nobody releasing the lock yet, it must still be
+        // running after a few seconds.
+        var completedEarly = await Task.WhenAny(migrateTask, Task.Delay(TimeSpan.FromSeconds(2), _ct));
+        completedEarly.ShouldNotBe(migrateTask,
+            "MigrateAsync must still be waiting for the lock a held lock blocks, not have completed already.");
+
+        // Releasing the lock must let the waiter through and finish successfully.
+        await heldLock.DisposeAsync();
+        await migrateTask.WaitAsync(TimeSpan.FromSeconds(30), _ct);
+
+        var version = await fixture.StorageInstanceSchema.CheckVersionAsync(_ct);
+        version.IsCompatible.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Migrate_call_blocked_on_the_lock_honors_cancellation()
+    {
+        // Seed the database at V1, one step behind latest, so the second MigrateAsync call below
+        // actually has something to migrate and so takes the lock: with double-checked locking, a
+        // MigrateAsync call against an already-current schema verifies without ever taking the
+        // lock, so it would never be blocked by a lock someone else holds. Then hold the lock
+        // externally on a raw connection, simulating another instance's MigrateAsync run still in
+        // progress. A second MigrateAsync call, with a ct that is NOT yet scheduled to
+        // cancel, must still be blocked waiting for the lock a few seconds in (proving it actually
+        // is waiting on the lock, not racing past it some other way); only then is ct cancelled,
+        // and the call must give up waiting for the lock instead of waiting forever. The lock
+        // holder must be completely unaffected throughout (it only lets go when this test disposes
+        // the handle), and a later, fresh MigrateAsync call must still succeed once it does.
+        await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct);
+        await fixture.MigrateToAsync(1, _ct);
+
+        var heldLock = await fixture.HoldMigrationLockAsync(_ct);
+
+        var additionalSchema = await fixture.CreateAdditionalSchemaInstanceAsync(_ct);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
+        var migrateTask = additionalSchema.MigrateAsync(cts.Token);
+
+        // Prove the call is actually blocked on the lock before cancelling it: nothing has asked
+        // it to cancel yet, and nobody has released the lock, so it must not have completed.
+        var completedEarly = await Task.WhenAny(migrateTask, Task.Delay(TimeSpan.FromSeconds(2), _ct));
+        completedEarly.ShouldNotBe(migrateTask,
+            "MigrateAsync must still be waiting for the lock at this point, not have completed or failed already.");
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        await cts.CancelAsync();
+        var exception = await Record.ExceptionAsync(() => migrateTask);
+        stopwatch.Stop();
+
+        _ = exception.ShouldBeAssignableTo<OperationCanceledException>();
+        stopwatch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(10),
+            "MigrateAsync must give up waiting for the lock promptly once ct is cancelled, not after some unrelated, much longer timeout.");
+
+        // The lock holder must still be able to complete afterwards: cancelling the waiter must not
+        // have corrupted or released the lock out from under it.
+        await heldLock.DisposeAsync();
+
+        // Proves the cancelled waiter didn't leak the lock (for example by leaving a Session-owned
+        // lock stuck on a pooled connection some future caller could check out): a fresh
+        // MigrateAsync call, from yet another independent instance, must complete promptly now
+        // that the real holder released the lock, not hang waiting on something the cancelled
+        // waiter left behind.
+        var freshSchema = await fixture.CreateAdditionalSchemaInstanceAsync(_ct);
+        await freshSchema.MigrateAsync(_ct).WaitAsync(TimeSpan.FromSeconds(30), _ct);
+
+        var version = await fixture.StorageInstanceSchema.CheckVersionAsync(_ct);
+        version.IsCompatible.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task migrate_against_an_already_current_schema_completes_while_another_session_holds_the_lock()
+    {
+        // Double-checked locking: a MigrateAsync call against a schema already at the required
+        // version verifies and returns WITHOUT ever taking the migration lock, so it must
+        // complete quickly even while another session holds that lock - unlike the
+        // Migrate_call_blocked_on_the_lock_* tests above, which deliberately leave the schema
+        // behind so their MigrateAsync call DOES take (and wait for) the lock.
+        await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct);
+        await fixture.StorageInstanceSchema.MigrateAsync(_ct);
+
+        var heldLock = await fixture.HoldMigrationLockAsync(_ct);
+        try
+        {
+            var additionalSchema = await fixture.CreateAdditionalSchemaInstanceAsync(_ct);
+            await additionalSchema.MigrateAsync(_ct).WaitAsync(TimeSpan.FromSeconds(10), _ct);
+
+            var version = await additionalSchema.CheckVersionAsync(_ct);
+            version.IsCompatible.ShouldBeTrue();
+        }
+        finally
+        {
+            await heldLock.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task when_a_migration_holding_the_lock_fails_expect_the_next_instance_to_get_the_lock()
+    {
+        // Seeds the database at V1 (one step behind latest) rather than resetting a fully
+        // migrated schema's stored version, so the later MigrateAsync call below genuinely has
+        // something to migrate and so takes the lock (with double-checked locking, a MigrateAsync
+        // call against an already-current schema verifies WITHOUT the lock - see the test above -
+        // so there would be nothing to make fail "under the lock" that way). Then drops the table
+        // V2's own step needs (outbox_subscriber_queue, added by V1 but altered by V2), so the
+        // migration step genuinely fails while the lock is held, on every provider, rather than
+        // being skipped as an idempotent no-op the way rerunning an already-applied step normally
+        // is.
+        await using var fixture = await MigrationFixtureFactory.CreateAsync(_ct);
+        await fixture.MigrateToAsync(1, _ct);
+        await fixture.ExecuteSqlAsync("DROP TABLE outbox_subscriber_queue", _ct);
+
+        var exception = await Record.ExceptionAsync(() => fixture.StorageInstanceSchema.MigrateAsync(_ct));
+        _ = exception.ShouldNotBeNull("The migration step must genuinely fail while the lock is held.");
+
+        // Proves the failed run didn't leak the lock: a fresh attempt to hold it directly must
+        // succeed promptly, not hang waiting on something the failed run left behind.
+        var heldLock = await fixture.HoldMigrationLockAsync(_ct).WaitAsync(TimeSpan.FromSeconds(10), _ct);
+        await heldLock.DisposeAsync();
     }
 
     [Fact]

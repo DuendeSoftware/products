@@ -12,12 +12,22 @@ namespace Duende.Storage.Oracle;
 
 internal sealed class OracleMigrationFixtureFactory(AspireFixture aspire) : IMigrationFixtureFactory
 {
-    public async Task<IMigrationFixture> CreateAsync(Ct ct, Action<IServiceCollection>? configureServices = null)
+    public async Task<IMigrationFixture> CreateAsync(Ct ct, Action<IServiceCollection>? configureServices = null) =>
+        await CreateAsync(aspire, grantDbmsLock: true, configureServices, ct);
+
+    /// <summary>
+    /// Creates a fixture for a fresh Oracle user that was never granted EXECUTE on SYS.DBMS_LOCK,
+    /// for the test proving MigrateAsync's clear error message when that grant is missing.
+    /// </summary>
+    internal static Task<IMigrationFixture> CreateWithoutDbmsLockGrantAsync(AspireFixture aspire, Ct ct) =>
+        CreateAsync(aspire, grantDbmsLock: false, configureServices: null, ct);
+
+    private static async Task<IMigrationFixture> CreateAsync(AspireFixture aspire, bool grantDbmsLock, Action<IServiceCollection>? configureServices, Ct ct)
     {
         // Each migration test gets its own fresh Oracle user (schema), independent of
         // the shared provisioner's pool, so the storage writes into that user's own
         // schema (no SchemaName option required) and the schema is guaranteed unmigrated.
-        var (connectionString, user) = await OracleTestDatabaseProvisioner.CreateFreshUserAsync(aspire.ServerConnectionString, ct);
+        var (connectionString, user) = await OracleTestDatabaseProvisioner.CreateFreshUserAsync(aspire.ServerConnectionString, ct, grantDbmsLock);
 
         var services = new ServiceCollection();
         _ = services.AddLogging();
@@ -41,6 +51,20 @@ internal sealed class OracleMigrationFixture(
     public uint RequiredVersion => 4u;
     public string SchemaName => user;
     public IStorageInstanceSchema StorageInstanceSchema => storageInstanceSchema;
+
+    private readonly List<ServiceProvider> _additionalProviders = [];
+
+    public async Task<IStorageInstanceSchema> CreateAdditionalSchemaInstanceAsync(Ct ct)
+    {
+        var services = new ServiceCollection();
+        _ = services.AddLogging();
+        _ = services.AddKeyedSingleton<CreateOracleConnection>("migration-test", () => new OracleConnection(connectionString));
+        _ = services.AddStorageInternal(storage => storage.AddOracle(sp => sp.GetRequiredKeyedService<CreateOracleConnection>("migration-test"), _ => { }));
+        var additionalProvider = services.BuildServiceProvider();
+        _additionalProviders.Add(additionalProvider);
+        return await additionalProvider.GetRequiredService<IStorageInstanceSchemaFactory>().GetStorageInstanceSchema(ct);
+    }
+
     public IPartitionedStorageFactory PartitionedStorageFactory => provider.GetRequiredService<IPartitionedStorageFactory>();
     public ICrossPartitionStorageFactory CrossPartitionStorageFactory => provider.GetRequiredService<ICrossPartitionStorageFactory>();
 
@@ -158,6 +182,11 @@ internal sealed class OracleMigrationFixture(
 
     public async ValueTask DisposeAsync()
     {
+        foreach (var additionalProvider in _additionalProviders)
+        {
+            await additionalProvider.DisposeAsync();
+        }
+
         await provider.DisposeAsync();
 
         try
@@ -198,6 +227,74 @@ internal sealed class OracleMigrationFixture(
         if (last.Length > 0)
         {
             yield return last;
+        }
+    }
+
+    public async Task<IAsyncDisposable> HoldMigrationLockAsync(Ct ct)
+    {
+        var connection = new OracleConnection(connectionString);
+        await connection.OpenAsync(ct);
+
+        // Mirrors OracleStorageEngine's own lock name computation exactly: SchemaName is unset for
+        // this fixture (OracleMigrationFixtureFactory registers AddOracle with no SchemaName), so
+        // the engine resolves the schema to the connecting user's own name.
+        var lockName = "DUENDE_STORAGE_MIGRATION:" + user.ToUpperInvariant();
+
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.BindByName = true;
+            cmd.CommandTimeout = 0;
+            cmd.CommandText = """
+                DECLARE
+                  v_handle VARCHAR2(128);
+                  v_result INTEGER;
+                BEGIN
+                  DBMS_LOCK.ALLOCATE_UNIQUE_AUTONOMOUS(:lock_name, v_handle);
+                  v_result := DBMS_LOCK.REQUEST(
+                    lockhandle => v_handle,
+                    lockmode => DBMS_LOCK.X_MODE,
+                    timeout => DBMS_LOCK.MAXWAIT,
+                    release_on_commit => FALSE);
+                  IF v_result NOT IN (0, 4) THEN
+                    RAISE_APPLICATION_ERROR(-20000, 'DBMS_LOCK.REQUEST returned ' || v_result);
+                  END IF;
+                END;
+                """;
+            _ = cmd.Parameters.Add(new OracleParameter("lock_name", OracleDbType.Varchar2) { Value = lockName });
+            _ = await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        return new MigrationLockHandle(connection, lockName);
+    }
+
+    private sealed class MigrationLockHandle(OracleConnection connection, string lockName) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await using var cmd = connection.CreateCommand();
+                cmd.BindByName = true;
+                cmd.CommandText = """
+                    DECLARE
+                      v_handle VARCHAR2(128);
+                      v_result INTEGER;
+                    BEGIN
+                      DBMS_LOCK.ALLOCATE_UNIQUE_AUTONOMOUS(:lock_name, v_handle);
+                      v_result := DBMS_LOCK.RELEASE(v_handle);
+                    END;
+                    """;
+                _ = cmd.Parameters.Add(new OracleParameter("lock_name", OracleDbType.Varchar2) { Value = lockName });
+                _ = await cmd.ExecuteNonQueryAsync(Ct.None);
+            }
+#pragma warning disable CA1031
+            catch (Exception)
+#pragma warning restore CA1031
+            {
+                // Ignored: the connection dispose below ends the session, which releases the lock anyway.
+            }
+
+            await connection.DisposeAsync();
         }
     }
 

@@ -40,6 +40,21 @@ internal sealed class PostgreSqlMigrationFixture(
     public uint RequiredVersion => 4u;
     public string SchemaName => schemaName;
     public IStorageInstanceSchema StorageInstanceSchema => storageInstanceSchema;
+
+    private readonly List<ServiceProvider> _additionalProviders = [];
+
+    public async Task<IStorageInstanceSchema> CreateAdditionalSchemaInstanceAsync(Ct ct)
+    {
+        var services = new ServiceCollection();
+        _ = services.AddLogging();
+        _ = services.AddStorageInternal(storage => storage.AddPostgreSql(
+            _ => db.DataSource,
+            o => o.SchemaName = schemaName));
+        var additionalProvider = services.BuildServiceProvider();
+        _additionalProviders.Add(additionalProvider);
+        return await additionalProvider.GetRequiredService<IStorageInstanceSchemaFactory>().GetStorageInstanceSchema(ct);
+    }
+
     public IPartitionedStorageFactory PartitionedStorageFactory => provider.GetRequiredService<IPartitionedStorageFactory>();
     public ICrossPartitionStorageFactory CrossPartitionStorageFactory => provider.GetRequiredService<ICrossPartitionStorageFactory>();
 
@@ -128,6 +143,11 @@ internal sealed class PostgreSqlMigrationFixture(
 
     public async ValueTask DisposeAsync()
     {
+        foreach (var additionalProvider in _additionalProviders)
+        {
+            await additionalProvider.DisposeAsync();
+        }
+
         await provider.DisposeAsync();
 
         var dropCommand = db.DataSource.CreateCommand("DROP SCHEMA IF EXISTS \"" + schemaName + "\" CASCADE");
@@ -138,6 +158,53 @@ internal sealed class PostgreSqlMigrationFixture(
         // matching the original migration fixture behaviour. Only the owned
         // NpgsqlDataSource is disposed here.
         await db.DataSource.DisposeAsync();
+    }
+
+    public async Task<IAsyncDisposable> HoldMigrationLockAsync(Ct ct)
+    {
+        // Pooled, for the same reason PostgreSqlStorageEngine's own lock connection is:
+        // NpgsqlDataSource.ConnectionString strips the password once used, so there is no
+        // credential-complete connection string available here to build an unpooled connection
+        // from. See PostgreSqlStorageEngine.MigrationLockKey's doc comment for the full reasoning.
+        var connection = await db.DataSource.OpenConnectionAsync(ct);
+
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandTimeout = 0;
+            cmd.CommandText = "SELECT pg_advisory_lock(hashtextextended($1, 0))";
+            _ = cmd.Parameters.AddWithValue(MigrationLockKey);
+            _ = await cmd.ExecuteScalarAsync(ct);
+        }
+
+        return new MigrationLockHandle(connection, MigrationLockKey);
+    }
+
+    // Must match PostgreSqlStorageEngine's own private MigrationLockKey computation exactly.
+    // The engine lowercases SchemaName; the fixture's own schemaName is already lowercase.
+    private string MigrationLockKey => $"duende_storage_migration:{schemaName}";
+
+    private sealed class MigrationLockHandle(NpgsqlConnection connection, string key) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await using (var cmd = connection.CreateCommand())
+            {
+                cmd.CommandText = "SELECT pg_advisory_unlock(hashtextextended($1, 0))";
+                _ = cmd.Parameters.AddWithValue(key);
+                try
+                {
+                    _ = await cmd.ExecuteScalarAsync(Ct.None);
+                }
+#pragma warning disable CA1031
+                catch (Exception)
+#pragma warning restore CA1031
+                {
+                    // Ignored: the connection dispose below ends the session, which releases the lock anyway.
+                }
+            }
+
+            await connection.DisposeAsync();
+        }
     }
 
     public async Task InsertLegacyLinkAsync(int poolId, int linkTypeId, int leftEntityTypeId, Guid leftEntityId, int rightEntityTypeId, Guid rightEntityId, Ct ct)

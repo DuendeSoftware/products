@@ -3,6 +3,7 @@
 
 using System.Data;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Duende.Storage.Internal;
@@ -19,6 +20,7 @@ using Duende.Storage.Internal.Querying.Sorting;
 using Duende.Storage.Schema;
 using Microsoft.Extensions.Logging;
 using Oracle.ManagedDataAccess.Client;
+using Oracle.ManagedDataAccess.Types;
 using OutboxEventId = Duende.Storage.Internal.Outbox.OutboxEventId;
 using OutboxEventName = Duende.Storage.Internal.Outbox.OutboxEventName;
 using SubscriberName = Duende.Storage.Internal.Outbox.SubscriberName;
@@ -139,11 +141,14 @@ internal sealed class OracleStorageEngine(
 
     async Task<CheckSchemaVersionResult> IStorageInstanceSchema.CheckVersionAsync(Ct ct)
     {
-        Log.CheckingSchemaVersion(logger);
-
         await using var connection = await OpenConnectionAsync(ct, configureSession: false);
         var schema = await ResolveSchemaAsync(connection, ct);
-        var prefix = SchemaPrefix(schema);
+        return await CheckVersionCoreAsync(connection, SchemaPrefix(schema), ct);
+    }
+
+    private async Task<CheckSchemaVersionResult> CheckVersionCoreAsync(OracleConnection connection, string prefix, Ct ct)
+    {
+        Log.CheckingSchemaVersion(logger);
 
         await using var cmd = connection.CreateCommand();
         cmd.CommandType = CommandType.Text;
@@ -171,52 +176,437 @@ internal sealed class OracleStorageEngine(
         }
     }
 
+    /// <summary>
+    /// The DBMS_LOCK lock name for a schema's migration lock. DBMS_LOCK lock names are limited to
+    /// 128 bytes, and names starting with "ORA$" are reserved for Oracle's own use, so this uses a
+    /// different, Storage-specific prefix. Including the resolved schema means two different
+    /// Storage schemas in the same Oracle database get their own lock and migrate independently
+    /// instead of serializing on one name. If the combined name would exceed the 128-byte limit (an
+    /// unusually long schema name), a stable SHA-256 hash of the full name is used instead, keeping
+    /// the lock name deterministic and within the limit regardless of schema name length.
+    /// </summary>
+    private static string MigrationLockName(string schema)
+    {
+        const string prefix = "DUENDE_STORAGE_MIGRATION:";
+        var name = prefix + schema;
+        if (Encoding.UTF8.GetByteCount(name) <= 128)
+        {
+            return name;
+        }
+
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(name));
+        return prefix + Convert.ToHexString(hash);
+    }
+
+    /// <summary>
+    /// Returns whether an OracleException is the PL/SQL compilation error ODP.NET reports when the
+    /// connected user has no EXECUTE grant on SYS.DBMS_LOCK: Oracle surfaces this as ORA-06550 (the
+    /// generic "line/column" PL/SQL compile error) wrapping PLS-00201 ("identifier 'DBMS_LOCK' must
+    /// be declared"), since the package reference in the anonymous block below can't even resolve.
+    /// </summary>
+    private static bool IsMissingDbmsLockGrant(OracleException ex) =>
+        ex.Number == 6550 &&
+        ex.Message.Contains("PLS-00201", StringComparison.Ordinal) &&
+        ex.Message.Contains("DBMS_LOCK", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<InvalidOperationException> MissingDbmsLockGrantExceptionAsync(OracleConnection connection, OracleException inner, Ct ct)
+    {
+        var quotedUser = await ResolveConnectedUserForErrorAsync(connection, ct);
+        return new InvalidOperationException(
+            $"""
+            Migrating this Oracle schema requires EXECUTE on SYS.DBMS_LOCK, which the connected user ({quotedUser}) does not have. Grant it, connected as a privileged (DBA) user:
+
+                GRANT EXECUTE ON SYS.DBMS_LOCK TO {quotedUser};
+
+            Consider migrating with a dedicated user that has this grant, for example by running migrations from the Duende CLI ('duende storage migrate'), rather than granting it to the account your application uses to serve requests day to day.
+            """,
+            inner);
+    }
+
+    /// <summary>
+    /// Resolves the actual connected database user for the missing-DBMS_LOCK-grant error message
+    /// above - deliberately the connection's own user, not the resolved schema (SchemaPrefix),
+    /// since a connection can migrate a schema that differs from the user it connects as (for
+    /// example a DBA-ish migration user targeting an application's own schema). Tries, in order:
+    /// a live `SELECT USER FROM DUAL` on the same connection (correct for every authentication
+    /// mode, including tokens/wallets where there is no connection-string credential to read);
+    /// then OracleConnectionStringBuilder(UserID) parsed from the connection's own
+    /// (post-open-safe, password-stripped) ConnectionString, in case the query itself is what's
+    /// unusable right now; then a placeholder if neither is available. Quoted the same way every
+    /// other schema-qualified reference in this engine is, via Dialect.QuoteIdentifier.
+    /// </summary>
+    private static async Task<string> ResolveConnectedUserForErrorAsync(OracleConnection connection, Ct ct)
+    {
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandType = CommandType.Text;
+            cmd.CommandText = "SELECT USER FROM DUAL";
+            var user = await cmd.ExecuteScalarAsync(ct) as string;
+            if (!string.IsNullOrEmpty(user))
+            {
+                return Dialect.QuoteIdentifier(user);
+            }
+        }
+#pragma warning disable CA1031 // Best-effort: this is for an error message only, any failure
+        // here (including the connection being unusable right now, which is plausible given
+        // we're already handling a PL/SQL compile error) falls through to the next fallback.
+        catch (Exception)
+        {
+            // Intentionally ignored - see the comment above.
+        }
+#pragma warning restore CA1031
+
+        try
+        {
+            var userId = new OracleConnectionStringBuilder(connection.ConnectionString).UserID;
+            if (!string.IsNullOrEmpty(userId))
+            {
+                return Dialect.QuoteIdentifier(userId);
+            }
+        }
+#pragma warning disable CA1031 // Best-effort, same reasoning as above.
+        catch (Exception)
+        {
+            // Intentionally ignored - see the comment above.
+        }
+#pragma warning restore CA1031
+
+        return "<user>";
+    }
+
+    /// <summary>
+    /// Acquires this schema's migration lock for the whole run, on the same connection the version
+    /// read, every migration step, and verification run on afterwards.
+    ///
+    /// DBMS_LOCK.ALLOCATE_UNIQUE_AUTONOMOUS maps the lock name to a handle inside its own
+    /// autonomous transaction, so it never commits (or is affected by) anything already pending on
+    /// this session; it's available since Oracle 12.2, which every Oracle version this product
+    /// supports postdates. DBMS_LOCK.REQUEST then takes the lock in exclusive mode with
+    /// release_on_commit FALSE: Oracle DDL (every migration step) implicitly commits, and
+    /// release_on_commit TRUE would release the lock after the very first step's CREATE/ALTER
+    /// TABLE, defeating the entire point of holding it for the whole run. Because the lock survives
+    /// commits this way, the version read and every migration step run on this same connection.
+    /// Verification also runs on this same connection, before the lock is released below.
+    ///
+    /// DBMS_LOCK.MAXWAIT as the timeout means wait indefinitely, matching the "wait for ct, not a
+    /// timer" design the other providers use; the command's own CommandTimeout is set to 0
+    /// (infinite) too, so a 30-second default doesn't cut that wait short before ct does. ODP.NET's
+    /// managed provider cancels the pending command (sends a break/cancel to the server) when ct
+    /// fires, which interrupts a blocked REQUEST.
+    ///
+    /// Tries a non-blocking REQUEST (timeout 0) first: if granted immediately (0 or 4), returns
+    /// with no log noise, which is the common, uncontended case. Only if that times out (result
+    /// 1, meaning another session currently holds the lock) does this log once at Information
+    /// before falling back to the indefinite MAXWAIT wait.
+    /// </summary>
+    private async Task AcquireMigrationLockAsync(OracleConnection connection, string schema, Ct ct)
+    {
+        var tryResult = await RequestLockAsync(connection, schema, "0", ct);
+        if (tryResult is 0 or 4)
+        {
+            return;
+        }
+
+        if (tryResult != 1)
+        {
+            ThrowForUnexpectedRequestResult(tryResult);
+        }
+
+        Log.WaitingForMigrationLock(logger, schema);
+
+        var result = await RequestLockAsync(connection, schema, "DBMS_LOCK.MAXWAIT", ct);
+        if (result is not (0 or 4))
+        {
+            ThrowForUnexpectedRequestResult(result);
+        }
+    }
+
+    /// <summary>
+    /// Runs one DBMS_LOCK.REQUEST attempt with the given timeout expression (a literal, either
+    /// "0" for a non-blocking try or "DBMS_LOCK.MAXWAIT" for an indefinite wait - interpolated
+    /// directly since it is always one of these two engine-controlled constants, never anything
+    /// derived from input).
+    /// </summary>
+    private async Task<int> RequestLockAsync(OracleConnection connection, string schema, string timeoutExpression, Ct ct)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandType = CommandType.Text;
+        cmd.BindByName = true;
+        cmd.CommandTimeout = 0;
+        cmd.CommandText = $"""
+            DECLARE
+              v_handle VARCHAR2(128);
+              v_result INTEGER;
+            BEGIN
+              DBMS_LOCK.ALLOCATE_UNIQUE_AUTONOMOUS(:lock_name, v_handle);
+              v_result := DBMS_LOCK.REQUEST(
+                lockhandle => v_handle,
+                lockmode => DBMS_LOCK.X_MODE,
+                timeout => {timeoutExpression},
+                release_on_commit => FALSE);
+              :result := v_result;
+            END;
+            """;
+        _ = cmd.Parameters.Add(new OracleParameter("lock_name", OracleDbType.Varchar2) { Value = MigrationLockName(schema) });
+        var resultParam = new OracleParameter("result", OracleDbType.Int32) { Direction = ParameterDirection.Output };
+        _ = cmd.Parameters.Add(resultParam);
+
+        Log.ExecutingSql(logger, cmd.CommandText);
+
+        try
+        {
+            _ = await cmd.ExecuteNonQueryAsync(ct);
+        }
+        catch (OracleException ex) when (IsMissingDbmsLockGrant(ex))
+        {
+            throw await MissingDbmsLockGrantExceptionAsync(connection, ex, ct);
+        }
+
+        return ReadInt32Result(resultParam);
+    }
+
+    private static void ThrowForUnexpectedRequestResult(int result) =>
+        throw result switch
+        {
+            1 => new InvalidOperationException(
+                "Timed out waiting for the Oracle migration lock (DBMS_LOCK.REQUEST returned 1). This should not happen with DBMS_LOCK.MAXWAIT as the timeout."),
+            2 => new InvalidOperationException(
+                "A deadlock was detected while waiting for the Oracle migration lock (DBMS_LOCK.REQUEST returned 2)."),
+            3 => new InvalidOperationException(
+                "DBMS_LOCK.REQUEST reported a parameter error acquiring the Oracle migration lock (returned 3)."),
+            5 => new InvalidOperationException(
+                "DBMS_LOCK.REQUEST reported an illegal lock handle acquiring the Oracle migration lock (returned 5)."),
+            _ => new InvalidOperationException(
+                $"DBMS_LOCK.REQUEST returned an unexpected result ({result}) acquiring the Oracle migration lock."),
+        };
+
+    /// <summary>
+    /// ODP.NET returns a PL/SQL INTEGER OUT bind as an OracleDecimal, not a type IConvertible
+    /// (and so Convert.ToInt32) handles directly.
+    /// </summary>
+    private static int ReadInt32Result(OracleParameter parameter) =>
+        parameter.Value is OracleDecimal oracleDecimal
+            ? oracleDecimal.ToInt32()
+            : Convert.ToInt32(parameter.Value, CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Releases this schema's migration lock. The release itself is the guarantee against
+    /// leaking the lock, not something best-effort to fall back from: it runs with Ct.None
+    /// (not the caller's, possibly cancelled, ct) and a bounded 30-second CommandTimeout of its
+    /// own, so a wedged connection can't hang it forever either. DBMS_LOCK.RELEASE's own result
+    /// is checked, and both 0 (released) and 4 (this session never held the lock - for example
+    /// ct was cancelled while REQUEST was still in flight, before its grant reached this
+    /// method) are treated as confirmed: either way there is nothing left to leak. Only a
+    /// result this code doesn't recognize, or the release call itself throwing (any exception
+    /// type, not just OracleException), is a real failure the caller must fall back from
+    /// (evicting the connection from the pool); this method never lets an exception escape it,
+    /// so it can safely be awaited from a finally block without risking replacing whatever
+    /// exception is already propagating there.
+    /// </summary>
+    private async Task<bool> ReleaseMigrationLockAsync(OracleConnection connection, string schema)
+    {
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandType = CommandType.Text;
+            cmd.BindByName = true;
+            cmd.CommandTimeout = 30;
+            cmd.CommandText = """
+                DECLARE
+                  v_handle VARCHAR2(128);
+                  v_result INTEGER;
+                BEGIN
+                  DBMS_LOCK.ALLOCATE_UNIQUE_AUTONOMOUS(:lock_name, v_handle);
+                  v_result := DBMS_LOCK.RELEASE(v_handle);
+                  :result := v_result;
+                END;
+                """;
+            _ = cmd.Parameters.Add(new OracleParameter("lock_name", OracleDbType.Varchar2) { Value = MigrationLockName(schema) });
+            var resultParam = new OracleParameter("result", OracleDbType.Int32) { Direction = ParameterDirection.Output };
+            _ = cmd.Parameters.Add(resultParam);
+            Log.ExecutingSql(logger, cmd.CommandText);
+            _ = await cmd.ExecuteNonQueryAsync(Ct.None);
+
+            var result = ReadInt32Result(resultParam);
+            if (result is 0 or 4)
+            {
+                return true;
+            }
+
+            Log.FailedToReleaseMigrationLock(logger, result);
+            return false;
+        }
+        catch (OracleException ex)
+        {
+            Log.FailedToReleaseMigrationLock(logger, ex.Number);
+            return false;
+        }
+#pragma warning disable CA1031 // By design: this method must never let any exception escape
+        // (command creation, parameter setup, execution or result conversion could all throw
+        // something other than OracleException), since callers rely on it being safe to await
+        // unconditionally from a finally block.
+        catch (Exception ex)
+        {
+            Log.UnexpectedErrorReleasingMigrationLock(logger, ex);
+            return false;
+        }
+#pragma warning restore CA1031
+    }
+
     async Task IStorageInstanceSchema.MigrateAsync(Ct ct)
+    {
+        try
+        {
+            await MigrateCoreAsync(ct);
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            // Normalizes whatever exception type the driver throws when a blocked command is
+            // cancelled (for example an OracleException wrapping the cancellation) to
+            // OperationCanceledException, so callers can handle "this run was cancelled" the same
+            // way regardless of which step (the lock wait, a script, or verification) was in
+            // progress when ct fired.
+            throw new OperationCanceledException("The migration was cancelled.", ex, ct);
+        }
+    }
+
+    private async Task MigrateCoreAsync(Ct ct)
     {
         var schemaConfigured = options.SchemaName?.ToUpperInvariant() ?? "";
         Log.MigratingSchema(logger, schemaConfigured);
 
-        var versionResult = await ((IStorageInstanceSchema)this).CheckVersionAsync(ct);
-        var currentVersion = new DatabaseSchemaVersion((int)versionResult.CurrentVersion);
-
+        // This connection stays pooled, like every other connection this engine opens: the
+        // app's own CreateOracleConnection factory can carry configuration a connection string
+        // alone cannot reproduce (token-based authentication, wallet/credential settings applied
+        // to the OracleConnection object itself), so rebuilding an "equivalent" unpooled
+        // connection from ConnectionString would silently drop that configuration. The
+        // guarantee against leaking a DBMS_LOCK session lock back into the pool is the explicit
+        // release below (see ReleaseMigrationLockAsync's own doc comment); eviction from the
+        // pool (OracleConnection.ClearPool) only runs as a fallback when that release attempt
+        // itself fails unexpectedly - confirmed by a live test (see the finally block below) to
+        // actually evict the connection in that case, not just release it best-effort.
         await using var connection = await OpenConnectionAsync(ct);
         var schema = await ResolveSchemaAsync(connection, ct);
         var prefix = SchemaPrefix(schema);
 
-        var scripts = MigrationScriptLoader.GetScripts(typeof(OracleStorageEngine).Assembly, currentVersion, prefix).ToList();
-
-        foreach (var (targetVersion, statements) in scripts)
+        // Double-checked locking: read the version without the lock first. If the schema is
+        // already at the required version, verify and return without ever taking the lock - so
+        // an account that only ever finds an up-to-date schema (the common case, every instance
+        // after the first) never needs EXECUTE on SYS.DBMS_LOCK at all; only an account that
+        // actually migrates something needs that grant (for example the Duende CLI user doing a
+        // deploy-time migration). See MsSqlStorageEngine.MigrateCoreAsync's copy of this comment
+        // for the fuller reasoning (applies equally here); if behind OR ahead of the required
+        // version, fall through to the locked path below, which re-reads the version under the
+        // lock before deciding what (if anything) to do, unchanged from before for both cases.
+        var initialVersionResult = await CheckVersionCoreAsync(connection, prefix, ct);
+        if (initialVersionResult.CurrentVersion == initialVersionResult.RequiredVersion)
         {
-            Log.ExecutingMigrationStep(logger, currentVersion.Value, targetVersion);
-
-            try
+            var initialVerifyResult = await VerifySchemaCoreAsync(connection, schema, ct);
+            if (!initialVerifyResult.IsValid)
             {
-                foreach (var statement in statements)
-                {
-                    await using var stepCmd = connection.CreateCommand();
-                    stepCmd.CommandType = CommandType.Text;
-                    stepCmd.CommandText = statement;
-                    Log.ExecutingSql(logger, stepCmd.CommandText);
-                    _ = await stepCmd.ExecuteNonQueryAsync(ct);
-                }
+                var initialErrors = string.Join("; ", initialVerifyResult.Errors.Select(e => e.ErrorMessage));
+                throw new InvalidOperationException($"Schema verification failed after migration: {initialErrors}");
+            }
 
-                // Explicit commit after each migration script (DDL auto-commits but DML does not)
-                await using var commitCmd = connection.CreateCommand();
-                commitCmd.CommandText = "COMMIT";
-                _ = await commitCmd.ExecuteNonQueryAsync(ct);
-            }
-            catch (OracleException e)
-            {
-                Log.ErrorWhileCreatingSchema(logger, e);
-                throw;
-            }
+            return;
         }
 
-        var verifyResult = await ((IStorageInstanceSchema)this).VerifySchemaAsync(ct);
-        if (!verifyResult.IsValid)
+        // Set before the acquire call, not after: a cancellation can arrive on the client after
+        // DBMS_LOCK.REQUEST has already granted the lock server-side but before the result
+        // reaches this method, so "we started trying to acquire it" is the only safe signal for
+        // "treat the lock as possibly held" in the finally below, not "we observed success".
+        var lockMayBeHeld = false;
+
+        try
         {
-            var errors = string.Join("; ", verifyResult.Errors.Select(e => e.ErrorMessage));
-            throw new InvalidOperationException($"Schema verification failed after migration: {errors}");
+            lockMayBeHeld = true;
+            await AcquireMigrationLockAsync(connection, schema, ct);
+
+            var versionResult = await CheckVersionCoreAsync(connection, prefix, ct);
+            var currentVersion = new DatabaseSchemaVersion((int)versionResult.CurrentVersion);
+
+            var scripts = MigrationScriptLoader.GetScripts(typeof(OracleStorageEngine).Assembly, currentVersion, prefix).ToList();
+
+            foreach (var (targetVersion, statements) in scripts)
+            {
+                Log.ExecutingMigrationStep(logger, currentVersion.Value, targetVersion);
+
+                try
+                {
+                    foreach (var statement in statements)
+                    {
+                        await using var stepCmd = connection.CreateCommand();
+                        stepCmd.CommandType = CommandType.Text;
+                        stepCmd.CommandText = statement;
+                        Log.ExecutingSql(logger, stepCmd.CommandText);
+                        _ = await stepCmd.ExecuteNonQueryAsync(ct);
+                    }
+
+                    // Explicit commit after each migration script (DDL auto-commits but DML does not)
+                    await using var commitCmd = connection.CreateCommand();
+                    commitCmd.CommandText = "COMMIT";
+                    _ = await commitCmd.ExecuteNonQueryAsync(ct);
+                }
+                catch (OracleException e)
+                {
+                    Log.ErrorWhileCreatingSchema(logger, e);
+                    throw;
+                }
+            }
+
+            // Verify while still holding the lock, on the SAME connection the lock is held on
+            // (not a second, separately-pooled connection): with a small connection pool (for
+            // example Max Pool Size=1), opening a second connection here while this one is still
+            // open and holding the session lock would exhaust the pool and hang/fail, since
+            // nothing else in the pool can ever free up while this run holds the lock.
+            // VerifySchemaCoreAsync only reads catalog metadata and takes no lock of its own, so
+            // running it on this connection is safe.
+            var verifyResult = await VerifySchemaCoreAsync(connection, schema, ct);
+            if (!verifyResult.IsValid)
+            {
+                var errors = string.Join("; ", verifyResult.Errors.Select(e => e.ErrorMessage));
+                throw new InvalidOperationException($"Schema verification failed after migration: {errors}");
+            }
+        }
+        finally
+        {
+            if (lockMayBeHeld)
+            {
+                // ReleaseMigrationLockAsync is the guarantee (see its own doc comment: it treats
+                // "released" and "this session never held it" as equally confirmed, and never
+                // lets an exception escape it). Only if it returns false - a real, unrecognized
+                // failure - is this connection evicted from the pool, as a fallback.
+                //
+                // Confirmed by a live test against this exact lock mechanism (two provisioned
+                // connections, one DBMS_LOCK name, no mocks): OracleConnection.ClearPool marks
+                // this session for discard when it is disposed below, which ends the session and
+                // releases its DBMS_LOCK - a second REQUEST for the same lock name from a
+                // different connection then succeeded immediately. The control (same setup,
+                // without calling ClearPool) showed the alternative directly: the disposed
+                // connection's session - or an exact, Oracle-session-identical reuse of it by the
+                // pool - still held the lock, so the second REQUEST either timed out (a different
+                // session) or reported "already own it" (the same pooled session handed back
+                // out). So if ReleaseMigrationLockAsync itself ever fails unexpectedly, calling
+                // ClearPool here is a real guarantee against leaking the lock, not merely a
+                // best-effort attempt.
+                var released = await ReleaseMigrationLockAsync(connection, schema);
+                if (!released)
+                {
+#pragma warning disable CA1031 // Best-effort: ClearPool itself must never be allowed to replace
+                    // whatever exception (if any) is already propagating out of the try block
+                    // above.
+                    try
+                    {
+                        OracleConnection.ClearPool(connection);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.UnexpectedErrorReleasingMigrationLock(logger, ex);
+                    }
+#pragma warning restore CA1031
+                }
+            }
         }
     }
 
@@ -224,7 +614,11 @@ internal sealed class OracleStorageEngine(
     {
         await using var connection = await OpenConnectionAsync(ct, configureSession: false);
         var schema = await ResolveSchemaAsync(connection, ct);
+        return await VerifySchemaCoreAsync(connection, schema, ct);
+    }
 
+    private async Task<SchemaVerificationResult> VerifySchemaCoreAsync(OracleConnection connection, string schema, Ct ct)
+    {
         Log.VerifyingSchema(logger, schema);
 
         var errors = new List<SchemaVerificationError>();

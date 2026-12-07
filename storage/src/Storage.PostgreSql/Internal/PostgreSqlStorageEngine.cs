@@ -54,11 +54,17 @@ internal sealed class PostgreSqlStorageEngine(
 
     async Task<CheckSchemaVersionResult> IStorageInstanceSchema.CheckVersionAsync(Ct ct)
     {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        return await CheckVersionCoreAsync(connection, ct);
+    }
+
+    private async Task<CheckSchemaVersionResult> CheckVersionCoreAsync(NpgsqlConnection connection, Ct ct)
+    {
         Log.CheckingSchemaVersion(logger);
 
-        await using var cmd = dataSource.CreateCommand(
-            "SELECT obj_description(oid, 'pg_namespace') FROM pg_catalog.pg_namespace WHERE nspname = $1");
+        await using var cmd = connection.CreateCommand();
         cmd.CommandType = CommandType.Text;
+        cmd.CommandText = "SELECT obj_description(oid, 'pg_namespace') FROM pg_catalog.pg_namespace WHERE nspname = $1";
         _ = cmd.Parameters.AddWithValue(_schemaName);
         Log.ExecutingSql(logger, cmd.CommandText);
         var scalar = await cmd.ExecuteScalarAsync(ct);
@@ -86,41 +92,248 @@ internal sealed class PostgreSqlStorageEngine(
         }
     }
 
+    /// <summary>
+    /// The migration lock connection stays pooled, like every other connection this engine opens:
+    /// NpgsqlDataSource deliberately strips the password from its own ConnectionString property
+    /// once it has been used to authenticate, and this engine only ever receives the app-owned,
+    /// already-pooled NpgsqlDataSource via DI, with no unopened connection object of its own to
+    /// read a credential-complete connection string from before that stripping happens. Building
+    /// an unpooled NpgsqlConnection from dataSource.ConnectionString therefore fails to
+    /// authenticate (reproduced: "No password has been provided but the backend requires one").
+    /// More generally, the app's own NpgsqlDataSource can carry configuration a connection string
+    /// alone cannot reproduce at all (a periodic password provider, SSL callbacks, custom type
+    /// mappings), so even if the password problem didn't exist, rebuilding an "equivalent"
+    /// connection from a string would risk silently dropping it.
+    ///
+    /// The guarantee against leaking the lock is the explicit pg_advisory_unlock release below
+    /// (run with Ct.None and a bounded CommandTimeout, so a cancelled caller or a wedged
+    /// connection can't skip or hang it), which treats both true (released) and false (this
+    /// session never held the lock) as confirmed - pg_advisory_unlock's own semantics: it
+    /// returns false, not an exception, when the current session does not hold the lock, so
+    /// there is nothing to distinguish from an actual release in terms of "is the lock still
+    /// held". Eviction from the pool (NpgsqlConnection.ClearPool) only happens as a best-effort
+    /// fallback when the release call itself throws, backstopped further by Npgsql's own
+    /// reset-on-close (see below).
+    ///
+    /// pg_advisory_lock is session-level: it is held until pg_advisory_unlock or the session ends.
+    /// By default, Npgsql resets a connection's session state when it's returned to the pool
+    /// (unless "No Reset On Close" is set), and PostgreSQL's own DISCARD ALL documents that as
+    /// including a call to pg_advisory_unlock_all(), so a pooled connection returning normally
+    /// already clears this lock even if the explicit release below somehow failed. That reset is
+    /// a documented default this engine doesn't control directly, which is why the explicit
+    /// release below is still the primary guarantee, not relied-on as a backstop alone.
+    /// </summary>
+    private string MigrationLockKey() => $"duende_storage_migration:{_schemaName}";
+
     async Task IStorageInstanceSchema.MigrateAsync(Ct ct)
+    {
+        try
+        {
+            await MigrateCoreAsync(ct);
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            // Normalizes whatever exception type the driver throws when a blocked command is
+            // cancelled (for example a PostgresException wrapping the cancellation) to
+            // OperationCanceledException, so callers can handle "this run was cancelled" the same
+            // way regardless of which step (the lock wait, a script, or verification) was in
+            // progress when ct fired.
+            throw new OperationCanceledException("The migration was cancelled.", ex, ct);
+        }
+    }
+
+    /// <summary>
+    /// Acquires this schema's migration lock, logging at Information if another session already
+    /// holds it before falling back to an indefinite wait: pg_try_advisory_lock runs first and
+    /// returns immediately (true if granted, false if another session holds it right now), so the
+    /// common, uncontended case acquires the lock in one round trip with no log noise. Only if
+    /// that returns false does this log once and then wait indefinitely with pg_advisory_lock
+    /// (CommandTimeout is set to 0/infinite there: NpgsqlCommand's own default is 30 seconds,
+    /// which would otherwise abort a legitimate long wait on its own, before the caller's ct
+    /// does; Npgsql still cancels a blocked command when ct fires).
+    /// </summary>
+    private async Task AcquireMigrationLockAsync(NpgsqlConnection connection, Ct ct)
+    {
+        await using (var tryCmd = connection.CreateCommand())
+        {
+            tryCmd.CommandTimeout = 30;
+            tryCmd.CommandText = "SELECT pg_try_advisory_lock(hashtextextended($1, 0))";
+            _ = tryCmd.Parameters.AddWithValue(MigrationLockKey());
+            Log.ExecutingSql(logger, tryCmd.CommandText);
+            if ((bool)(await tryCmd.ExecuteScalarAsync(ct))!)
+            {
+                return;
+            }
+        }
+
+        Log.WaitingForMigrationLock(logger, _schemaName);
+
+        await using var lockCmd = connection.CreateCommand();
+        lockCmd.CommandTimeout = 0;
+        lockCmd.CommandText = "SELECT pg_advisory_lock(hashtextextended($1, 0))";
+        _ = lockCmd.Parameters.AddWithValue(MigrationLockKey());
+        Log.ExecutingSql(logger, lockCmd.CommandText);
+        _ = await lockCmd.ExecuteScalarAsync(ct);
+    }
+
+    private async Task MigrateCoreAsync(Ct ct)
     {
         Log.MigratingSchema(logger, _schemaName);
 
-        var versionResult = await ((IStorageInstanceSchema)this).CheckVersionAsync(ct);
-        var currentVersion = new DatabaseSchemaVersion((int)versionResult.CurrentVersion);
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
 
-        var scripts = MigrationScriptLoader.GetScripts(typeof(PostgreSqlStorageEngine).Assembly, currentVersion, _schemaName);
-        foreach (var (targetVersion, sql) in scripts)
+        // Double-checked locking: read the version without the lock first. If the schema is
+        // already at the required version, verify and return without ever taking the lock. See
+        // MsSqlStorageEngine.MigrateCoreAsync's copy of this comment for the full reasoning
+        // (applies equally here).
+        var initialVersion = await CheckVersionCoreAsync(connection, ct);
+        if (initialVersion.CurrentVersion == initialVersion.RequiredVersion)
         {
-            Log.ExecutingMigrationStep(logger, currentVersion.Value, targetVersion);
+            var initialVerifyResult = await VerifySchemaCoreAsync(connection, ct);
+            if (!initialVerifyResult.IsValid)
+            {
+                var initialErrors = string.Join("; ", initialVerifyResult.Errors.Select(e => e.ErrorMessage));
+                throw new InvalidOperationException($"Schema verification failed after migration: {initialErrors}");
+            }
 
-            await using var cnn = await dataSource.OpenConnectionAsync(ct);
-            await using var tx = await cnn.BeginTransactionAsync(ct);
-
-            await using var cmd = cnn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = sql;
-            Log.ExecutingSql(logger, cmd.CommandText);
-            _ = await cmd.ExecuteNonQueryAsync(ct);
-
-            await tx.CommitAsync(ct);
-
-            currentVersion = new DatabaseSchemaVersion(targetVersion);
+            return;
         }
 
-        var verifyResult = await ((IStorageInstanceSchema)this).VerifySchemaAsync(ct);
-        if (!verifyResult.IsValid)
+        // Set before the acquire command is awaited, not after: a cancellation can arrive on
+        // the client after pg_advisory_lock has already granted the lock server-side but before
+        // ExecuteScalarAsync's result reaches this method, so "we started trying to acquire it"
+        // is the only safe signal for "treat the lock as possibly held" in the finally below,
+        // not "we observed success".
+        var lockMayBeHeld = false;
+
+        try
         {
-            var errors = string.Join("; ", verifyResult.Errors.Select(e => e.ErrorMessage));
-            throw new InvalidOperationException($"Schema verification failed after migration: {errors}");
+            // pg_advisory_lock is session-scoped: it is held until pg_advisory_unlock or the
+            // connection closes, so it covers the whole migration run (CheckVersion, every step
+            // and Verify), not just one step's transaction.
+            lockMayBeHeld = true;
+            await AcquireMigrationLockAsync(connection, ct);
+
+            var versionResult = await CheckVersionCoreAsync(connection, ct);
+            var currentVersion = new DatabaseSchemaVersion((int)versionResult.CurrentVersion);
+
+            var scripts = MigrationScriptLoader.GetScripts(typeof(PostgreSqlStorageEngine).Assembly, currentVersion, _schemaName);
+            foreach (var (targetVersion, sql) in scripts)
+            {
+                Log.ExecutingMigrationStep(logger, currentVersion.Value, targetVersion);
+
+                await using var tx = await connection.BeginTransactionAsync(ct);
+
+                await using var cmd = connection.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = sql;
+                Log.ExecutingSql(logger, cmd.CommandText);
+                _ = await cmd.ExecuteNonQueryAsync(ct);
+
+                await tx.CommitAsync(ct);
+
+                currentVersion = new DatabaseSchemaVersion(targetVersion);
+            }
+
+            // Verify while still holding the lock, on the SAME connection the lock is held on
+            // (not a second, separately-pooled connection): with a small connection pool (for
+            // example Maximum Pool Size=1), opening a second connection here while this one is
+            // still open and holding the advisory lock would exhaust the pool and hang/fail,
+            // since nothing else in the pool can ever free up while this run holds the lock.
+            // VerifySchemaCoreAsync only reads catalog metadata and takes no lock of its own, so
+            // running it on this connection is safe.
+            var verifyResult = await VerifySchemaCoreAsync(connection, ct);
+            if (!verifyResult.IsValid)
+            {
+                var errors = string.Join("; ", verifyResult.Errors.Select(e => e.ErrorMessage));
+                throw new InvalidOperationException($"Schema verification failed after migration: {errors}");
+            }
+        }
+        finally
+        {
+            if (lockMayBeHeld)
+            {
+                // The entire release path (command creation, parameter setup, execution, result
+                // interpretation, logging, eviction) is guarded here: no exception from any of
+                // those steps may ever escape this finally block and replace whatever exception
+                // is already propagating out of the try block above (or turn an otherwise
+                // successful migration into a failure).
+                try
+                {
+                    var released = false;
+
+                    // Always attempted, even if ct is already cancelled: this release is the
+                    // actual guarantee against leaking the lock (see MigrationLockKey's doc
+                    // comment), so it runs with Ct.None and a bounded 30-second CommandTimeout
+                    // of its own. pg_advisory_unlock returns false (not an exception) when this
+                    // session doesn't hold the lock, which is just as confirmed as true for
+                    // "nothing left to leak".
+                    await using (var unlockCmd = connection.CreateCommand())
+                    {
+                        unlockCmd.CommandTimeout = 30;
+                        unlockCmd.CommandText = "SELECT pg_advisory_unlock(hashtextextended($1, 0))";
+                        _ = unlockCmd.Parameters.AddWithValue(MigrationLockKey());
+                        try
+                        {
+                            var result = await unlockCmd.ExecuteScalarAsync(Ct.None);
+                            released = result is bool;
+                            if (!released)
+                            {
+                                Log.ReleaseMigrationLockReturnedUnexpectedResult(logger, result?.ToString());
+                            }
+                        }
+                        catch (PostgresException ex)
+                        {
+                            Log.UnexpectedErrorReleasingMigrationLock(logger, ex);
+                        }
+                    }
+
+                    if (!released)
+                    {
+                        // The release call itself failed unexpectedly (an exception, or a result
+                        // other than the boolean pg_advisory_unlock always returns). Evicting
+                        // this physical connection from the pool is a best-effort fallback for
+                        // that case: per NpgsqlConnection.ClearPool's own docs, "any busy
+                        // connections which were opened before ClearPool(NpgsqlConnection) was
+                        // called will be closed when returned to the pool" rather than reused,
+                        // backstopped further by Npgsql's own reset-on-close (see
+                        // MigrationLockKey's doc comment) even if eviction itself were somehow
+                        // skipped.
+                        NpgsqlConnection.ClearPool(connection);
+                    }
+                }
+#pragma warning disable CA1031 // By design: this is the last-resort guard that nothing from the
+                // release/eviction path may ever escape finally and replace an already-propagating
+                // exception, so every exception type must be caught here.
+                catch (Exception ex)
+                {
+                    // Something in the release path itself failed in a way none of the handling
+                    // above expected (for example a transport-level exception that isn't a
+                    // PostgresException, or ClearPool itself throwing). Still never let it
+                    // escape: log it and make a final, separately-guarded attempt to evict the
+                    // connection, since its release state is now completely unknown.
+                    Log.UnexpectedErrorReleasingMigrationLock(logger, ex);
+                    try
+                    {
+                        NpgsqlConnection.ClearPool(connection);
+                    }
+                    catch (Exception clearPoolEx)
+                    {
+                        Log.UnexpectedErrorReleasingMigrationLock(logger, clearPoolEx);
+                    }
+                }
+#pragma warning restore CA1031
+            }
         }
     }
 
     async Task<SchemaVerificationResult> IStorageInstanceSchema.VerifySchemaAsync(Ct ct)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        return await VerifySchemaCoreAsync(connection, ct);
+    }
+
+    private async Task<SchemaVerificationResult> VerifySchemaCoreAsync(NpgsqlConnection connection, Ct ct)
     {
         var errors = new List<SchemaVerificationError>();
 
@@ -195,13 +408,13 @@ internal sealed class PostgreSqlStorageEngine(
         };
 
         // Query actual columns from information_schema
-        await using var colCmd = dataSource.CreateCommand(
-            """
+        await using var colCmd = connection.CreateCommand();
+        colCmd.CommandText = """
             SELECT table_name, column_name, data_type, is_nullable
             FROM information_schema.columns
             WHERE table_schema = $1
             ORDER BY table_name, column_name
-            """);
+            """;
         _ = colCmd.Parameters.AddWithValue(_schemaName);
         Log.ExecutingSql(logger, colCmd.CommandText);
 
@@ -275,15 +488,15 @@ internal sealed class PostgreSqlStorageEngine(
         if (actualColumns.TryGetValue("search_values", out var searchValuesColumns) &&
             searchValuesColumns.Contains("string_value"))
         {
-            await using var collationCmd = dataSource.CreateCommand(
-                """
+            await using var collationCmd = connection.CreateCommand();
+            collationCmd.CommandText = """
                 SELECT col.collname
                 FROM pg_attribute a
                 JOIN pg_class c ON c.oid = a.attrelid
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 LEFT JOIN pg_collation col ON col.oid = a.attcollation
                 WHERE n.nspname = $1 AND c.relname = 'search_values' AND a.attname = 'string_value'
-                """);
+                """;
             _ = collationCmd.Parameters.AddWithValue(_schemaName);
             Log.ExecutingSql(logger, collationCmd.CommandText);
             var collation = await collationCmd.ExecuteScalarAsync(ct);
@@ -297,8 +510,8 @@ internal sealed class PostgreSqlStorageEngine(
             }
         }
 
-        await using var keyCmd = dataSource.CreateCommand(
-            """
+        await using var keyCmd = connection.CreateCommand();
+        keyCmd.CommandText = """
             SELECT tbl.relname, key.conname,
                    CASE key.contype WHEN 'p' THEN 'PRIMARY KEY' ELSE 'UNIQUE' END,
                    attr.attname, cols.ordinality::integer
@@ -309,7 +522,7 @@ internal sealed class PostgreSqlStorageEngine(
             JOIN pg_catalog.pg_attribute AS attr ON attr.attrelid = tbl.oid AND attr.attnum = cols.attnum
             WHERE ns.nspname = $1 AND key.contype IN ('p', 'u')
             ORDER BY tbl.relname, key.conname, cols.ordinality
-            """);
+            """;
         _ = keyCmd.Parameters.AddWithValue(_schemaName);
         Log.ExecutingSql(logger, keyCmd.CommandText);
 
@@ -350,8 +563,8 @@ internal sealed class PostgreSqlStorageEngine(
             ("outbox_subscriber_queue", "outbox_subscriber_queue_pool_id_index", "outbox_subscriber_queue_pool_id"),
         };
 
-        await using var idxCmd = dataSource.CreateCommand(
-            """
+        await using var idxCmd = connection.CreateCommand();
+        idxCmd.CommandText = """
             SELECT tbl.relname, idx.relname, attr.attname, cols.ordinality::integer
             FROM pg_catalog.pg_index AS i
             JOIN pg_catalog.pg_class AS tbl ON tbl.oid = i.indrelid
@@ -362,7 +575,7 @@ internal sealed class PostgreSqlStorageEngine(
             LEFT JOIN pg_catalog.pg_attribute AS attr ON attr.attrelid = tbl.oid AND attr.attnum = cols.attnum
             WHERE ns.nspname = $1 AND i.indisvalid
             ORDER BY tbl.relname, idx.relname, cols.ordinality
-            """);
+            """;
         _ = idxCmd.Parameters.AddWithValue(_schemaName);
         Log.ExecutingSql(logger, idxCmd.CommandText);
 
@@ -399,8 +612,8 @@ internal sealed class PostgreSqlStorageEngine(
                 [("pool_id", "pool_id"), ("right_entity_type_id", "entity_type_id"), ("right_entity_id", "entity_id")]),
         };
 
-        await using var fkCmd = dataSource.CreateCommand(
-            """
+        await using var fkCmd = connection.CreateCommand();
+        fkCmd.CommandText = """
             SELECT source.relname, fk.conname, target.relname, target_ns.nspname,
                    source_col.attname, target_col.attname,
                    CASE fk.confdeltype
@@ -421,7 +634,7 @@ internal sealed class PostgreSqlStorageEngine(
             JOIN pg_catalog.pg_attribute AS target_col ON target_col.attrelid = target.oid AND target_col.attnum = cols.target_num
             WHERE fk.contype = 'f' AND source_ns.nspname = $1
             ORDER BY source.relname, fk.conname, cols.ordinality
-            """);
+            """;
         _ = fkCmd.Parameters.AddWithValue(_schemaName);
         Log.ExecutingSql(logger, fkCmd.CommandText);
 

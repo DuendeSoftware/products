@@ -1,15 +1,108 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using Duende.Storage.Internal;
 using Duende.Storage.MsSql;
 using Duende.Storage.MsSql.Internal;
 using Duende.Storage.Schema;
+using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Duende.Storage.IntegrationTests;
 
 public partial class MigrationTests(AspireFixture fixture)
 {
     private IMigrationFixtureFactory MigrationFixtureFactory { get; } = new MsSqlMigrationFixtureFactory(fixture);
+
+    [Fact]
+    public async Task migrate_with_a_connection_pool_of_one_from_empty_succeeds()
+    {
+        // Proves MigrateCoreAsync never opens a second connection while still holding the first
+        // (the applock connection): with Max Pool Size=1, a second connection attempt would
+        // either block forever (no connection ever becomes free while the first is open and
+        // holding the lock) or fail once the pool's own wait timeout elapses. Verification used
+        // to run on a separate, second connection - this reproduces that regression directly
+        // against a database, rather than only asserting call counts or mocks.
+        var db = fixture.DatabaseProvisioner.Provision();
+        await db.CreateAsync(_ct);
+        try
+        {
+            var schemaName = "s_" + Guid.NewGuid().ToString("N");
+            var csb = new SqlConnectionStringBuilder(db.ConnectionString) { MaxPoolSize = 1 };
+            CreateSqlConnection connect = () => new SqlConnection(csb.ConnectionString);
+
+            var services = new ServiceCollection();
+            _ = services.AddLogging();
+            _ = services.AddStorageInternal(storage => storage.AddMsSql(_ => connect, o => o.SchemaName = schemaName));
+            await using var provider = services.BuildServiceProvider();
+
+            var storageInstanceSchema = await provider.GetRequiredService<IStorageInstanceSchemaFactory>().GetStorageInstanceSchema(_ct);
+
+            await storageInstanceSchema.MigrateAsync(_ct).WaitAsync(TimeSpan.FromSeconds(30), _ct);
+
+            var version = await storageInstanceSchema.CheckVersionAsync(_ct);
+            version.IsCompatible.ShouldBeTrue();
+        }
+        finally
+        {
+            await db.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task migrate_with_schema_names_differing_only_in_case_on_a_case_insensitive_database_serializes_and_both_succeed()
+    {
+        // sp_getapplock/sp_releaseapplock compare @Resource binary, case-sensitively, regardless
+        // of the database's own collation. On a case-insensitive database (the default for most
+        // SQL Server installs), two SchemaName configurations differing only by case (e.g.
+        // 'dbo' and 'DBO') name the SAME physical schema, so two MigrateAsync calls against them
+        // must serialize on one lock and migrate that one schema together - not run concurrently
+        // against it using two different "logical" locks, which could otherwise race two
+        // CREATE SCHEMA/CREATE TABLE attempts against the same physical objects.
+        var db = fixture.DatabaseProvisioner.Provision(caseSensitiveIdentifiers: false);
+        await db.CreateAsync(_ct);
+        try
+        {
+            var schemaNameLower = "s_" + Guid.NewGuid().ToString("N");
+            var schemaNameUpper = schemaNameLower.ToUpperInvariant();
+
+            async Task<IStorageInstanceSchema> BuildAsync(string schemaName)
+            {
+                var services = new ServiceCollection();
+                _ = services.AddLogging();
+                _ = services.AddStorageInternal(storage => storage.AddMsSql(_ => db.Connect, o => o.SchemaName = schemaName));
+                var provider = services.BuildServiceProvider();
+                return await provider.GetRequiredService<IStorageInstanceSchemaFactory>().GetStorageInstanceSchema(_ct);
+            }
+
+            var lowerSchema = await BuildAsync(schemaNameLower);
+            var upperSchema = await BuildAsync(schemaNameUpper);
+
+            var lowerTask = lowerSchema.MigrateAsync(_ct);
+            var upperTask = upperSchema.MigrateAsync(_ct);
+
+            await Task.WhenAll(lowerTask, upperTask).WaitAsync(TimeSpan.FromSeconds(30), _ct);
+
+            var lowerVersion = await lowerSchema.CheckVersionAsync(_ct);
+            var upperVersion = await upperSchema.CheckVersionAsync(_ct);
+            lowerVersion.IsCompatible.ShouldBeTrue();
+            upperVersion.IsCompatible.ShouldBeTrue();
+
+            // Both configurations resolve to the one physical (case-folded) schema: prove only
+            // one was actually created, not two separate schema objects that happen to collide.
+            await using var connection = new SqlConnection(db.ConnectionString);
+            await connection.OpenAsync(_ct);
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM sys.schemas WHERE name = @schema";
+            _ = cmd.Parameters.AddWithValue("@schema", schemaNameLower);
+            var count = (int)(await cmd.ExecuteScalarAsync(_ct))!;
+            count.ShouldBe(1);
+        }
+        finally
+        {
+            await db.DisposeAsync();
+        }
+    }
 
     [Fact]
     public async Task verify_allows_included_index_columns()

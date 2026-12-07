@@ -84,32 +84,56 @@ public sealed class RunMigrationsHowToTests
     }
 
     [Fact]
-    public async Task Concurrent_migrations_against_a_fresh_database_are_not_safe()
+    public async Task Concurrent_migrations_against_a_fresh_database_all_succeed()
     {
         var ct = TestContext.Current.CancellationToken;
         var connectionString = $"Data Source=HowToRunMigrations_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
-        var services = BuildServicesWithDefaultSqlite(connectionString);
-        await using var provider = services.BuildServiceProvider();
-        var schema = provider.GetRequiredService<IStorageInstanceSchema>();
 
-        // MigrateAsync calls CheckVersionAsync, THEN opens a connection and applies scripts. Two
-        // app instances starting at the same time can both read an old version and both apply the
-        // same scripts. Reproduce that deterministically: migrate fully, then roll the recorded
-        // version back to 1 so the next MigrateAsync acts like an instance that read the version
-        // before the other instance finished. The SQLite V002 script's ALTER TABLE ... ADD COLUMN
-        // isn't guarded (SQLite has no "ADD COLUMN IF NOT EXISTS"), so re-running it fails.
-        await schema.MigrateAsync(ct);
+        // A shared in-memory SQLite database only exists while at least one connection to it is
+        // open; each IStorageInstanceSchema below opens and closes its own short-lived
+        // connections, so without this one, kept open for the whole test, the database could be
+        // destroyed and silently recreated empty in the gap between the last migration
+        // connection closing and the final verification connection opening.
+        await using var keepAlive = new SqliteConnection(connectionString);
+        await keepAlive.OpenAsync(ct);
 
-        await using (var connection = new SqliteConnection(connectionString))
+        // Several application instances starting up at the same time each resolve their own
+        // IStorageInstanceSchema and call MigrateAsync against the same database. MigrateAsync
+        // holds a write lock for its whole run (reading the version, applying every pending
+        // script and verifying), so only one of them actually applies the scripts; the rest wait
+        // and then find the database already at the required version.
+        const int concurrentInstanceCount = 5;
+        var schemas = new List<IStorageInstanceSchema>();
+        var providers = new List<ServiceProvider>();
+        for (var i = 0; i < concurrentInstanceCount; i++)
         {
-            await connection.OpenAsync(ct);
-            await using var cmd = connection.CreateCommand();
-            cmd.CommandText = "UPDATE __schema_info SET value = '{\"Version\":1}' WHERE key = 'SchemaVersion'";
-            _ = await cmd.ExecuteNonQueryAsync(ct);
+            var provider = BuildServicesWithDefaultSqlite(connectionString).BuildServiceProvider();
+            providers.Add(provider);
+            schemas.Add(provider.GetRequiredService<IStorageInstanceSchema>());
         }
 
-        var exception = await Should.ThrowAsync<Exception>(() => schema.MigrateAsync(ct));
-        exception.Message.ShouldContain("duplicate column name", Case.Insensitive);
+        try
+        {
+            using var ready = new Barrier(schemas.Count);
+            var tasks = schemas.Select(schema => Task.Run(async () =>
+            {
+                ready.SignalAndWait(ct);
+                await schema.MigrateAsync(ct);
+            }, ct)).ToArray();
+
+            var exception = await Record.ExceptionAsync(() => Task.WhenAll(tasks));
+            exception.ShouldBeNull();
+
+            var result = await schemas[0].VerifySchemaAsync(ct);
+            result.IsValid.ShouldBeTrue(string.Join("; ", result.Errors.Select(e => e.ErrorMessage)));
+        }
+        finally
+        {
+            foreach (var provider in providers)
+            {
+                await provider.DisposeAsync();
+            }
+        }
     }
 
     [Fact]

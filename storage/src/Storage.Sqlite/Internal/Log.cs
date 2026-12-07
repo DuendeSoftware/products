@@ -14,6 +14,9 @@ internal static partial class Log
     [LoggerMessage(Level = LogLevel.Information, Message = $"Creating schema {{{Parameters.SchemaName}}}")]
     internal static partial void CreatingSchema(ILogger logger, string schemaName);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = $"Waiting for the migration lock on database {{{Parameters.SchemaName}}}; another instance may be migrating")]
+    internal static partial void WaitingForMigrationLock(ILogger logger, string schemaName);
+
     [LoggerMessage(Level = LogLevel.Information, Message = $"Migrating schema {{{Parameters.SchemaName}}}")]
     internal static partial void MigratingSchema(ILogger logger, string schemaName);
 

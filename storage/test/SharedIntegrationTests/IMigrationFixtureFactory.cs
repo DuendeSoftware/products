@@ -38,6 +38,25 @@ public interface IMigrationFixture : IAsyncDisposable
 
     IStorageInstanceSchema StorageInstanceSchema { get; }
 
+    /// <summary>
+    /// Creates another <see cref="IStorageInstanceSchema"/> pointed at the SAME database/schema as
+    /// this fixture, with its own, independent DI container and connection(s) — simulating a second
+    /// application instance starting up against a database another instance is also migrating.
+    /// Used by concurrent <see cref="IStorageInstanceSchema.MigrateAsync"/> tests, which need several
+    /// independent instances racing against one physical database, not several copies of the same
+    /// <see cref="IStorageInstanceSchema"/> instance.
+    /// </summary>
+    Task<IStorageInstanceSchema> CreateAdditionalSchemaInstanceAsync(Ct ct);
+
+    /// <summary>
+    /// Acquires this fixture's migration lock directly, on a raw connection outside any
+    /// <see cref="IStorageInstanceSchema"/>, and holds it until the returned handle is disposed.
+    /// Lets a test simulate another application instance's <see cref="IStorageInstanceSchema.MigrateAsync"/>
+    /// run blocking the lock, so a later <c>MigrateAsync</c> call made with a cancellable <see cref="Ct"/>
+    /// can be proven to honor cancellation instead of waiting for the lock forever.
+    /// </summary>
+    Task<IAsyncDisposable> HoldMigrationLockAsync(Ct ct);
+
     IPartitionedStorageFactory PartitionedStorageFactory { get; }
 
     ICrossPartitionStorageFactory CrossPartitionStorageFactory { get; }

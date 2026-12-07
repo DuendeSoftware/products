@@ -14,6 +14,9 @@ internal static partial class Log
     [LoggerMessage(Level = LogLevel.Information, Message = $"Creating schema {{{Parameters.SchemaName}}}")]
     internal static partial void CreatingSchema(ILogger logger, string schemaName);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = $"Waiting for the migration lock on schema {{{Parameters.SchemaName}}}; another instance may be migrating")]
+    internal static partial void WaitingForMigrationLock(ILogger logger, string schemaName);
+
     [LoggerMessage(Level = LogLevel.Information, Message = $"Migrating schema {{{Parameters.SchemaName}}}")]
     internal static partial void MigratingSchema(ILogger logger, string schemaName);
 
@@ -77,6 +80,16 @@ internal static partial class Log
     [LoggerMessage(Level = LogLevel.Information, Message = "Retrying after a deadlock (SQL Server error 1205)")]
     internal static partial void RetryingAfterDeadlock(ILogger logger);
 
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = $"sp_releaseapplock returned {{{Parameters.ResultCode}}} releasing the migration lock; evicting the connection from the pool so it is destroyed instead of returned, releasing the lock anyway")]
+    internal static partial void FailedToReleaseMigrationLock(ILogger logger, int resultCode);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Unexpected error while releasing the migration lock or evicting its connection from the pool; whether the lock is still held is now unknown")]
+    internal static partial void UnexpectedErrorReleasingMigrationLock(ILogger logger, Exception exception);
+
     private static class Parameters
     {
         internal const string FromVersion = nameof(FromVersion);
@@ -92,6 +105,7 @@ internal static partial class Log
         internal const string Query = nameof(Query);
         internal const string SchemaName = nameof(SchemaName);
         internal const string Sql = nameof(Sql);
+        internal const string ResultCode = nameof(ResultCode);
     }
 
 

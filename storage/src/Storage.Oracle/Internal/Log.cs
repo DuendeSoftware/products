@@ -14,6 +14,9 @@ internal static partial class Log
     [LoggerMessage(Level = LogLevel.Information, Message = $"Creating schema {{{Parameters.SchemaName}}}")]
     internal static partial void CreatingSchema(ILogger logger, string schemaName);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = $"Waiting for the migration lock on schema {{{Parameters.SchemaName}}}; another instance may be migrating")]
+    internal static partial void WaitingForMigrationLock(ILogger logger, string schemaName);
+
     [LoggerMessage(Level = LogLevel.Information, Message = $"Migrating schema {{{Parameters.SchemaName}}}")]
     internal static partial void MigratingSchema(ILogger logger, string schemaName);
 
@@ -77,6 +80,16 @@ internal static partial class Log
         Message = $"Retrying delete after a narrow link-insert race: {nameof(Parameters.EntityType)}={{{Parameters.EntityType}}}, {nameof(Parameters.Id)}={{{Parameters.Id}}}")]
     internal static partial void RetryingDeleteAfterLinkRace(ILogger logger, EntityType entityType, Guid id);
 
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = $"DBMS_LOCK.RELEASE returned {{{Parameters.ResultCode}}} releasing the migration lock; evicting the connection from the pool (confirmed by a live test to actually discard the session and its lock)")]
+    internal static partial void FailedToReleaseMigrationLock(ILogger logger, int resultCode);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Unexpected error while releasing the migration lock or evicting its connection from the pool; whether the lock is still held is now unknown")]
+    internal static partial void UnexpectedErrorReleasingMigrationLock(ILogger logger, Exception exception);
+
     private static class Parameters
     {
         internal const string FromVersion = nameof(FromVersion);
@@ -92,5 +105,6 @@ internal static partial class Log
         internal const string Query = nameof(Query);
         internal const string SchemaName = nameof(SchemaName);
         internal const string Sql = nameof(Sql);
+        internal const string ResultCode = nameof(ResultCode);
     }
 }

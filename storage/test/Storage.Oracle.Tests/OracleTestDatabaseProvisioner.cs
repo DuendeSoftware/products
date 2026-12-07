@@ -64,6 +64,18 @@ internal sealed class OracleTestDatabaseProvisioner(string serverConnectionStrin
             _ = await grantCmd.ExecuteNonQueryAsync(ct);
         }
 
+        // MigrateAsync acquires its migration lock with DBMS_LOCK, which needs this grant;
+        // without it, every pooled schema's own MigrateAsync calls would fail. SYSTEM (the user
+        // serverConnectionString connects as) has the DBA role but, on this image, not the
+        // privilege to grant on a SYS-owned package (ORA-01031), so this grant runs as SYS instead.
+        await using (var dbmsLockGrantConnection = new OracleConnection(SysConnectionString(serverConnectionString)))
+        {
+            await dbmsLockGrantConnection.OpenAsync(ct);
+            await using var dbmsLockGrantCmd = dbmsLockGrantConnection.CreateCommand();
+            dbmsLockGrantCmd.CommandText = $"GRANT EXECUTE ON SYS.DBMS_LOCK TO \"{user}\"";
+            _ = await dbmsLockGrantCmd.ExecuteNonQueryAsync(ct);
+        }
+
         _all.Add(connectionString);
     }
 
@@ -135,7 +147,7 @@ internal sealed class OracleTestDatabaseProvisioner(string serverConnectionStrin
     /// connection string that connects as that user. Used by migration tests, which
     /// need a guaranteed-unmigrated schema rather than a possibly-recycled one.
     /// </summary>
-    internal static async Task<(string ConnectionString, string User)> CreateFreshUserAsync(string serverConnectionString, Ct ct)
+    internal static async Task<(string ConnectionString, string User)> CreateFreshUserAsync(string serverConnectionString, Ct ct, bool grantDbmsLock = true)
     {
         var user = ("MIG_" + Guid.NewGuid().ToString("N")[..24]).ToUpperInvariant();
 
@@ -154,12 +166,60 @@ internal sealed class OracleTestDatabaseProvisioner(string serverConnectionStrin
             _ = await grantCmd.ExecuteNonQueryAsync(ct);
         }
 
+        if (grantDbmsLock)
+        {
+            // MigrateAsync acquires its migration lock with DBMS_LOCK, which needs this grant;
+            // without it, MigrateAsync fails with a clear error (see
+            // OracleStorageEngine.MissingDbmsLockGrantException). grantDbmsLock is false only for
+            // the test that exercises that failure directly. SYSTEM (the user serverConnectionString
+            // connects as) can't grant on a SYS-owned package (ORA-01031), so this runs as SYS.
+            await using var dbmsLockGrantConnection = new OracleConnection(SysConnectionString(serverConnectionString));
+            await dbmsLockGrantConnection.OpenAsync(ct);
+            await using var dbmsLockGrantCmd = dbmsLockGrantConnection.CreateCommand();
+            dbmsLockGrantCmd.CommandText = $"GRANT EXECUTE ON SYS.DBMS_LOCK TO \"{user}\"";
+            _ = await dbmsLockGrantCmd.ExecuteNonQueryAsync(ct);
+        }
+
         var csb = new OracleConnectionStringBuilder(serverConnectionString)
         {
             UserID = user,
             Password = UserPassword
         };
         return (csb.ConnectionString, user);
+    }
+
+    /// <summary>
+    /// Builds a connection string for SYS AS SYSDBA on the same database, from the SYSTEM
+    /// connection string tests otherwise use. The container's SYS and SYSTEM accounts share the
+    /// same password (Aspire's Oracle resource sets one admin password for the container), so only
+    /// the user and DBA privilege need to change.
+    /// </summary>
+    private static string SysConnectionString(string serverConnectionString)
+    {
+        var systemBuilder = new OracleConnectionStringBuilder(serverConnectionString);
+        var sysBuilder = new OracleConnectionStringBuilder(serverConnectionString)
+        {
+            UserID = "SYS",
+            Password = systemBuilder.Password,
+            DBAPrivilege = "SYSDBA",
+        };
+        return sysBuilder.ConnectionString;
+    }
+
+    /// <summary>
+    /// Revokes EXECUTE on SYS.DBMS_LOCK from <paramref name="user"/>, as SYS (SYSTEM can't revoke
+    /// on a SYS-owned package either, same reason the grant above runs as SYS). Used by the test
+    /// proving double-checked locking: a schema already at the required version must not need
+    /// this grant at all, so the test migrates once (with the grant), revokes it, then migrates
+    /// again and expects success.
+    /// </summary>
+    internal static async Task RevokeDbmsLockGrantAsync(string serverConnectionString, string user, Ct ct)
+    {
+        await using var connection = new OracleConnection(SysConnectionString(serverConnectionString));
+        await connection.OpenAsync(ct);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"REVOKE EXECUTE ON SYS.DBMS_LOCK FROM \"{user}\"";
+        _ = await cmd.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>

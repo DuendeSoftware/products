@@ -38,6 +38,19 @@ internal sealed class SqliteMigrationFixture(
     public uint RequiredVersion => 4u;
     public string SchemaName => "main";
     public IStorageInstanceSchema StorageInstanceSchema => storageInstanceSchema;
+
+    private readonly List<ServiceProvider> _additionalProviders = [];
+
+    public async Task<IStorageInstanceSchema> CreateAdditionalSchemaInstanceAsync(Ct ct)
+    {
+        var services = new ServiceCollection();
+        _ = services.AddLogging();
+        _ = services.AddStorageInternal(storage => storage.AddSqlite(opt => opt.ConnectionString = connectionString));
+        var additionalProvider = services.BuildServiceProvider();
+        _additionalProviders.Add(additionalProvider);
+        return await additionalProvider.GetRequiredService<IStorageInstanceSchemaFactory>().GetStorageInstanceSchema(ct);
+    }
+
     public IPartitionedStorageFactory PartitionedStorageFactory => provider.GetRequiredService<IPartitionedStorageFactory>();
     public ICrossPartitionStorageFactory CrossPartitionStorageFactory => provider.GetRequiredService<ICrossPartitionStorageFactory>();
 
@@ -125,7 +138,52 @@ internal sealed class SqliteMigrationFixture(
         return rows;
     }
 
-    public async ValueTask DisposeAsync() => await provider.DisposeAsync();
+    public async Task<IAsyncDisposable> HoldMigrationLockAsync(Ct ct)
+    {
+        var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(ct);
+
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = "BEGIN IMMEDIATE";
+            _ = await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        return new MigrationLockHandle(connection);
+    }
+
+    private sealed class MigrationLockHandle(SqliteConnection connection) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await using (var cmd = connection.CreateCommand())
+            {
+                cmd.CommandText = "ROLLBACK";
+                try
+                {
+                    _ = await cmd.ExecuteNonQueryAsync(Ct.None);
+                }
+#pragma warning disable CA1031
+                catch (Exception)
+#pragma warning restore CA1031
+                {
+                    // Ignored: the connection dispose below ends the session, which releases the lock anyway.
+                }
+            }
+
+            await connection.DisposeAsync();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var additionalProvider in _additionalProviders)
+        {
+            await additionalProvider.DisposeAsync();
+        }
+
+        await provider.DisposeAsync();
+    }
 
     public async Task InsertLegacyLinkAsync(int poolId, int linkTypeId, int leftEntityTypeId, Guid leftEntityId, int rightEntityTypeId, Guid rightEntityId, Ct ct)
     {
