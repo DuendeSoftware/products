@@ -18,6 +18,7 @@ using Duende.IdentityServer.Saml.ResponseHandling;
 using Duende.IdentityServer.Saml.Validation;
 using Duende.IdentityServer.Stores;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using UnitTests.Common;
 
@@ -90,6 +91,7 @@ public sealed class SingleSignOnCallbackEndpointTests
         return new SingleSignOnCallbackEndpoint(
             stateStore,
             userSession,
+            new MockProfileService(),
             spStore,
             responseGenerator,
             issuerNameService,
@@ -102,7 +104,8 @@ public sealed class SingleSignOnCallbackEndpointTests
                     LoginUrl = "/account/login",
                     LoginReturnUrlParameter = "ReturnUrl"
                 }
-            }));
+            }),
+            NullLogger<SingleSignOnCallbackEndpoint>.Instance);
     }
 
     [Fact]

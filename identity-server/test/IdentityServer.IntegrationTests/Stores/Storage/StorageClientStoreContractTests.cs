@@ -1,6 +1,7 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.IntegrationTests.Common;
 using Duende.IdentityServer.Models;
 using Duende.IdentityServer.Stores;
@@ -19,7 +20,23 @@ public class StorageClientStoreContractTests : ClientStoreContractTests
     private ServiceProvider _provider = null!;
     private readonly List<ServiceProvider> _isolatedProviders = [];
 
-    public override async ValueTask InitializeAsync() => _provider = await StorageContractTestServices.CreateAsync(_dbName, b => b.AddConfigurationStorage().AddClientConfigurationValidator<NopClientConfigurationValidator>());
+    // The contract fixtures seed arbitrary Properties keys (for example "foo1", "foo2") which the
+    // runtime store now exposes only for attributes the schema defines (Decision 13). This schema
+    // defines them as String so they round-trip the way the contract fixtures expect.
+    private static readonly SchemaConfiguration ClientSchema = new()
+    {
+        SchemaId = SchemaId.Client,
+        AttributeDefinitions =
+        [
+            new AttributeDefinition { Code = AttributeCode.Create("foo1"), AttributeType = new ScalarAttributeType(ScalarDataType.String) },
+            new AttributeDefinition { Code = AttributeCode.Create("foo2"), AttributeType = new ScalarAttributeType(ScalarDataType.String) },
+        ]
+    };
+
+    public override async ValueTask InitializeAsync() => _provider = await StorageContractTestServices.CreateAsync(
+        _dbName,
+        b => b.AddConfigurationStorage().AddClientConfigurationValidator<NopClientConfigurationValidator>(),
+        schemas: [ClientSchema]);
 
     public override async ValueTask DisposeAsync()
     {
@@ -43,7 +60,10 @@ public class StorageClientStoreContractTests : ClientStoreContractTests
     protected override async Task<StoreHandle<IClientStore>> CreateIsolatedStoreAsync()
     {
         var isolatedDbName = $"StorageClientContractIsolated_{Guid.NewGuid():N}";
-        var provider = await StorageContractTestServices.CreateAsync(isolatedDbName, b => b.AddConfigurationStorage().AddClientConfigurationValidator<NopClientConfigurationValidator>());
+        var provider = await StorageContractTestServices.CreateAsync(
+            isolatedDbName,
+            b => b.AddConfigurationStorage().AddClientConfigurationValidator<NopClientConfigurationValidator>(),
+            schemas: [ClientSchema]);
         _isolatedProviders.Add(provider);
 
         return new StoreHandle<IClientStore>(provider.GetRequiredService<IClientStore>());

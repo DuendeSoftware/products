@@ -11,7 +11,10 @@ namespace Duende.IdentityServer.Licensing;
 /// <param name="EntitledSkus">SKU identifiers entitled by the configured license.</param>
 /// <param name="ClientsUsed">Clients used in the current IdentityServer instance.</param>
 /// <param name="IssuersUsed">Issuers used in the current IdentityServer instance.</param>
-/// <param name="FeaturesUsed">Features used in the current IdentityServer instance.</param>
+/// <param name="FeaturesUsed">
+/// Features used in the current IdentityServer instance, including User Management and Spaces
+/// features when those products are in use.
+/// </param>
 public record LicenseUsageSummary(
     IReadOnlyCollection<string> EntitledSkus,
     IReadOnlyCollection<string> ClientsUsed,

@@ -5,6 +5,9 @@
 
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.Infrastructure.DistributedLock;
+using Duende.IdentityServer.Licensing.V2;
+using Duende.IdentityServer.Licensing.V2.Diagnostics;
+using Duende.IdentityServer.Licensing.V2.Diagnostics.DiagnosticEntries;
 using Duende.IdentityServer.Stores;
 using Duende.Private.Licencing.V2;
 using Duende.Spaces;
@@ -19,6 +22,7 @@ using Duende.Storage.Internal.Outbox;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Duende.IdentityServer;
@@ -81,6 +85,8 @@ public static class IdentityServerSpacesBuilderExtensions
 
             services.TryAddTransient<ManagementStorageAccessor>();
 
+            services.TryAddSingleton<Duende.IdentityServer.DataExtensions.Internal.Storage.AttributeValueReader>();
+
             services.TryAddTransient<SpaceRepository>();
             services.TryAddTransient<SpaceRouting>();
 
@@ -117,7 +123,13 @@ public static class IdentityServerSpacesBuilderExtensions
             // Licensing
             services.TryAddSingleton(TimeProvider.System);
             services.TryAddSingleton<LicenseValidator>();
+            services.TryAddSingleton<LicenseUsageTracker>();
             services.TryAddSingleton<SpacesLicenseValidator>();
+
+            // Diagnostics
+            services.TryAddSingleton(new ServiceCollectionAccessor(services));
+            services.TryAddSingleton<ServiceRegistrationInspector>();
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IDiagnosticEntry, SpacesDiagnosticEntry>());
 
             // Data protection partitioning
             SpacesDataProtectionRegistration.Register(services);

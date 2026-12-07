@@ -3,6 +3,8 @@
 
 #nullable enable
 
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.DataExtensions.Internal.Storage;
 using Duende.IdentityServer.Extensions;
 using Duende.IdentityServer.Models;
 using Duende.IdentityServer.Stores.Storage.ApiResources;
@@ -17,6 +19,8 @@ internal sealed class StorageResourceStore(
     ApiResourceRepository apiResourceRepository,
     ApiScopeRepository apiScopeRepository,
     IdentityResourceRepository identityResourceRepository,
+    ISchemaStore schemaStore,
+    AttributeValueReader attributeValueReader,
     ILogger<StorageResourceStore> logger) : IResourceStore
 {
     private const int PageSize = 200;
@@ -34,7 +38,8 @@ internal sealed class StorageResourceStore(
         }
 
         var dsos = (await identityResourceRepository.FindByExactNamesAsync(names, ct)).Values;
-        var results = dsos.Select(MapToIdentityResource).ToList();
+        var schema = await schemaStore.GetAsync(SchemaId.IdentityResource, ct);
+        var results = dsos.Select(dso => MapToIdentityResource(dso, schema, attributeValueReader)).ToList();
 
         if (logger.IsEnabled(LogLevel.Debug))
         {
@@ -57,7 +62,8 @@ internal sealed class StorageResourceStore(
         }
 
         var dsos = (await apiScopeRepository.FindByExactNamesAsync(names, ct)).Values;
-        var results = dsos.Select(MapToApiScope).ToList();
+        var schema = await schemaStore.GetAsync(SchemaId.ApiScope, ct);
+        var results = dsos.Select(dso => MapToApiScope(dso, schema, attributeValueReader)).ToList();
 
         if (logger.IsEnabled(LogLevel.Debug))
         {
@@ -80,7 +86,7 @@ internal sealed class StorageResourceStore(
         }
 
         var apiResources = await apiResourceRepository.FindByScopeNamesAsync(names, ct);
-        var results = await MapToApiResourcesAsync(apiResources.OrderBy(d => d.Name, StringComparer.Ordinal), ct);
+        var results = await MapToApiResourcesAsync(apiResources.OrderBy(d => d.Name, StringComparer.Ordinal), null, ct);
 
         if (logger.IsEnabled(LogLevel.Debug))
         {
@@ -103,7 +109,7 @@ internal sealed class StorageResourceStore(
         }
 
         var dsos = await apiResourceRepository.FindByNamesAsync(names, ct);
-        var results = await MapToApiResourcesAsync(dsos, ct);
+        var results = await MapToApiResourcesAsync(dsos, null, ct);
 
         if (results.Count > 0)
         {
@@ -143,6 +149,7 @@ internal sealed class StorageResourceStore(
     private async Task<List<IdentityResource>> GetAllIdentityResourcesAsync(Ct ct)
     {
         var results = new List<IdentityResource>();
+        var schema = await schemaStore.GetAsync(SchemaId.IdentityResource, ct);
         var pageNumber = 1;
 
         while (true)
@@ -152,7 +159,7 @@ internal sealed class StorageResourceStore(
 
             foreach (var item in result.Items)
             {
-                results.Add(MapToIdentityResource(item.Dso));
+                results.Add(MapToIdentityResource(item.Dso, schema, attributeValueReader));
             }
 
             if (!result.HasMoreData)
@@ -169,6 +176,7 @@ internal sealed class StorageResourceStore(
     private async Task<List<ApiResource>> GetAllApiResourcesAsync(Ct ct)
     {
         var results = new List<ApiResource>();
+        var schema = await schemaStore.GetAsync(SchemaId.ApiResource, ct);
         var pageNumber = 1;
 
         while (true)
@@ -176,7 +184,7 @@ internal sealed class StorageResourceStore(
             var range = StorageDataRange.FromPage(pageNumber, PageSize);
             var result = await apiResourceRepository.QueryAsync(null, null, range, ct);
 
-            results.AddRange(await MapToApiResourcesAsync(result.Items.Select(item => item.Dso), ct));
+            results.AddRange(await MapToApiResourcesAsync(result.Items.Select(item => item.Dso), schema, ct));
 
             if (!result.HasMoreData)
             {
@@ -192,6 +200,7 @@ internal sealed class StorageResourceStore(
     private async Task<List<ApiScope>> GetAllApiScopesAsync(Ct ct)
     {
         var results = new List<ApiScope>();
+        var schema = await schemaStore.GetAsync(SchemaId.ApiScope, ct);
         var pageNumber = 1;
 
         while (true)
@@ -201,7 +210,7 @@ internal sealed class StorageResourceStore(
 
             foreach (var item in result.Items)
             {
-                results.Add(MapToApiScope(item.Dso));
+                results.Add(MapToApiScope(item.Dso, schema, attributeValueReader));
             }
 
             if (!result.HasMoreData)
@@ -215,17 +224,19 @@ internal sealed class StorageResourceStore(
         return results;
     }
 
-    private async Task<List<ApiResource>> MapToApiResourcesAsync(IEnumerable<ApiResourceDso.V1> dsos, Ct ct)
+    private async Task<List<ApiResource>> MapToApiResourcesAsync(IEnumerable<ApiResourceDso.V1> dsos, IReadOnlyAttributeSchema? schema, Ct ct)
     {
         var dsoList = dsos.ToList();
         var scopesByResource = await apiResourceRepository.GetScopesByResourceAsync(dsoList.Select(d => d.Id), ct);
+        var resolvedSchema = schema ?? await schemaStore.GetAsync(SchemaId.ApiResource, ct);
 
         return dsoList
-            .Select(dso => MapToApiResource(dso, scopesByResource[dso.Id].Select(s => s.Name)))
+            .Select(dso => MapToApiResource(dso, scopesByResource[dso.Id].Select(s => s.Name), resolvedSchema, attributeValueReader))
             .ToList();
     }
 
-    private static ApiResource MapToApiResource(ApiResourceDso.V1 dso, IEnumerable<string> scopeNames) => new()
+    private static ApiResource MapToApiResource(
+        ApiResourceDso.V1 dso, IEnumerable<string> scopeNames, IReadOnlyAttributeSchema schema, AttributeValueReader attributeValueReader) => new()
     {
         Name = dso.Name,
         Enabled = dso.Enabled,
@@ -236,7 +247,8 @@ internal sealed class StorageResourceStore(
         UserClaims = new HashSet<string>(dso.UserClaims),
         Scopes = new HashSet<string>(scopeNames),
         AllowedAccessTokenSigningAlgorithms = new HashSet<string>(dso.AllowedAccessTokenSigningAlgorithms),
-        Properties = EavPropertyMapper.ExtractStringProperties(dso.ExtendedAttributeValues),
+        Properties = EavPropertyMapper.ToProperties(attributeValueReader.Read(
+            dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForApiResource(dso)).Values),
         ApiSecrets = dso.ApiSecrets.Select(s => new Secret
         {
             Value = s.Value,
@@ -246,7 +258,7 @@ internal sealed class StorageResourceStore(
         }).ToList()
     };
 
-    private static ApiScope MapToApiScope(ApiScopeDso.V1 dso) => new()
+    private static ApiScope MapToApiScope(ApiScopeDso.V1 dso, IReadOnlyAttributeSchema schema, AttributeValueReader attributeValueReader) => new()
     {
         Name = dso.Name,
         Enabled = dso.Enabled,
@@ -256,10 +268,12 @@ internal sealed class StorageResourceStore(
         Required = dso.Required,
         Emphasize = dso.Emphasize,
         UserClaims = new HashSet<string>(dso.UserClaims),
-        Properties = EavPropertyMapper.ExtractStringProperties(dso.ExtendedAttributeValues),
+        Properties = EavPropertyMapper.ToProperties(attributeValueReader.Read(
+            dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForApiScope(dso)).Values),
     };
 
-    private static IdentityResource MapToIdentityResource(IdentityResourceDso.V1 dso) => new()
+    private static IdentityResource MapToIdentityResource(
+        IdentityResourceDso.V1 dso, IReadOnlyAttributeSchema schema, AttributeValueReader attributeValueReader) => new()
     {
         Name = dso.Name,
         Enabled = dso.Enabled,
@@ -269,6 +283,7 @@ internal sealed class StorageResourceStore(
         Required = dso.Required,
         Emphasize = dso.Emphasize,
         UserClaims = new HashSet<string>(dso.UserClaims),
-        Properties = EavPropertyMapper.ExtractStringProperties(dso.ExtendedAttributeValues),
+        Properties = EavPropertyMapper.ToProperties(attributeValueReader.Read(
+            dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForIdentityResource(dso)).Values),
     };
 }

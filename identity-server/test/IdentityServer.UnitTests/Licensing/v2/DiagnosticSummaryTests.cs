@@ -29,7 +29,7 @@ public class DiagnosticSummaryTests
             secondDiagnosticEntry,
             thirdDiagnosticEntry
         };
-        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, entries, _timeProvider);
+        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, entries, _timeProvider, NullLogger<DiagnosticDataService>.Instance);
         var summary = new DiagnosticSummary(diagnosticService, new IdentityServerOptions(), new StubLoggerFactory(logger));
 
         await summary.PrintSummary(_ct);
@@ -47,7 +47,7 @@ public class DiagnosticSummaryTests
 
         var logger = new FakeLogger<DiagnosticSummary>();
         var diagnosticEntry = new LongDiagnosticEntry { OutputLength = chunkSize * 2 };
-        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [diagnosticEntry], _timeProvider);
+        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [diagnosticEntry], _timeProvider, NullLogger<DiagnosticDataService>.Instance);
         var summary = new DiagnosticSummary(diagnosticService, options, new StubLoggerFactory(logger));
 
         await summary.PrintSummary(_ct);
@@ -67,7 +67,7 @@ public class DiagnosticSummaryTests
 
         var logger = new FakeLogger<DiagnosticSummary>();
         var diagnosticEntry = new LongDiagnosticEntry { OutputLength = 2, OutputCharacter = '€' };
-        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [diagnosticEntry], _timeProvider);
+        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [diagnosticEntry], _timeProvider, NullLogger<DiagnosticDataService>.Instance);
         var summary = new DiagnosticSummary(diagnosticService, options, new StubLoggerFactory(logger));
 
 
@@ -84,7 +84,7 @@ public class DiagnosticSummaryTests
 
         var logger = new FakeLogger<DiagnosticSummary>();
         var diagnosticEntry = new LongDiagnosticEntry { OutputLength = options.Diagnostics.ChunkSize * 2 };
-        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [diagnosticEntry], _timeProvider);
+        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [diagnosticEntry], _timeProvider, NullLogger<DiagnosticDataService>.Instance);
         var summary = new DiagnosticSummary(diagnosticService, options, new StubLoggerFactory(logger));
 
 
@@ -101,7 +101,7 @@ public class DiagnosticSummaryTests
         var options = new IdentityServerOptions();
         var logger = new FakeLogger<DiagnosticSummary>();
         var diagnosticEntry = new LongDiagnosticEntry { OutputLength = 100000 };
-        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [diagnosticEntry], _timeProvider);
+        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [diagnosticEntry], _timeProvider, NullLogger<DiagnosticDataService>.Instance);
         var summary = new DiagnosticSummary(diagnosticService, options, new StubLoggerFactory(logger));
 
         await summary.PrintSummary(_ct);

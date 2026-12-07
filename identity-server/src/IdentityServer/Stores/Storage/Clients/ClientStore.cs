@@ -4,6 +4,8 @@
 #nullable enable
 
 using System.Runtime.CompilerServices;
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.DataExtensions.Internal.Storage;
 using Duende.IdentityServer.Models;
 using Microsoft.Extensions.Logging;
 
@@ -12,6 +14,8 @@ namespace Duende.IdentityServer.Stores.Storage.Clients;
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
 internal sealed class ClientStore(
     ClientRepository repository,
+    ISchemaStore schemaStore,
+    AttributeValueReader attributeValueReader,
     ILogger<ClientStore> logger) : IClientStore
 {
     private const int PageSize = 200;
@@ -27,7 +31,8 @@ internal sealed class ClientStore(
         if (result is not null)
         {
             var scopeNames = await repository.GetAllowedScopeNamesAsync(result.Value.Dso.Id, ct);
-            model = MapToClient(result.Value.Dso, scopeNames);
+            var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
+            model = MapToClient(result.Value.Dso, scopeNames, schema, attributeValueReader);
         }
 
         logger.ClientFound(LogLevel.Debug, clientId, model != null);
@@ -40,6 +45,7 @@ internal sealed class ClientStore(
     {
         using var activity = Tracing.StoreActivitySource.StartActivity("ClientStore.GetAllClients");
 
+        var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
         var pageNumber = 1;
         var clientCount = 0;
 
@@ -53,7 +59,7 @@ internal sealed class ClientStore(
             foreach (var item in result.Items)
             {
                 clientCount++;
-                yield return MapToClient(item.Dso, scopeNamesByClient.GetValueOrDefault(item.Dso.Id) ?? []);
+                yield return MapToClient(item.Dso, scopeNamesByClient.GetValueOrDefault(item.Dso.Id) ?? [], schema, attributeValueReader);
             }
 
             if (!result.HasMoreData)
@@ -67,7 +73,8 @@ internal sealed class ClientStore(
         logger.ClientsRetrieved(LogLevel.Debug, clientCount);
     }
 
-    private static Client MapToClient(ClientDso.V1 dso, List<string> allowedScopeNames) => new()
+    private static Client MapToClient(
+        ClientDso.V1 dso, List<string> allowedScopeNames, IReadOnlyAttributeSchema schema, AttributeValueReader attributeValueReader) => new()
     {
         // Identity
         Enabled = dso.Enabled,
@@ -147,7 +154,8 @@ internal sealed class ClientStore(
         AllowedIdentityTokenSigningAlgorithms = new HashSet<string>(dso.AllowedIdentityTokenSigningAlgorithms),
         IdentityProviderRestrictions = new List<string>(dso.IdentityProviderRestrictions),
         AllowedCorsOrigins = new List<string>(dso.AllowedCorsOrigins),
-        Properties = EavPropertyMapper.ExtractStringProperties(dso.ExtendedAttributeValues),
+        Properties = EavPropertyMapper.ToProperties(attributeValueReader.Read(
+            dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForClient(dso)).Values),
 
         // Secrets
         ClientSecrets = dso.ClientSecrets.Select(s => new Secret

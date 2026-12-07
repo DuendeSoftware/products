@@ -18,18 +18,15 @@ namespace Duende.UserManagement.Scim.Internal.Endpoints.Metadata;
 /// </summary>
 internal sealed class ResourceTypesEndpoint
 {
-    private readonly ScimCapabilityResolver _capabilities;
     private readonly ScimEndpointOptions _options;
     private readonly IServerUrls _serverUrls;
     private readonly ILogger<ResourceTypesEndpoint> _logger;
 
     public ResourceTypesEndpoint(
-        ScimCapabilityResolver capabilities,
         IServerUrls serverUrls,
         IOptions<ScimEndpointOptions> options,
         ILogger<ResourceTypesEndpoint> logger)
     {
-        _capabilities = capabilities;
         _serverUrls = serverUrls;
         _options = options.Value;
         _logger = logger;
@@ -69,11 +66,9 @@ internal sealed class ResourceTypesEndpoint
         var baseUrl = _serverUrls.Origin + (ctx.Request.PathBase.Value ?? string.Empty);
         var metadataRoute = _options.MetadataRoute.TrimStart('/');
         var usersEndpoint = _options.Route;
-        var result = new List<ScimResourceType>();
-
-        if (_capabilities.UsersEnabled)
-        {
-            result.Add(new ScimResourceType
+        return
+        [
+            new ScimResourceType
             {
                 Id = ScimConstants.ResourceTypes.User,
                 Name = ScimConstants.ResourceTypes.User,
@@ -85,12 +80,8 @@ internal sealed class ResourceTypesEndpoint
                     ResourceType = ScimConstants.ResourceTypes.ResourceType,
                     Location = $"{baseUrl}/{metadataRoute}/ResourceTypes/{ScimConstants.ResourceTypes.User}"
                 }
-            });
-        }
-
-        if (_capabilities.GroupsEnabled)
-        {
-            result.Add(new ScimResourceType
+            },
+            new ScimResourceType
             {
                 Id = ScimConstants.ResourceTypes.Group,
                 Name = ScimConstants.ResourceTypes.Group,
@@ -102,9 +93,7 @@ internal sealed class ResourceTypesEndpoint
                     ResourceType = ScimConstants.ResourceTypes.ResourceType,
                     Location = $"{baseUrl}/{metadataRoute}/ResourceTypes/{ScimConstants.ResourceTypes.Group}"
                 }
-            });
-        }
-
-        return result;
+            }
+        ];
     }
 }

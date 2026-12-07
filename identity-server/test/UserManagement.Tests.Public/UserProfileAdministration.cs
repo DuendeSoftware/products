@@ -208,6 +208,186 @@ public sealed class UserProfileAdministration : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Unchanged_update_with_nested_boolean_and_decimal_values_in_a_list_of_complex_succeeds()
+    {
+        var membershipsAttr = AttributeCode.Create("memberships");
+        var itemType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("primary")] = ComplexAttributeProperty.Of(ScalarDataType.Boolean),
+            [AttributeCode.Create("rate")] = ComplexAttributeProperty.Of(ScalarDataType.Decimal),
+            [AttributeCode.Create("seats")] = ComplexAttributeProperty.Of(ScalarDataType.Integer),
+            [AttributeCode.Create("since")] = ComplexAttributeProperty.Of(ScalarDataType.Date),
+            [AttributeCode.Create("renewed_at")] = ComplexAttributeProperty.Of(ScalarDataType.DateTime)
+        });
+        await AddDefinitionAsync(
+            new AttributeDefinition { Code = membershipsAttr, AttributeType = new ListAttributeType(itemType) },
+            _ct);
+        var schema = await _admin.GetSchemaAsync(_ct);
+        var attributes = new AttributeValueCollection(schema);
+        attributes.Set(membershipsAttr, (IReadOnlyList<object>)new List<object>
+        {
+            new Dictionary<string, object>
+            {
+                ["primary"] = true,
+                ["rate"] = 1.5m,
+                ["seats"] = 3,
+                ["since"] = new DateOnly(2020, 1, 2),
+                ["renewed_at"] = new DateTimeOffset(2021, 3, 4, 5, 6, 7, TimeSpan.Zero)
+            }
+        });
+        var subjectId = UserSubjectId.New();
+        (await _admin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
+        var beforeGet = await _admin.GetAsync(subjectId, _ct);
+
+        var updateResult = await _admin.UpdateAsync(subjectId, beforeGet.Item.ShouldNotBeNull().ToUpdate(), beforeGet.Version!.Value, _ct);
+
+        updateResult.Errors.ShouldBeNull();
+        updateResult.IsSuccess.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("complex", "unknown property")]
+    [InlineData("complex", "wrong type")]
+    [InlineData("list", "unknown property")]
+    [InlineData("list", "wrong type")]
+    public async Task Cannot_add_user_with_an_unknown_or_wrongly_typed_nested_value_set_through_a_loaded_attribute_value(string shape, string problem)
+    {
+        var code = AttributeCode.Create("detail");
+        var detailType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        });
+        await AddDefinitionAsync(
+            new AttributeDefinition { Code = code, AttributeType = shape == "list" ? new ListAttributeType(detailType) : detailType },
+            _ct);
+        var schema = await _admin.GetSchemaAsync(_ct);
+        IReadOnlyDictionary<string, object> detail = problem == "unknown property"
+            ? new Dictionary<string, object> { ["bogus"] = "x" }
+            : new Dictionary<string, object> { ["age"] = "abc" };
+        var attributes = new AttributeValueCollection(schema);
+        attributes.Set(shape == "list"
+            ? AttributeValue.Load(code, (IReadOnlyList<object>)new List<object> { null!, detail })
+            : AttributeValue.Load(code, detail));
+
+        var subjectId = UserSubjectId.New();
+        var result = await _admin.CreateAsync(subjectId, attributes, _ct);
+
+        var error = result.Errors.ShouldNotBeNull().ShouldHaveSingleItem();
+        error.Code.ShouldBe(StorageErrorCodes.ValidationFailed);
+        if (shape == "list")
+        {
+            error.Message.ShouldContain("index 0");
+            error.Message.ShouldContain("index 1");
+        }
+
+        (await _admin.GetAsync(subjectId, _ct)).Found.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Cannot_update_user_to_a_wrongly_typed_nested_value_set_through_a_loaded_attribute_value()
+    {
+        var code = AttributeCode.Create("detail");
+        await AddDefinitionAsync(
+            new AttributeDefinition
+            {
+                Code = code,
+                AttributeType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+                {
+                    [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+                })
+            },
+            _ct);
+        var schema = await _admin.GetSchemaAsync(_ct);
+        var original = new AttributeValueCollection(schema);
+        original.Set(code, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = 42 });
+        var subjectId = UserSubjectId.New();
+        (await _admin.CreateAsync(subjectId, original, _ct)).IsSuccess.ShouldBeTrue();
+        var stored = await _admin.GetAsync(subjectId, _ct);
+        var changed = new AttributeValueCollection(schema);
+        changed.Set(AttributeValue.Load(code, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = "abc" }));
+
+        var result = await _admin.UpdateAsync(subjectId, changed, stored.Version!.Value, _ct);
+
+        result.Errors.ShouldNotBeNull().ShouldHaveSingleItem().Code.ShouldBe(StorageErrorCodes.ValidationFailed);
+        var after = (await _admin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull();
+        after.Attributes[code].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>()
+            .ShouldNotBeNull()["age"].ShouldBe(42);
+    }
+
+    private async Task<(AttributeCode StringCode, AttributeCode DetailCode, AttributeCode DetailsCode)> AddRejectionCaseDefinitionsAsync(Ct ct)
+    {
+        var stringCode = AttributeCode.Create("handle");
+        var detailCode = AttributeCode.Create("rejection_detail");
+        var detailsCode = AttributeCode.Create("rejection_details");
+        var detailType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        });
+        await AddDefinitionAsync(new AttributeDefinition { Code = stringCode, AttributeType = new ScalarAttributeType(ScalarDataType.String) }, ct);
+        await AddDefinitionAsync(new AttributeDefinition { Code = detailCode, AttributeType = detailType }, ct);
+        await AddDefinitionAsync(new AttributeDefinition { Code = detailsCode, AttributeType = new ListAttributeType(detailType) }, ct);
+        return (stringCode, detailCode, detailsCode);
+    }
+
+    public static IEnumerable<object[]> Rejection_cases()
+    {
+        var stringCode = AttributeCode.Create("handle");
+        var detailCode = AttributeCode.Create("rejection_detail");
+        var detailsCode = AttributeCode.Create("rejection_details");
+        yield return ["unknown nested property", AttributeValue.Load(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["bogus"] = "x" })];
+        yield return ["wrongly typed nested value", AttributeValue.Load(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = "abc" })];
+        yield return ["wrongly typed list element", AttributeValue.Load(detailsCode, (IReadOnlyList<object>)new List<object> { new Dictionary<string, object> { ["age"] = "abc" } })];
+        yield return ["nested null", AttributeValue.Load(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = null! })];
+        yield return ["list-element null", AttributeValue.Load(detailsCode, (IReadOnlyList<object>)new List<object> { null! })];
+        yield return ["null inside a list element's dictionary", AttributeValue.Load(detailsCode, (IReadOnlyList<object>)new List<object> { new Dictionary<string, object> { ["age"] = null! } })];
+        yield return ["top-level string holding null", AttributeValue.Load<string>(stringCode, null!)];
+    }
+
+    [Theory]
+    [MemberData(nameof(Rejection_cases))]
+    public async Task Create_with_a_non_compliant_value_built_through_load_is_rejected_and_stores_nothing(string name, AttributeValue value)
+    {
+        await AddRejectionCaseDefinitionsAsync(_ct);
+        var schema = await _admin.GetSchemaAsync(_ct);
+        var attributes = new AttributeValueCollection(schema);
+        attributes.Set(value);
+
+        var subjectId = UserSubjectId.New();
+        var result = await _admin.CreateAsync(subjectId, attributes, _ct);
+
+        result.IsSuccess.ShouldBeFalse(name);
+        result.Errors.ShouldNotBeNull(name).ShouldContain(e => e.Code == StorageErrorCodes.ValidationFailed, name);
+
+        (await _admin.GetAsync(subjectId, _ct)).Found.ShouldBeFalse(name);
+    }
+
+    [Theory]
+    [MemberData(nameof(Rejection_cases))]
+    public async Task Update_with_a_non_compliant_value_built_through_load_is_rejected_and_leaves_the_user_unchanged(string name, AttributeValue value)
+    {
+        var (stringCode, _, _) = await AddRejectionCaseDefinitionsAsync(_ct);
+        var schema = await _admin.GetSchemaAsync(_ct);
+        var original = new AttributeValueCollection(schema);
+        original.Set(stringCode, "original-handle");
+
+        var subjectId = UserSubjectId.New();
+        (await _admin.CreateAsync(subjectId, original, _ct)).IsSuccess.ShouldBeTrue(name);
+        var stored = await _admin.GetAsync(subjectId, _ct);
+
+        var changed = new AttributeValueCollection(schema);
+        changed.Set(stringCode, "original-handle");
+        changed.Set(value);
+
+        var result = await _admin.UpdateAsync(subjectId, changed, stored.Version!.Value, _ct);
+
+        result.IsSuccess.ShouldBeFalse(name);
+        result.Errors.ShouldNotBeNull(name).ShouldContain(e => e.Code == StorageErrorCodes.ValidationFailed, name);
+
+        var after = (await _admin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull(name);
+        after.Attributes[stringCode].UntypedValue.ShouldBe("original-handle", name);
+    }
+
+    [Fact]
     public async Task Can_get_user_by_SubjectId()
     {
         await TestData.AddAttributeDefinitions(_schemaAdmin, _ct);
@@ -376,6 +556,28 @@ public sealed class UserProfileAdministration : IAsyncLifetime
         var result = await _admin.GetByAttributeAsync(attr, "some-value", _ct);
 
         result.Found.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GetByAttributeAsync_parses_a_string_datetime_lookup_value_as_input()
+    {
+        var stampAttr = AttributeCode.Create("unique_stamp");
+        await AddDefinitionAsync(
+            new AttributeDefinition { Code = stampAttr, AttributeType = new ScalarAttributeType(ScalarDataType.DateTime), Description = AttributeDescription.Create("Unique stamp"), IsUnique = true },
+            _ct);
+
+        var schema = await _admin.GetSchemaAsync(_ct);
+        var attributes = new AttributeValueCollection(schema);
+        var stamp = new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+        attributes.Set(stampAttr, stamp);
+        var subjectId = UserSubjectId.New();
+        (await _admin.CreateAsync(subjectId, attributes, _ct)).IsSuccess.ShouldBeTrue();
+
+        (await _admin.GetByAttributeAsync(stampAttr, "2026-01-01T10:00:00", _ct)).Item!.SubjectId.ShouldBe(subjectId, "no offset is read as UTC");
+        (await _admin.GetByAttributeAsync(stampAttr, "2026-01-01T10:00:00Z", _ct)).Item!.SubjectId.ShouldBe(subjectId);
+        (await _admin.GetByAttributeAsync(stampAttr, "2026-01-01T12:00:00+02:00", _ct)).Item!.SubjectId.ShouldBe(subjectId);
+        (await _admin.GetByAttributeAsync(stampAttr, stamp, _ct)).Item!.SubjectId.ShouldBe(subjectId);
+        (await _admin.GetByAttributeAsync(stampAttr, "01/01/2026 10:00:00", _ct)).Found.ShouldBeFalse("a non-ISO string does not parse");
     }
 
     [Fact]

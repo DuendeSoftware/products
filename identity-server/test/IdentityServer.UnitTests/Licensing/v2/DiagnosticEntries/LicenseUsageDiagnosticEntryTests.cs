@@ -90,4 +90,37 @@ public class LicenseUsageDiagnosticEntryTests
         summaryElement.TryGetStringArray("IssuersUsed").ShouldBe(["https://localhost:50001"]);
         summaryElement.TryGetStringArray("FeaturesUsed").ShouldBe(["Automatic Key Management"]);
     }
+
+    [Fact]
+    public async Task License_usage_section_lists_feature_sku_ids()
+    {
+        var licenseUsageTracker = LicenseUsageTracker.CreateForTests();
+        var subject = new LicenseUsageDiagnosticEntry(licenseUsageTracker);
+
+        licenseUsageTracker.FeatureUsed("UM-002");
+        licenseUsageTracker.FeatureUsed("PLT-024");
+
+        var result = await DiagnosticEntryTestHelper.WriteEntryToJson(subject);
+
+        var licenseElement = result.RootElement;
+        licenseElement.TryGetProperty("LicenseUsageSummary", out var summaryElement).ShouldBeTrue();
+        summaryElement.TryGetStringArray("FeatureSkusUsed").ShouldBe(["PLT-024", "UM-002"]);
+        summaryElement.TryGetStringArray("EntitledSkuIds").ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task License_usage_section_skips_unknown_sku_ids()
+    {
+        var licenseUsageTracker = LicenseUsageTracker.CreateForTests();
+        var subject = new LicenseUsageDiagnosticEntry(licenseUsageTracker);
+
+        licenseUsageTracker.FeatureUsed("UM-002");
+        licenseUsageTracker.FeatureUsed("not-a-real-sku");
+
+        var result = await DiagnosticEntryTestHelper.WriteEntryToJson(subject);
+
+        var licenseElement = result.RootElement;
+        licenseElement.TryGetProperty("LicenseUsageSummary", out var summaryElement).ShouldBeTrue();
+        summaryElement.TryGetStringArray("FeatureSkusUsed").ShouldBe(["UM-002"]);
+    }
 }

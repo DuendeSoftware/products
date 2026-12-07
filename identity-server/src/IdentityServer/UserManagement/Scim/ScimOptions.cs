@@ -9,21 +9,10 @@ namespace Duende.UserManagement.Scim;
 public sealed class ScimOptions
 {
     /// <summary>
-    /// Whether SCIM User resource endpoints are enabled.
-    /// When <c>null</c> (default), auto-detected from DI by checking
-    /// whether <c>IUserProfileAdmin</c> is registered.
-    /// </summary>
-    public bool? EnableUsers { get; set; }
-
-    /// <summary>
-    /// Whether SCIM Group resource endpoints are enabled.
-    /// When <c>null</c> (default), auto-detected from DI by checking
-    /// whether <c>IGroupAdmin</c> is registered.
-    /// </summary>
-    public bool? EnableGroups { get; set; }
-
-    /// <summary>
-    /// Whether the SCIM changePassword capability is supported.
+    /// Whether SCIM discovery advertises the changePassword capability: <c>changePassword.supported</c>
+    /// in <c>/ServiceProviderConfig</c>, and the <c>password</c> attribute in the User schema.
+    /// It doesn't block password writes: while user authentication is enabled, a client with the
+    /// <c>scim</c> scope can set and remove passwords whatever this value is.
     /// When <c>null</c> (default), auto-detected from DI by checking
     /// whether <c>IPasswordAuthenticator</c> is registered.
     /// </summary>

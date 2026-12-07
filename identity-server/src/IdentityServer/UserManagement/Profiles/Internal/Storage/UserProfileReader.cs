@@ -23,7 +23,7 @@ namespace Duende.UserManagement.Profiles.Internal.Storage;
 /// dynamic schema to resolve attribute types.
 /// </summary>
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
-internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedStorageFactory, ISchemaStore schemaStore)
+internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedStorageFactory, ISchemaStore schemaStore, AttributeValueReader attributeValueReader)
 {
     /// <summary>
     /// Queries users using a SCIM filter expression with page-based pagination and sort support.
@@ -136,7 +136,7 @@ internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedSt
             : QueryBuilder.All();
     }
 
-    private static UserProfileListItem ToListItem(UserProfileDso.V2 dso, IReadOnlyAttributeSchema? schema, DateTimeOffset created, DateTimeOffset lastUpdated)
+    private UserProfileListItem ToListItem(UserProfileDso.V2 dso, IReadOnlyAttributeSchema? schema, DateTimeOffset created, DateTimeOffset lastUpdated)
     {
         var subjectId = UserSubjectId.Load(dso.SubjectId);
 
@@ -145,19 +145,10 @@ internal sealed class UserProfileReader(IPartitionedStorageFactory partitionedSt
 
         if (schema is not null)
         {
-            foreach (var attrDso in dso.Attributes)
+            var converted = attributeValueReader.Read(dso.Attributes, schema, StoredAttributeOwner.ForUserProfile(subjectId));
+            foreach (var attribute in converted.Values)
             {
-                if (!AttributeCode.TryCreate(attrDso.Name, out var name) ||
-                    !schema.AttributeDefinitions.TryGetValue(name, out var definition))
-                {
-                    continue;
-                }
-
-                var value = EavMapper.ConvertValue(attrDso.Value, definition.AttributeType);
-                if (value is not null)
-                {
-                    _ = attributes.TryAdd(definition.Code.Value, value);
-                }
+                _ = attributes.TryAdd(attribute.Code.Value, attribute.UntypedValue);
             }
         }
 

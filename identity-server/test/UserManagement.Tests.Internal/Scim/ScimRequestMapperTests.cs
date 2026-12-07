@@ -201,6 +201,203 @@ public sealed class ScimRequestMapperTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Map_with_two_primary_emails_returns_invalid_value_error()
+    {
+        var emailsCode = AttributeCode.Create("emails");
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("value")] = ComplexAttributeProperty.Of(ScalarDataType.String),
+            [AttributeCode.Create("primary")] = ComplexAttributeProperty.Of(ScalarDataType.Boolean)
+        });
+        await AddDefinitionAsync(new AttributeDefinition
+        {
+            Code = emailsCode,
+            AttributeType = new ListAttributeType(complexType),
+            Description = AttributeDescription.Create("Emails")
+        });
+        var schema = await GetSchemaAsync();
+
+        const string json = """
+            [
+                {"value":"alice@example.com","primary":true},
+                {"value":"bob@example.com"},
+                {"value":"carol@example.com","primary":true}
+            ]
+            """;
+        var request = new ScimUserRequest
+        {
+            Schemas = [ScimConstants.UserSchemaUrn],
+            AdditionalAttributes = new Dictionary<string, JsonElement>
+            {
+                ["emails"] = JsonDocument.Parse(json).RootElement
+            }
+        };
+
+        var result = ScimRequestMapper.Map(request, schema);
+
+        result.IsSuccess.ShouldBeFalse();
+        result.ErrorDetail.ShouldBe("The attribute 'emails' has more than one entry marked primary, and only one entry can be primary.");
+        result.ErrorScimType.ShouldBe(ScimConstants.ErrorTypes.InvalidValue);
+    }
+
+    [Fact]
+    public async Task Map_with_two_primary_emails_as_strings_returns_invalid_value_error()
+    {
+        var emailsCode = AttributeCode.Create("emails");
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("value")] = ComplexAttributeProperty.Of(ScalarDataType.String),
+            [AttributeCode.Create("primary")] = ComplexAttributeProperty.Of(ScalarDataType.Boolean)
+        });
+        await AddDefinitionAsync(new AttributeDefinition
+        {
+            Code = emailsCode,
+            AttributeType = new ListAttributeType(complexType),
+            Description = AttributeDescription.Create("Emails")
+        });
+        var schema = await GetSchemaAsync();
+
+        const string json = """
+            [
+                {"value":"alice@example.com","primary":"true"},
+                {"value":"bob@example.com","primary":"true"}
+            ]
+            """;
+        var request = new ScimUserRequest
+        {
+            Schemas = [ScimConstants.UserSchemaUrn],
+            AdditionalAttributes = new Dictionary<string, JsonElement>
+            {
+                ["emails"] = JsonDocument.Parse(json).RootElement
+            }
+        };
+
+        var result = ScimRequestMapper.Map(request, schema);
+
+        result.IsSuccess.ShouldBeFalse(
+            "a \"primary\":\"true\" string, after lenient parsing, counts towards the primary total the same as the boolean literal");
+        result.ErrorDetail.ShouldBe("The attribute 'emails' has more than one entry marked primary, and only one entry can be primary.");
+        result.ErrorScimType.ShouldBe(ScimConstants.ErrorTypes.InvalidValue);
+    }
+
+    [Fact]
+    public async Task Map_with_a_nested_primary_sub_attribute_leaves_it_unchanged()
+    {
+        var emailsCode = AttributeCode.Create("emails");
+        var detailsType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("primary")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("value")] = ComplexAttributeProperty.Of(ScalarDataType.String),
+            [AttributeCode.Create("primary")] = ComplexAttributeProperty.Of(ScalarDataType.Boolean),
+            [AttributeCode.Create("details")] = ComplexAttributeProperty.Of(detailsType)
+        });
+        await AddDefinitionAsync(new AttributeDefinition
+        {
+            Code = emailsCode,
+            AttributeType = new ListAttributeType(complexType),
+            Description = AttributeDescription.Create("Emails")
+        });
+        var schema = await GetSchemaAsync();
+
+        const string json = """
+            [
+                {"value":"alice@example.com","primary":false,"details":{"primary":"string-value-one"}},
+                {"value":"bob@example.com","primary":true,"details":{"primary":"string-value-two"}}
+            ]
+            """;
+        var request = new ScimUserRequest
+        {
+            Schemas = [ScimConstants.UserSchemaUrn],
+            AdditionalAttributes = new Dictionary<string, JsonElement>
+            {
+                ["emails"] = JsonDocument.Parse(json).RootElement
+            }
+        };
+
+        var result = ScimRequestMapper.Map(request, schema);
+
+        result.IsSuccess.ShouldBeTrue();
+        _ = result.Attributes.ShouldNotBeNull();
+        result.Attributes.TryGet(emailsCode, out var attr).ShouldBeTrue();
+        _ = attr.ShouldNotBeNull();
+        var list = attr!.UntypedValue.ShouldBeAssignableTo<IReadOnlyList<object>>();
+        list!.Count.ShouldBe(2);
+
+        var first = list[0].ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        first!["primary"].ShouldBe(false);
+        var firstDetails = first!["details"].ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        firstDetails!["primary"].ShouldBe("string-value-one");
+
+        var second = list[1].ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        second!["primary"].ShouldBe(true);
+        var secondDetails = second!["details"].ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        secondDetails!["primary"].ShouldBe("string-value-two");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    public async Task Map_with_one_primary_email_leaves_entries_unchanged(bool? primary)
+    {
+        var emailsCode = AttributeCode.Create("emails");
+        var complexType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("value")] = ComplexAttributeProperty.Of(ScalarDataType.String),
+            [AttributeCode.Create("primary")] = ComplexAttributeProperty.Of(ScalarDataType.Boolean)
+        });
+        await AddDefinitionAsync(new AttributeDefinition
+        {
+            Code = emailsCode,
+            AttributeType = new ListAttributeType(complexType),
+            Description = AttributeDescription.Create("Emails")
+        });
+        var schema = await GetSchemaAsync();
+
+        var primaryJson = primary is null
+            ? ""
+            : $",\"primary\":{primary.Value.ToString().ToLowerInvariant()}";
+        var json = $$"""
+            [
+                {"value":"alice@example.com"{{primaryJson}}},
+                {"value":"bob@example.com"}
+            ]
+            """;
+        var request = new ScimUserRequest
+        {
+            Schemas = [ScimConstants.UserSchemaUrn],
+            AdditionalAttributes = new Dictionary<string, JsonElement>
+            {
+                ["emails"] = JsonDocument.Parse(json).RootElement
+            }
+        };
+
+        var result = ScimRequestMapper.Map(request, schema);
+
+        result.IsSuccess.ShouldBeTrue();
+        _ = result.Attributes.ShouldNotBeNull();
+        result.Attributes.TryGet(emailsCode, out var attr).ShouldBeTrue();
+        _ = attr.ShouldNotBeNull();
+        var list = attr!.UntypedValue.ShouldBeAssignableTo<IReadOnlyList<object>>();
+        list!.Count.ShouldBe(2);
+
+        var first = list[0].ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        if (primary is null)
+        {
+            first!.ContainsKey("primary").ShouldBeFalse();
+        }
+        else
+        {
+            first!["primary"].ShouldBe(true);
+        }
+
+        var second = list[1].ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>();
+        second!.ContainsKey("primary").ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task IntegerAttributeMapsToAttributeValueWithIntValue()
     {
         await AddDefinitionAsync(new AttributeDefinition

@@ -331,7 +331,7 @@ public sealed class ScimActiveUserTests(ITestOutputHelper output, WebServerFixtu
         var dso = new UserProfileDso.V1(
             profile.Id.Uuid.Value,
             profile.SubjectId.Value,
-            EavMapper.ToDsoList(profile.Attributes.Values));
+            EavMapper.ToDsoList(profile.Schema, profile.Attributes.Values));
 
         var op = UpdateOperation.For(
             profile.Id.Uuid,

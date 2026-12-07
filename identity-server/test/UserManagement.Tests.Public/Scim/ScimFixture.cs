@@ -488,27 +488,29 @@ public sealed class ScimFixture : IAsyncDisposable
     {
         public void PostConfigure(string? name, JwtBearerOptions options)
         {
-            if (name != Duende.UserManagement.Scim.Internal.ScimConstants.AuthenticationScheme)
+            if (name == Duende.UserManagement.Scim.Internal.ScimConstants.AuthenticationScheme)
             {
-                return;
+                UseTestTokenValidation(options);
             }
-
-            // Disable metadata discovery — use manual configuration
-            options.Configuration = new OpenIdConnectConfiguration();
-            options.TokenValidationParameters.IssuerSigningKey = SigningKey;
-            options.TokenValidationParameters.ValidIssuer = TestIssuer;
-            options.TokenValidationParameters.ValidateAudience = true;
-            options.TokenValidationParameters.ValidAudiences = [TestAudience];
-            options.TokenValidationParameters.ValidateLifetime = true;
-            options.TokenValidationParameters.ValidateIssuerSigningKey = true;
-
-            // Setting Authority reaches JwtBearerOptions in time for the framework's
-            // own post-configure to build a remote ConfigurationManager from it. Overwrite that here
-            // (this post-configure is registered after SCIM's own configure/post-configure steps, so
-            // it runs last) with a static manager over the manual Configuration above, so no HTTP
-            // discovery fetch happens in these tests.
-            options.ConfigurationManager =
-                new StaticConfigurationManager<OpenIdConnectConfiguration>(options.Configuration);
         }
+    }
+
+    internal static void UseTestTokenValidation(JwtBearerOptions options)
+    {
+        // Disable metadata discovery — use manual configuration
+        options.Configuration = new OpenIdConnectConfiguration();
+        options.TokenValidationParameters.IssuerSigningKey = SigningKey;
+        options.TokenValidationParameters.ValidIssuer = TestIssuer;
+        options.TokenValidationParameters.ValidateAudience = true;
+        options.TokenValidationParameters.ValidAudiences = [TestAudience];
+        options.TokenValidationParameters.ValidateLifetime = true;
+        options.TokenValidationParameters.ValidateIssuerSigningKey = true;
+
+        // On the SCIM scheme, setting Authority reaches JwtBearerOptions in time for the framework's
+        // own post-configure to build a remote ConfigurationManager from it. Callers apply this in a
+        // post-configure registered after that, so it runs last, and overwrite it with a static manager
+        // over the manual Configuration above, so no HTTP discovery fetch happens in these tests.
+        options.ConfigurationManager =
+            new StaticConfigurationManager<OpenIdConnectConfiguration>(options.Configuration);
     }
 }

@@ -104,6 +104,29 @@ public record SamlProvider : IdentityProvider
         set => this["SpEntityId"] = value;
     }
 
+    /// <summary>The single absolute authentication context class URI to request. Null omits the element.</summary>
+    public string? RequestedAuthnContextClassRef
+    {
+        get => this["RequestedAuthnContextClassRef"];
+        set => this["RequestedAuthnContextClassRef"] = value;
+    }
+
+    /// <summary>How to compare against the requested class. Defaults to exact when a class is configured.</summary>
+    public SamlAuthnContextComparison? RequestedAuthnContextComparison
+    {
+        get
+        {
+            var value = this["RequestedAuthnContextComparison"];
+            return value is not null
+                && Enum.TryParse<SamlAuthnContextComparison>(value, out var comparison)
+                && Enum.IsDefined(comparison)
+                && string.Equals(Enum.GetName(comparison), value, StringComparison.Ordinal)
+                    ? comparison
+                    : null;
+        }
+        set => this["RequestedAuthnContextComparison"] = value?.ToString();
+    }
+
     /// <summary>
     /// Whether to allow unsolicited (IdP-initiated) authentication responses.
     /// Defaults to false.

@@ -355,7 +355,7 @@ public sealed class UserManagementProfileServiceTests : IAsyncLifetime
         birthdayClaim.ValueType.ShouldBe(ClaimValueTypes.Date);
 
         var registeredClaim = ctx.IssuedClaims.Single(c => c.Type == "registered_at");
-        registeredClaim.Value.ShouldBe("2024-01-15T10:30:00.0000000+00:00");
+        registeredClaim.Value.ShouldBe("2024-01-15T10:30:00+00:00");
         registeredClaim.ValueType.ShouldBe(ClaimValueTypes.DateTime);
 
         var nicknameClaim = ctx.IssuedClaims.Single(c => c.Type == "nickname");

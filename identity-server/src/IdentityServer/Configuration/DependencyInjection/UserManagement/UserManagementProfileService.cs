@@ -6,6 +6,7 @@
 using System.Globalization;
 using System.Security.Claims;
 using Duende.IdentityModel;
+using Duende.IdentityServer.DataExtensions.Internal;
 using Duende.IdentityServer.Extensions;
 using Duende.IdentityServer.Models;
 using Duende.IdentityServer.Services;
@@ -123,8 +124,8 @@ public class UserManagementProfileService(
             bool b => (b ? "true" : "false", ClaimValueTypes.Boolean),
             int i => (i.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer32),
             decimal d => (d.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Double),
-            DateTimeOffset dto => (dto.ToString("O", CultureInfo.InvariantCulture), ClaimValueTypes.DateTime),
-            DateOnly date => (date.ToString("O", CultureInfo.InvariantCulture), ClaimValueTypes.Date),
+            DateTimeOffset dto => (AttributeDateFormats.Format(dto), ClaimValueTypes.DateTime),
+            DateOnly date => (AttributeDateFormats.Format(date), ClaimValueTypes.Date),
             _ => (value.ToString() ?? string.Empty, ClaimValueTypes.String)
         };
 

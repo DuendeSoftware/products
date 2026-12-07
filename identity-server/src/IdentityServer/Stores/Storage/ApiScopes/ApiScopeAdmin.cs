@@ -22,7 +22,8 @@ internal sealed class ApiScopeAdmin(
     IdentityResourceRepository identityResourceRepository,
     ApiResourceRepository resourceRepository,
     ClientRepository clientRepository,
-    ISchemaStore schemaStore) : IApiScopeAdmin
+    ISchemaStore schemaStore,
+    AttributeValueReader attributeValueReader) : IApiScopeAdmin
 {
     private const int MaxResourcesInError = 20;
 
@@ -34,14 +35,14 @@ internal sealed class ApiScopeAdmin(
             return SaveResult.Failure<ApiScopeId>(structuralError);
         }
 
-        var extendedPropertiesError = await ValidateExtendedPropertiesAsync(scope.ExtendedProperties, ct);
+        var (extendedPropertiesError, schema) = await ValidateExtendedPropertiesAsync(scope.ExtendedProperties, ct);
         if (extendedPropertiesError is not null)
         {
             return SaveResult.Failure<ApiScopeId>(extendedPropertiesError);
         }
 
         var id = Duende.Storage.UuidV7.New();
-        var dso = MapToDso(id.Value, scope.Name, scope.Enabled, scope.DisplayName, scope.Description, scope.ShowInDiscoveryDocument, scope.Required, scope.Emphasize, scope.UserClaims, scope.ExtendedProperties);
+        var dso = MapToDso(id.Value, scope.Name, scope.Enabled, scope.DisplayName, scope.Description, scope.ShowInDiscoveryDocument, scope.Required, scope.Emphasize, scope.UserClaims, scope.ExtendedProperties, schema);
 
         // The ScopeNameDso guard catches concurrent creates of the same name, but a row saved before the
         // guard existed has no guard to catch against. This read catches that legacy case.
@@ -121,13 +122,13 @@ internal sealed class ApiScopeAdmin(
             return SaveResult.Failure<ApiScopeId>(StorageError.NotFound("api_scope", idValue.ToString()));
         }
 
-        var extendedPropertiesError = await ValidateExtendedPropertiesAsync(scope.ExtendedProperties, ct);
+        var (extendedPropertiesError, schema) = await ValidateExtendedPropertiesAsync(scope.ExtendedProperties, ct);
         if (extendedPropertiesError is not null)
         {
             return SaveResult.Failure<ApiScopeId>(extendedPropertiesError);
         }
 
-        var dso = MapToDso(idValue, scope.Name, scope.Enabled, scope.DisplayName, scope.Description, scope.ShowInDiscoveryDocument, scope.Required, scope.Emphasize, scope.UserClaims, scope.ExtendedProperties);
+        var dso = MapToDso(idValue, scope.Name, scope.Enabled, scope.DisplayName, scope.Description, scope.ShowInDiscoveryDocument, scope.Required, scope.Emphasize, scope.UserClaims, scope.ExtendedProperties, schema);
 
         var previousName = existing.Value.Dso.Name;
         if (!string.Equals(previousName, scope.Name, StringComparison.Ordinal)
@@ -212,26 +213,26 @@ internal sealed class ApiScopeAdmin(
         fragments.Add($"{label} {names}");
     }
 
-    private async Task<StorageError?> ValidateExtendedPropertiesAsync(AttributeValueCollection extendedProperties, Ct ct)
+    private async Task<(StorageError? Error, IReadOnlyAttributeSchema? Schema)> ValidateExtendedPropertiesAsync(AttributeValueCollection extendedProperties, Ct ct)
     {
-        if (extendedProperties.Count == 0)
-        {
-            return null;
-        }
-
         var schema = await schemaStore.GetAsync(SchemaId.ApiScope, ct);
+
+        if (extendedProperties.Count == 0 && !schema.AttributeDefinitions.Values.Any(d => d.IsRequired))
+        {
+            return (null, schema);
+        }
 
         if (!extendedProperties.TryValidateAgainst(schema, out var errors))
         {
-            return StorageError.ValidationFailed(string.Join("; ", errors));
+            return (StorageError.ValidationFailed(string.Join("; ", errors)), schema);
         }
 
         if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.ApiScope, schema, extendedProperties) is { } indexError)
         {
-            return indexError;
+            return (indexError, schema);
         }
 
-        return null;
+        return (null, schema);
     }
 
     private static StorageError? ValidateStructure(string name, List<string>? userClaims)
@@ -265,7 +266,8 @@ internal sealed class ApiScopeAdmin(
         bool required,
         bool emphasize,
         List<string>? userClaims,
-        AttributeValueCollection extendedProperties) =>
+        AttributeValueCollection extendedProperties,
+        IReadOnlyAttributeSchema? schema) =>
         new()
         {
             Id = id,
@@ -277,10 +279,10 @@ internal sealed class ApiScopeAdmin(
             Required = required,
             Emphasize = emphasize,
             UserClaims = userClaims?.AsReadOnly() ?? [],
-            ExtendedAttributeValues = EavMapper.ToDsoList(extendedProperties)
+            ExtendedAttributeValues = EavMapper.ToDsoList(schema, extendedProperties)
         };
 
-    private static ApiScopeConfiguration MapToConfiguration(ApiScopeDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
+    private ApiScopeConfiguration MapToConfiguration(ApiScopeDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             Name = dso.Name,
@@ -291,7 +293,7 @@ internal sealed class ApiScopeAdmin(
             Required = dso.Required,
             Emphasize = dso.Emphasize,
             UserClaims = new List<string>(dso.UserClaims),
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList(),
+            ExtendedProperties = attributeValueReader.Read(dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForApiScope(dso)).Values.ToList(),
             Created = timestamps.Created,
             LastUpdated = timestamps.LastUpdated
         };

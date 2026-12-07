@@ -10,8 +10,15 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.DataExtensions.Internal.Storage;
+using Duende.Storage;
+using Duende.Storage.Internal;
+using Duende.Storage.Internal.Operations;
+using Duende.Storage.Internal.Querying.SearchFields;
 using Duende.UserManagement;
+using Duende.UserManagement.Internal.Storage;
 using Duende.UserManagement.Profiles;
+using Duende.UserManagement.Profiles.Internal.Storage;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Duende.Platform.UserManagement.Scim;
 
@@ -53,6 +60,73 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
         stored.RootElement.GetProperty("userName").GetString().ShouldBe("alice");
         stored.RootElement.TryGetProperty("displayName", out _).ShouldBeFalse();
         stored.RootElement.TryGetProperty("externalId", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Patch_replace_with_a_null_sub_attribute_at_the_top_level_removes_the_key()
+    {
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterScimUserSchemaAsync();
+        var (created, createdBody) = await Fixture.Client.CreateUserAsync(
+            "frank", new { name = new { givenName = "Frank", familyName = "Original" } });
+        created.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimHttpClient.GetUserId(createdBody);
+
+        var payload = new
+        {
+            schemas = new[] { ScimHttpClient.PatchOpSchemaUrn },
+            Operations = new object[]
+            {
+                new
+                {
+                    op = "replace",
+                    path = "name",
+                    value = new Dictionary<string, object?> { ["givenName"] = "Frank", ["familyName"] = null }
+                }
+            }
+        };
+
+        using var response = await Fixture.Client.PatchAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("name").TryGetProperty("familyName", out _).ShouldBeFalse();
+
+        using var getResponse2 = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+        using var stored2 = await JsonDocument.ParseAsync(await getResponse2.Content.ReadAsStreamAsync());
+        stored2.RootElement.GetProperty("name").TryGetProperty("familyName", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Patch_replace_with_a_null_value_at_a_sub_attribute_path_removes_the_key()
+    {
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterScimUserSchemaAsync();
+        var (created, createdBody) = await Fixture.Client.CreateUserAsync(
+            "grace", new { name = new { givenName = "Grace", familyName = "Original" } });
+        created.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimHttpClient.GetUserId(createdBody);
+
+        var payload = new
+        {
+            schemas = new[] { ScimHttpClient.PatchOpSchemaUrn },
+            Operations = new object?[]
+            {
+                new Dictionary<string, object?> { ["op"] = "replace", ["path"] = "name.familyName", ["value"] = null }
+            }
+        };
+
+        using var response = await Fixture.Client.PatchAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("name").TryGetProperty("familyName", out _).ShouldBeFalse();
+
+        using var getResponse2 = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+        using var stored2 = await JsonDocument.ParseAsync(await getResponse2.Content.ReadAsStreamAsync());
+        stored2.RootElement.GetProperty("name").TryGetProperty("familyName", out _).ShouldBeFalse();
     }
 
     [Fact]
@@ -109,7 +183,7 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
     }
 
     [Fact]
-    public async Task Patch_with_value_path_on_an_entry_with_undefined_property_names_differing_only_in_case_returns_400_invalidValue()
+    public async Task Patch_with_value_path_on_a_profile_stored_with_undefined_property_names_differing_only_in_case_ignores_them()
     {
         await Fixture.InitializeAsync();
         var ct = TestContext.Current.CancellationToken;
@@ -123,11 +197,31 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
         attributes.Set(AttributeCode.Create("username"), "alice");
         attributes.Set(AttributeValue.Load<IReadOnlyList<object>>(AttributeCode.Create("contacts"), new List<object>
         {
-            new Dictionary<string, object> { ["type"] = "work", ["foo"] = "first", ["FOO"] = "second" },
+            new Dictionary<string, object> { ["type"] = "work" },
             new Dictionary<string, object> { ["type"] = "home", ["value"] = "home" }
         }));
         var id = UserSubjectId.New();
         (await Fixture.UserProfileAdmin.CreateAsync(id, attributes, ct)).IsSuccess.ShouldBeTrue("the stored profile is a precondition");
+
+        // Writes no longer accept properties the schema doesn't define, so store them the way data written
+        // under an earlier schema looks.
+        var (profile, version, _) = (await Fixture.Services.GetRequiredService<UserProfileRepository>().TryReadAsync(id, ct))!.Value;
+        var storedWithUndefinedProperties = new UserProfileDso.V1(profile.Id.Uuid.Value, id.Value,
+        [
+            new AttributeValueDso.V1("username", "alice"),
+            new AttributeValueDso.V1("contacts", new List<object>
+            {
+                new Dictionary<string, object> { ["type"] = "work", ["foo"] = "first", ["FOO"] = "second" },
+                new Dictionary<string, object> { ["type"] = "home", ["value"] = "home" }
+            })
+        ]);
+        var storage = await Fixture.Services.GetRequiredService<IPartitionedStorageFactory>()
+            .GetPartitionedStorageAsync(DataCategoryName.UserManagement, ct);
+        (await storage.ExecuteBatchAsync(
+        [
+            UpdateOperation.For(profile.Id.Uuid, storedWithUndefinedProperties, version,
+                [DataStorageKey.Create(Duende.UserManagement.Profiles.Internal.Storage.UserSubjectIdDskV1.Create(id))], SearchFieldCollection.Empty, Expiration.NoExpiration)
+        ], [], ct)).Success.ShouldBeTrue();
         var payload = new
         {
             schemas = new[] { ScimHttpClient.PatchOpSchemaUrn },
@@ -137,11 +231,11 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
         using var response = await Fixture.Client.PatchAsync(
             $"{ScimHttpClient.UsersRoute}/{id.Value}", ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
-        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
         using var stored = await JsonDocument.ParseAsync(await Fixture.Client.GetStreamAsync($"{ScimHttpClient.UsersRoute}/{id.Value}", ct), cancellationToken: ct);
-        stored.RootElement.GetProperty("contacts")[1].GetProperty("value").GetString().ShouldBe("home");
+        var contacts = stored.RootElement.GetProperty("contacts");
+        contacts[1].GetProperty("value").GetString().ShouldBe("changed");
+        contacts[0].EnumerateObject().Select(p => p.Name).ShouldBe(["type"]);
     }
 
     [Theory]
@@ -1311,6 +1405,29 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
     }
 
     [Fact]
+    public async Task Patch_add_with_value_path_and_a_null_sub_attribute_removes_that_sub_attribute_from_matching_entries()
+    {
+        var id = await CreateUserWithEmailsAsync("hank",
+            new { value = "a@example.com", type = "work" });
+        var payload = new
+        {
+            schemas = new[] { ScimHttpClient.PatchOpSchemaUrn },
+            Operations = new object[]
+            {
+                new { op = "add", path = "emails[type eq \"work\"]", value = new Dictionary<string, object?> { ["type"] = null } }
+            }
+        };
+
+        var response = await Fixture.Client.PatchAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var stored = await Fixture.Client.GetFromJsonAsync<ScimUserWithEmails>($"{ScimHttpClient.UsersRoute}/{id}");
+        _ = stored.ShouldNotBeNull();
+        stored.Emails.ShouldBeEquivalentTo(new[] { new ScimEmail { Value = "a@example.com" } });
+    }
+
+    [Fact]
     public async Task Patch_replace_with_value_path_changes_every_matching_entry()
     {
         var id = await CreateUserWithEmailsAsync("bob",
@@ -1763,7 +1880,7 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
     }
 
     [Fact]
-    public async Task Patch_add_duplicate_of_a_stored_entry_with_a_different_primary_does_not_duplicate_it()
+    public async Task Patch_add_two_primary_entries_in_one_operation_returns_400_invalid_value_and_changes_nothing_even_when_one_duplicates_a_stored_entry()
     {
         var id = await CreateUserWithEmailsAsync("harold",
             new { value = "harold@work.example.com", type = "work", primary = false });
@@ -1788,17 +1905,13 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
         var response = await Fixture.Client.PatchAsync(
             $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        var user = await response.Content.ReadFromJsonAsync<ScimUserWithEmails>();
-        _ = user.ShouldNotBeNull();
-        // The stored "work" entry and the added "work" entry are the same value, so even though the
-        // added one asks for primary:true, the final list keeps the stored entry only once, and the
-        // last entry that actually asked for primary wins (the added "home" entry).
-        user.Emails.ShouldBeEquivalentTo(new[]
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, "the request's own entries mark two of them primary, even though one duplicates a stored entry");
+        var getResponse = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+        var stored = await getResponse.Content.ReadFromJsonAsync<ScimUserWithEmails>();
+        stored.ShouldNotBeNull().Emails.ShouldBeEquivalentTo(new[]
         {
-            new ScimEmail { Value = "harold@work.example.com", Type = "work", Primary = false },
-            new ScimEmail { Value = "harold@home.example.com", Type = "home", Primary = true }
-        }, "duplicates are removed after primary handling, keeping the stored entry");
+            new ScimEmail { Value = "harold@work.example.com", Type = "work", Primary = false }
+        });
     }
 
     [Fact]
@@ -1980,7 +2093,7 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
     }
 
     [Fact]
-    public async Task Patch_add_two_primary_emails_in_the_same_operation_keeps_only_the_last_one_primary()
+    public async Task Patch_add_two_primary_emails_in_the_same_operation_returns_400_invalid_value_and_changes_nothing()
     {
         var id = await CreateUserWithEmailsAsync("rhonda",
             new { value = "rhonda@work.example.com", type = "work" });
@@ -2005,14 +2118,15 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
         var response = await Fixture.Client.PatchAsync(
             $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        var user = await response.Content.ReadFromJsonAsync<ScimUserWithEmails>();
-        _ = user.ShouldNotBeNull();
-        user.Emails.ShouldBeEquivalentTo(new[]
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, "the request's own entries mark two of them primary");
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+
+        var getResponse = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+        var stored = await getResponse.Content.ReadFromJsonAsync<ScimUserWithEmails>();
+        stored.ShouldNotBeNull().Emails.ShouldBeEquivalentTo(new[]
         {
-            new ScimEmail { Value = "rhonda@work.example.com", Type = "work", Primary = null },
-            new ScimEmail { Value = "rhonda@home.example.com", Type = "home", Primary = false },
-            new ScimEmail { Value = "rhonda@other.example.com", Type = "other", Primary = true }
+            new ScimEmail { Value = "rhonda@work.example.com", Type = "work", Primary = null }
         });
     }
 
@@ -2567,6 +2681,45 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
         stored.RootElement.GetProperty("name").Deserialize<ScimName>().ShouldBeEquivalentTo(new ScimName { FamilyName = "Lee" });
     }
 
+    [Theory]
+    [InlineData("""{ "op": "replace", "path": "emails[type eq \"work\"]", "value": { "display": null } }""")]
+    [InlineData("""{ "op": "add", "path": "emails[type eq \"work\"]", "value": { "display": null } }""")]
+    public async Task Patch_null_sub_attribute_in_value_path_value_clears_only_that_sub_attribute(string operationJson)
+    {
+        var id = await CreateUserWithEmailsAsync("ann",
+            new { value = "a@example.com", type = "work", display = "d" },
+            new { value = "b@example.com", type = "work", display = "e" },
+            new { value = "c@example.com", type = "home", display = "f" });
+
+        var patchResponse = await PatchUserAsync(id, operationJson);
+
+        patchResponse.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var getResponse = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+        var stored = await getResponse.Content.ReadFromJsonAsync<ScimUserWithEmails>();
+        stored.ShouldNotBeNull().Emails.ShouldBeEquivalentTo(new[]
+        {
+            new ScimEmail { Value = "a@example.com", Type = "work" },
+            new ScimEmail { Value = "b@example.com", Type = "work" },
+            new ScimEmail { Value = "c@example.com", Type = "home", Display = "f" }
+        });
+    }
+
+    [Fact]
+    public async Task Patch_null_for_every_sub_attribute_in_value_path_value_removes_the_entry()
+    {
+        var id = await CreateUserWithEmailsAsync("ann",
+            new { value = "a@example.com", type = "work" },
+            new { value = "b@example.com", type = "home" });
+
+        var patchResponse = await PatchUserAsync(id,
+            """{ "op": "replace", "path": "emails[type eq \"work\"]", "value": { "value": null, "type": null } }""");
+
+        patchResponse.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var getResponse = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+        var stored = await getResponse.Content.ReadFromJsonAsync<ScimUserWithEmails>();
+        stored.ShouldNotBeNull().Emails.ShouldBeEquivalentTo(new[] { new ScimEmail { Value = "b@example.com", Type = "home" } });
+    }
+
     [Fact]
     public async Task Patch_null_for_every_sub_attribute_in_complex_value_clears_the_attribute()
     {
@@ -2943,26 +3096,40 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
             "the value object is merged into the entry, so its type stays");
     }
 
-    [Fact]
-    public async Task Patch_replace_with_value_path_replaces_matching_entry_with_value_object()
+    [Theory]
+    [InlineData("""{"op":"replace","path":"emails[type eq \"work\"]","value":{"type":"home"}}""", "home", null, "A")]
+    [InlineData("""{"op":"replace","path":"emails[type eq \"work\"]","value":{"type":"home","display":"x"}}""", "home", "x", "A")]
+    [InlineData("""{"op":"add","path":"emails[type eq \"work\"]","value":{"type":"home"}}""", "home", null, "A")]
+    [InlineData("""{"op":"replace","path":"name","value":{"givenName":"B"}}""", "work", null, "B")]
+    [InlineData("""{"op":"replace","value":{"name":{"givenName":"B"}}}""", "work", null, "B")]
+    public async Task Patch_with_a_complex_value_keeps_the_sub_attributes_the_request_leaves_out(
+        string operationJson, string expectedEmailType, string? expectedEmailDisplay, string expectedGivenName)
     {
-        var id = await CreateUserWithEmailsAsync("karl", new { value = "karl@home.example.com", type = "home" });
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterScimUserSchemaAsync();
+        var (createResponse, createBody) = await Fixture.Client.CreateUserAsync("karl", new
+        {
+            emails = new[] { new { value = "a@example.com", type = "work" } },
+            name = new { givenName = "A", familyName = "F" }
+        });
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
         var payload = new
         {
             schemas = new[] { ScimHttpClient.PatchOpSchemaUrn },
-            Operations = new[] { new { op = "replace", path = "emails[type eq \"home\"]", value = new { value = "karl@new.example.com" } } }
+            Operations = new[] { JsonSerializer.Deserialize<JsonElement>(operationJson) }
         };
 
         var response = await Fixture.Client.PatchAsync(
-            $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
+            $"{ScimHttpClient.UsersRoute}/{ScimHttpClient.GetUserId(createBody)}", ScimHttpClient.ScimJsonContent(payload));
 
-        response.StatusCode.ShouldBe(HttpStatusCode.OK, "a replace with a value object is accepted");
-        var user = await response.Content.ReadFromJsonAsync<ScimUserWithEmails>();
-        _ = user.ShouldNotBeNull();
-        user.Emails.ShouldBeEquivalentTo(
-            new[] { new ScimEmail { Value = "karl@new.example.com" } },
-            "the value object replaces the entry, so its type is gone");
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var body = await response.Content.ReadAsStringAsync();
+        JsonSerializer.Deserialize<ScimUserWithEmails>(body)!.Emails.ShouldBeEquivalentTo(
+            new[] { new ScimEmail { Value = "a@example.com", Type = expectedEmailType, Display = expectedEmailDisplay } });
+        JsonSerializer.Deserialize<ScimUserWithName>(body)!.Name.ShouldBeEquivalentTo(
+            new ScimName { GivenName = expectedGivenName, FamilyName = "F" });
     }
+
     [Fact]
     public async Task Patch_remove_with_value_path_removes_only_matching_entries()
     {
@@ -3239,9 +3406,20 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
     [Fact]
     public async Task Patch_with_value_path_that_does_not_set_primary_keeps_primary_on_other_entries()
     {
-        var id = await CreateUserWithEmailsAsync("wanda",
-            new { value = "wanda@work.example.com", type = "work", primary = true },
-            new { value = "wanda@home.example.com", type = "home", primary = true });
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterScimUserSchemaAsync();
+        var subjectId = await Fixture.StoreProfileDirectlyAsync(
+            new AttributeValueDso.V1("username", "wanda"),
+            new AttributeValueDso.V1(
+                "emails",
+                JsonSerializer.Deserialize<JsonElement>(
+                    """
+                    [
+                      { "value": "wanda@work.example.com", "type": "work", "primary": true },
+                      { "value": "wanda@home.example.com", "type": "home", "primary": true }
+                    ]
+                    """)));
+        var id = subjectId.Value;
         var payload = new
         {
             schemas = new[] { ScimHttpClient.PatchOpSchemaUrn },
@@ -3518,7 +3696,7 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
         var entryA = events.Single(e => e.GetProperty("count").GetInt32() == 3);
         entryA.GetProperty("label").GetString().ShouldBe("A-changed", "the selected entry's label is replaced");
         entryA.GetProperty("on").GetString().ShouldBe("2026-01-01", "the selected entry's date sub-attribute is unchanged");
-        entryA.GetProperty("at").GetString().ShouldBe("2026-01-01T00:00:00.0000000+00:00", "the selected entry's date-time sub-attribute is unchanged");
+        entryA.GetProperty("at").GetString().ShouldBe("2026-01-01T00:00:00+00:00", "the selected entry's date-time sub-attribute is unchanged");
         var entryB = events.Single(e => e.GetProperty("count").GetInt32() == 7);
         entryB.GetProperty("label").GetString().ShouldBe("B", "the entry that did not match the filter is unchanged");
     }
@@ -3640,7 +3818,7 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
         using var body = await JsonDocument.ParseAsync(await stored.Content.ReadAsStreamAsync());
         var entry = body.RootElement.GetProperty("events").EnumerateArray().Single();
         entry.GetProperty("on").GetString().ShouldBe("2026-02-02", "the saved date is in the expected format");
-        entry.GetProperty("at").GetString().ShouldBe("2026-02-02T12:00:00.0000000+00:00", "the saved date-time is in the expected format");
+        entry.GetProperty("at").GetString().ShouldBe("2026-02-02T12:00:00+00:00", "the saved date-time is in the expected format");
     }
 
     [Fact]
@@ -3873,7 +4051,7 @@ public sealed class ScimPatchUserEndpointTests(ITestOutputHelper output, WebServ
     [Theory]
     [InlineData(ScalarDataType.Integer, 3, "3")]
     [InlineData(ScalarDataType.Date, "2026-01-01", "\"2026-01-01\"")]
-    [InlineData(ScalarDataType.DateTime, "2026-01-01T00:00:00Z", "\"2026-01-01T00:00:00.0000000+00:00\"")]
+    [InlineData(ScalarDataType.DateTime, "2026-01-01T00:00:00Z", "\"2026-01-01T00:00:00+00:00\"")]
     public async Task Patch_replace_label_of_a_complex_attribute_keeps_the_typed_sub_attribute(
         ScalarDataType dataType, object typedValue, string expectedJson)
     {

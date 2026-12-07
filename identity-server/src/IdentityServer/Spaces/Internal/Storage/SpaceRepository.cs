@@ -28,6 +28,7 @@ internal sealed class SpaceRepository(
     [FromKeyedServices(SpacesServiceProviderKeys.SpacesCache)] HybridCache cache,
     ISchemaStore schemaStore,
     ISpaceContextAccessor spaceContextAccessor,
+    AttributeValueReader attributeValueReader,
     ILogger<SpaceRepository> logger)
 {
     private const int MaxPoolIdRetries = 3;
@@ -162,9 +163,9 @@ internal sealed class SpaceRepository(
     {
         var spaceGuid = Guid.CreateVersion7();
         SpaceId spaceId = spaceGuid;
-        var spaceDso = ToDso(spaceId, name, enabled, poolId, patterns, extendedProperties: extendedProperties);
-        var highWaterMarkDso = new SpacePoolIdHighWaterMarkDso.V1(nextMaxPoolId);
         var schema = await GetSpaceSchemaAsync(ct);
+        var spaceDso = ToDso(spaceId, name, enabled, poolId, patterns, extendedProperties: extendedProperties, schema: schema);
+        var highWaterMarkDso = new SpacePoolIdHighWaterMarkDso.V1(nextMaxPoolId);
         var keys = BuildKeys(patterns, poolId, schema, extendedProperties);
         var partitionedStorage = storageAccessor.GetManagementStorage();
 
@@ -239,8 +240,8 @@ internal sealed class SpaceRepository(
         var spaceGuid = Guid.CreateVersion7();
         SpaceId spaceId = spaceGuid;
 
-        var dso = ToDso(spaceId, name, enabled, poolId, patterns, extendedProperties: extendedProperties);
         var schema = await GetSpaceSchemaAsync(ct);
+        var dso = ToDso(spaceId, name, enabled, poolId, patterns, extendedProperties: extendedProperties, schema: schema);
         var keys = BuildKeys(patterns, poolId, schema, extendedProperties);
 
         var partitionedStorage = storageAccessor.GetManagementStorage();
@@ -347,6 +348,24 @@ internal sealed class SpaceRepository(
     /// logically deleted spaces, allowing administrative tooling to inspect them.
     /// </summary>
     internal async Task<GetResult<SpaceConfiguration>> GetByIdRawAsync(SpaceId id, Ct ct)
+    {
+        var partitionedStorage = storageAccessor.GetManagementStorage();
+        var result = await partitionedStorage.TryReadAsync(SpaceDso.EntityType, UuidV7.From(id.Value), ct);
+        if (!result.Found)
+        {
+            return GetResult.NotFound<SpaceConfiguration>();
+        }
+
+        var dso = SpaceDso.ToCurrent(result.Dso);
+        return GetResult.Found(ToEntityForAdmin(dso, await GetSpaceSchemaAsync(ct), EntityTimestamps.From(result)), result.Version.Value);
+    }
+
+    /// <summary>
+    /// Silent variant of <see cref="GetByIdRawAsync"/>: includes logically deleted spaces like the admin
+    /// read, but doesn't log the schema-drift warning. Used by <c>SpaceAdmin</c>'s
+    /// undelete pre-check, so a drifted undelete logs the warning once, from <see cref="UndeleteAsync"/>, not twice.
+    /// </summary>
+    internal async Task<GetResult<SpaceConfiguration>> GetByIdRawSilentlyAsync(SpaceId id, Ct ct)
     {
         var partitionedStorage = storageAccessor.GetManagementStorage();
         var result = await partitionedStorage.TryReadAsync(SpaceDso.EntityType, UuidV7.From(id.Value), ct);
@@ -491,13 +510,14 @@ internal sealed class SpaceRepository(
         // forward the currently stored value.
         var poolId = currentDso.PoolId;
 
-        var dso = ToDso(id, space.Name, space.Enabled, poolId, space.MatchPatterns, currentDso.IsDeleted, extendedProperties);
+        var schemaForDso = await GetSpaceSchemaAsync(ct);
+        var dso = ToDso(id, space.Name, space.Enabled, poolId, space.MatchPatterns, currentDso.IsDeleted, extendedProperties, schemaForDso);
 
         // A logically deleted space keeps its EAV unique keys and attribute search fields dropped
         // (see DeleteAsync), so its attribute values stay reusable by other spaces even if the
         // caller updates ExtendedProperties as part of a non-operational metadata edit. Rebuilding
         // those keys here would silently re-claim values that DeleteAsync intentionally released.
-        var schema = currentDso.IsDeleted ? null : await GetSpaceSchemaAsync(ct);
+        var schema = currentDso.IsDeleted ? null : schemaForDso;
         var eavAttributes = currentDso.IsDeleted ? null : extendedProperties;
         var keys = BuildKeys(space.MatchPatterns, poolId, schema, eavAttributes);
 
@@ -563,6 +583,8 @@ internal sealed class SpaceRepository(
         }
 
         var dso = currentDso with { IsDeleted = true };
+        // Copies the stored entries unchanged on purpose: a soft delete does not read or convert
+        // them, so there is nothing to skip or warn about here. Undelete is what reads them back.
         // On delete, drop EAV unique keys so attribute values can be reused by other spaces.
         var keys = BuildKeys(deletedPatterns, currentDso.PoolId, schema: null, attributes: null);
 
@@ -611,14 +633,14 @@ internal sealed class SpaceRepository(
         }
 
         var schema = await GetSpaceSchemaAsync(ct);
-        var extendedProperties = EavMapper.ToMutableCollection(
-            EavMapper.ToAttributeValues(currentDso.ExtendedAttributeValues ?? [], schema).ToList());
-
-        var driftErrors = DetectSchemaDrift(currentDso, extendedProperties);
-        if (driftErrors.Count > 0)
-        {
-            return SaveResult.Failure<SpaceId>([.. driftErrors]);
-        }
+        // Undelete must always succeed: there is no recovery path if it fails. Read through the
+        // shared reader, which warns once about any stored value it has to skip. No required-attribute
+        // check runs here, neither for skipped values nor for attributes that became required after the
+        // soft delete: a later update (which does run the check) is where the user supplies the missing
+        // values. Keys and search fields are built below from exactly these values, so what is stored is
+        // always exactly what is keyed; a value left out here loses the unique key it would have claimed.
+        var converted = attributeValueReader.Read(currentDso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForSpace(currentDso));
+        var extendedProperties = EavMapper.ToMutableCollection(converted.Values);
 
         var conflicts = await DetectEavConflictsAsync(partitionedStorage, extendedProperties, schema, id, ct);
         if (conflicts.Count > 0)
@@ -626,7 +648,7 @@ internal sealed class SpaceRepository(
             return SaveResult.Failure<SpaceId>([.. conflicts]);
         }
 
-        var dso = ToDso(id, currentDso.Name, currentDso.Enabled, currentDso.PoolId, patterns, isDeleted: false, extendedProperties);
+        var dso = ToDso(id, currentDso.Name, currentDso.Enabled, currentDso.PoolId, patterns, isDeleted: false, extendedProperties, schema);
         var keys = BuildKeys(patterns, currentDso.PoolId, schema, extendedProperties);
 
         var result = await partitionedStorage.UpdateAsync(
@@ -659,37 +681,6 @@ internal sealed class SpaceRepository(
         await BustCacheForSpaceAsync(id, patterns, currentDso.PoolId, ct);
 
         return SaveResult.Success(id, current.Version.Value + 1);
-    }
-
-    /// <summary>
-    /// Detects extended attribute values that are stored on the space but not representable under the
-    /// current schema. EavMapper.ToAttributeValues silently drops such attributes, which would otherwise
-    /// cause silent data loss and a hole in uniqueness enforcement when the space is restored.
-    /// </summary>
-    private static List<ErrorResult> DetectSchemaDrift(
-        SpaceDso.V1 currentDso,
-        AttributeValueCollection extendedProperties)
-    {
-        var storedValues = currentDso.ExtendedAttributeValues ?? [];
-
-        if (storedValues.Count == extendedProperties.Count)
-        {
-            return [];
-        }
-
-        var mappedCodes = extendedProperties.Select(a => a.Code.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var droppedCodes = storedValues
-            .Select(v => v.Name)
-            .Where(name => !mappedCodes.Contains(name))
-            .OrderBy(name => name, StringComparer.Ordinal)
-            .ToList();
-
-        return droppedCodes
-            .Select(droppedCode => new ErrorResult(
-                "schema_drift",
-                $"Attribute '{droppedCode}' is stored on the space but could not be restored under the current schema.",
-                [droppedCode]))
-            .ToList();
     }
 
     /// <summary>
@@ -988,7 +979,8 @@ internal sealed class SpaceRepository(
         int poolId,
         IReadOnlyList<SpaceMatchPattern> patterns,
         bool isDeleted = false,
-        AttributeValueCollection? extendedProperties = null) =>
+        AttributeValueCollection? extendedProperties = null,
+        IReadOnlyAttributeSchema? schema = null) =>
         new(
             SpaceId: id.Value,
             Name: name,
@@ -997,7 +989,7 @@ internal sealed class SpaceRepository(
             MatchPatterns: patterns.Select(p => new SpaceDso.MatchPatternV1(p.Origin, p.Path)).ToList(),
             IsDeleted: isDeleted,
             ExtendedAttributeValues: extendedProperties is { Count: > 0 }
-                ? EavMapper.ToDsoList(extendedProperties)
+                ? EavMapper.ToDsoList(schema, extendedProperties)
                 : null);
 
     private static SpaceConfiguration ToEntity(SpaceDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
@@ -1011,7 +1003,23 @@ internal sealed class SpaceRepository(
                 .Select(p => new SpaceMatchPattern { Origin = p.Origin, Path = p.Path })
                 .ToList(),
             ExtendedProperties = ToExtendedPropertiesCollection(
-                EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema), schema),
+                AttributeValueReader.ReadSilently(dso.ExtendedAttributeValues, schema).Values, schema),
+            Created = timestamps.Created,
+            LastUpdated = timestamps.LastUpdated
+        };
+
+    private SpaceConfiguration ToEntityForAdmin(SpaceDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
+        new()
+        {
+            Name = dso.Name,
+            Enabled = dso.Enabled,
+            PoolId = dso.PoolId,
+            IsDeleted = dso.IsDeleted,
+            MatchPatterns = dso.MatchPatterns
+                .Select(p => new SpaceMatchPattern { Origin = p.Origin, Path = p.Path })
+                .ToList(),
+            ExtendedProperties = ToExtendedPropertiesCollection(
+                attributeValueReader.Read(dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForSpace(dso)).Values, schema),
             Created = timestamps.Created,
             LastUpdated = timestamps.LastUpdated
         };
@@ -1037,6 +1045,18 @@ internal sealed class SpaceRepository(
     }
 
     /// <summary>
+    /// Reads the space's stored attribute values once, through <see cref="AttributeValueReader.Read"/>, so
+    /// <see cref="Duende.Spaces.Internal.SpaceStore"/>'s cache factories log the schema-drift warning once
+    /// per cache fill, naming the space's natural key (<see cref="StoredAttributeOwner.ForSpace"/>). The
+    /// converted values are discarded: the only purpose of this call is the side-effecting warning.
+    /// </summary>
+    internal async Task ReportStoredAttributesAsync(SpaceDso.V1 dso, Ct ct)
+    {
+        var schema = await GetSpaceSchemaAsync(ct);
+        attributeValueReader.Read(dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForSpace(dso));
+    }
+
+    /// <summary>
     /// Maps the stored space record to <see cref="SpaceConfiguration"/> with the current space schema.
     /// <see cref="SpaceStore"/> calls it with cached <see cref="SpaceDso.V1"/> records too, so a cached
     /// read is typed by the schema of the moment, not by the schema that applied when it was cached.
@@ -1054,6 +1074,17 @@ internal sealed class SpaceRepository(
     {
         var schema = await GetSpaceSchemaAsync(ct);
         return ToEntity(dso, schema, timestamps);
+    }
+
+    /// <summary>
+    /// Admin variant of <see cref="MapToConfigurationAsync"/>: reads through <see cref="AttributeValueReader.Read"/>,
+    /// logging a warning naming the space's natural key (<see cref="StoredAttributeOwner.ForSpace"/>) when a
+    /// stored value is skipped. Used by admin read paths, never by <see cref="Duende.Spaces.Internal.SpaceStore"/>.
+    /// </summary>
+    internal async Task<SpaceConfiguration> MapToConfigurationForAdminAsync(SpaceDso.V1 dso, EntityTimestamps timestamps, Ct ct)
+    {
+        var schema = await GetSpaceSchemaAsync(ct);
+        return ToEntityForAdmin(dso, schema, timestamps);
     }
 
     /// <summary>

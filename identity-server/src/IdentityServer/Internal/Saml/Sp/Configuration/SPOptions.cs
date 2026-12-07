@@ -6,7 +6,6 @@ using System.Security.Cryptography.X509Certificates;
 using Duende.IdentityServer.Internal.Saml.Sp.Helpers;
 using Duende.IdentityServer.Internal.Saml.Sp.Metadata;
 using Duende.IdentityServer.Internal.Saml.Sp.Protocol;
-using Duende.IdentityServer.Internal.Saml.Sp.Tokens;
 using Duende.IdentityServer.Saml.Infrastructure;
 using Microsoft.IdentityModel.Tokens;
 
@@ -377,23 +376,6 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Configuration
         /// Adapter to logging framework of hosting application.
         /// </summary>
         public ILoggerAdapter Logger { get; set; }
-
-        private ITokenReplayCache tokenReplayCache;
-        public ITokenReplayCache TokenReplayCache
-        {
-            get
-            {
-                if (tokenReplayCache == null)
-                {
-                    tokenReplayCache = new TokenReplayCache();
-                }
-                return tokenReplayCache;
-            }
-            set
-            {
-                tokenReplayCache = value;
-            }
-        }
 
         /// <summary>
         /// Template for token validation parameters. Some security critical validation

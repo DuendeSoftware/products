@@ -54,9 +54,6 @@ _ = builder.Services
     _ = users.EnableScim(
         options =>
         {
-            options.EnableUsers = true;
-            options.EnableGroups = true;
-
             // Microsoft's SCIM validator cannot synthesize test data for a
             // write-only "password" attribute and throws instead of skipping
             // it. Disable schema advertisement of changePassword here so the

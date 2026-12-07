@@ -22,7 +22,8 @@ internal sealed class IdentityResourceAdmin(
     ApiScopeRepository apiScopeRepository,
     ClientRepository clientRepository,
     SamlServiceProviderRepository samlServiceProviderRepository,
-    ISchemaStore schemaStore) : IIdentityResourceAdmin
+    ISchemaStore schemaStore,
+    AttributeValueReader attributeValueReader) : IIdentityResourceAdmin
 {
     private const int MaxResourcesInError = 20;
     public async Task<SaveResult<IdentityResourceId>> CreateAsync(CreateIdentityResource resource, Ct ct)
@@ -33,14 +34,14 @@ internal sealed class IdentityResourceAdmin(
             return SaveResult.Failure<IdentityResourceId>(structuralError);
         }
 
-        var extendedPropertiesError = await ValidateExtendedPropertiesAsync(resource.ExtendedProperties, ct);
+        var (extendedPropertiesError, schema) = await ValidateExtendedPropertiesAsync(resource.ExtendedProperties, ct);
         if (extendedPropertiesError is not null)
         {
             return SaveResult.Failure<IdentityResourceId>(extendedPropertiesError);
         }
 
         var id = Duende.Storage.UuidV7.New();
-        var dso = MapToDso(id.Value, resource.Name, resource.Enabled, resource.DisplayName, resource.Description, resource.ShowInDiscoveryDocument, resource.Required, resource.Emphasize, resource.UserClaims, resource.ExtendedProperties);
+        var dso = MapToDso(id.Value, resource.Name, resource.Enabled, resource.DisplayName, resource.Description, resource.ShowInDiscoveryDocument, resource.Required, resource.Emphasize, resource.UserClaims, resource.ExtendedProperties, schema);
 
         // The ScopeNameDso guard catches concurrent creates of the same name, but a row saved before the
         // guard existed has no guard to catch against. This read catches that legacy case.
@@ -113,7 +114,7 @@ internal sealed class IdentityResourceAdmin(
             return SaveResult.Failure<IdentityResourceId>(structuralError);
         }
 
-        var extendedPropertiesError = await ValidateExtendedPropertiesAsync(resource.ExtendedProperties, ct);
+        var (extendedPropertiesError, schema) = await ValidateExtendedPropertiesAsync(resource.ExtendedProperties, ct);
         if (extendedPropertiesError is not null)
         {
             return SaveResult.Failure<IdentityResourceId>(extendedPropertiesError);
@@ -126,7 +127,7 @@ internal sealed class IdentityResourceAdmin(
             return SaveResult.Failure<IdentityResourceId>(StorageError.NotFound("identity_resource", idValue.ToString()));
         }
 
-        var dso = MapToDso(idValue, resource.Name, resource.Enabled, resource.DisplayName, resource.Description, resource.ShowInDiscoveryDocument, resource.Required, resource.Emphasize, resource.UserClaims, resource.ExtendedProperties);
+        var dso = MapToDso(idValue, resource.Name, resource.Enabled, resource.DisplayName, resource.Description, resource.ShowInDiscoveryDocument, resource.Required, resource.Emphasize, resource.UserClaims, resource.ExtendedProperties, schema);
 
         var previousName = existing.Value.Dso.Name;
         if (!string.Equals(previousName, resource.Name, StringComparison.Ordinal)
@@ -211,26 +212,26 @@ internal sealed class IdentityResourceAdmin(
         return result.ConvertTo(item => MapToListItem(item.Dso, item.Timestamps)).ToModel(request.Range);
     }
 
-    private async Task<StorageError?> ValidateExtendedPropertiesAsync(AttributeValueCollection extendedProperties, Ct ct)
+    private async Task<(StorageError? Error, IReadOnlyAttributeSchema? Schema)> ValidateExtendedPropertiesAsync(AttributeValueCollection extendedProperties, Ct ct)
     {
-        if (extendedProperties.Count == 0)
-        {
-            return null;
-        }
-
         var schema = await schemaStore.GetAsync(SchemaId.IdentityResource, ct);
+
+        if (extendedProperties.Count == 0 && !schema.AttributeDefinitions.Values.Any(d => d.IsRequired))
+        {
+            return (null, schema);
+        }
 
         if (!extendedProperties.TryValidateAgainst(schema, out var errors))
         {
-            return StorageError.ValidationFailed(string.Join("; ", errors));
+            return (StorageError.ValidationFailed(string.Join("; ", errors)), schema);
         }
 
         if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.IdentityResource, schema, extendedProperties) is { } indexError)
         {
-            return indexError;
+            return (indexError, schema);
         }
 
-        return null;
+        return (null, schema);
     }
 
     private static StorageError? ValidateStructure(string name, List<string>? userClaims)
@@ -264,7 +265,8 @@ internal sealed class IdentityResourceAdmin(
         bool required,
         bool emphasize,
         List<string>? userClaims,
-        AttributeValueCollection extendedProperties) =>
+        AttributeValueCollection extendedProperties,
+        IReadOnlyAttributeSchema? schema) =>
         new()
         {
             Id = id,
@@ -276,10 +278,10 @@ internal sealed class IdentityResourceAdmin(
             Required = required,
             Emphasize = emphasize,
             UserClaims = userClaims?.AsReadOnly() ?? [],
-            ExtendedAttributeValues = EavMapper.ToDsoList(extendedProperties)
+            ExtendedAttributeValues = EavMapper.ToDsoList(schema, extendedProperties)
         };
 
-    private static IdentityResourceConfiguration MapToConfiguration(IdentityResourceDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
+    private IdentityResourceConfiguration MapToConfiguration(IdentityResourceDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             Name = dso.Name,
@@ -290,7 +292,7 @@ internal sealed class IdentityResourceAdmin(
             Required = dso.Required,
             Emphasize = dso.Emphasize,
             UserClaims = new List<string>(dso.UserClaims),
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList(),
+            ExtendedProperties = attributeValueReader.Read(dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForIdentityResource(dso)).Values.ToList(),
             Created = timestamps.Created,
             LastUpdated = timestamps.LastUpdated
         };

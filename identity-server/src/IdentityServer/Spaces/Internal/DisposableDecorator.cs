@@ -6,7 +6,29 @@
 namespace Duende.Spaces.Internal;
 
 internal class DisposableDecorator<TService>(TService instance)
-    : Decorator<TService>(instance), IDisposable
+    : Decorator<TService>(instance), IDisposable, IAsyncDisposable
 {
-    public void Dispose() => (Instance as IDisposable)?.Dispose();
+    public void Dispose()
+    {
+        if (Instance is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
+        else if (Instance is IAsyncDisposable)
+        {
+            throw new InvalidOperationException(
+                $"'{Instance!.GetType()}' type only implements IAsyncDisposable. Use DisposeAsync to dispose the container.");
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (Instance is IAsyncDisposable asyncDisposable)
+        {
+            return asyncDisposable.DisposeAsync();
+        }
+
+        (Instance as IDisposable)?.Dispose();
+        return default;
+    }
 }

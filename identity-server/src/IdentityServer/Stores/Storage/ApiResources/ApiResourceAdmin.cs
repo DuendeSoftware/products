@@ -18,7 +18,7 @@ using SecretHashAlgorithm = Duende.IdentityServer.Admin.SecretHashAlgorithm;
 namespace Duende.IdentityServer.Stores.Storage.ApiResources;
 
 #pragma warning disable CA1812 // Avoid uninstantiated internal classes
-internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScopeRepository scopeRepository, ISchemaStore schemaStore) : IApiResourceAdmin
+internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScopeRepository scopeRepository, ISchemaStore schemaStore, AttributeValueReader attributeValueReader) : IApiResourceAdmin
 {
     public async Task<SaveResult<ApiResourceId>> CreateAsync(CreateApiResource resource, Ct ct)
     {
@@ -28,7 +28,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             return SaveResult.Failure<ApiResourceId>(structuralError);
         }
 
-        var extendedPropertiesError = await ValidateExtendedPropertiesAsync(resource.ExtendedProperties, ct);
+        var (extendedPropertiesError, schema) = await ValidateExtendedPropertiesAsync(resource.ExtendedProperties, ct);
         if (extendedPropertiesError is not null)
         {
             return SaveResult.Failure<ApiResourceId>(extendedPropertiesError);
@@ -41,7 +41,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
         }
 
         var id = Duende.Storage.UuidV7.New();
-        var dso = MapToDso(id.Value, resource.Name, resource.Enabled, resource.DisplayName, resource.Description, resource.ShowInDiscoveryDocument, resource.RequireResourceIndicator, resource.UserClaims, resource.AllowedAccessTokenSigningAlgorithms, resource.ExtendedProperties, existingSecrets: null);
+        var dso = MapToDso(id.Value, resource.Name, resource.Enabled, resource.DisplayName, resource.Description, resource.ShowInDiscoveryDocument, resource.RequireResourceIndicator, resource.UserClaims, resource.AllowedAccessTokenSigningAlgorithms, resource.ExtendedProperties, schema, existingSecrets: null);
 
         var outcome = await repository.CreateAsync(id, dso, scopes, ct);
         return outcome.Kind switch
@@ -118,7 +118,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
 
         var (existingDso, _, _) = existing.Value;
 
-        var extendedPropertiesError = await ValidateExtendedPropertiesAsync(resource.ExtendedProperties, ct);
+        var (extendedPropertiesError, schema) = await ValidateExtendedPropertiesAsync(resource.ExtendedProperties, ct);
         if (extendedPropertiesError is not null)
         {
             return SaveResult.Failure<ApiResourceId>(extendedPropertiesError);
@@ -130,7 +130,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             return SaveResult.Failure<ApiResourceId>(scopeError);
         }
 
-        var dso = MapToDso(idValue, resource.Name, resource.Enabled, resource.DisplayName, resource.Description, resource.ShowInDiscoveryDocument, resource.RequireResourceIndicator, resource.UserClaims, resource.AllowedAccessTokenSigningAlgorithms, resource.ExtendedProperties, existingSecrets: existingDso.ApiSecrets);
+        var dso = MapToDso(idValue, resource.Name, resource.Enabled, resource.DisplayName, resource.Description, resource.ShowInDiscoveryDocument, resource.RequireResourceIndicator, resource.UserClaims, resource.AllowedAccessTokenSigningAlgorithms, resource.ExtendedProperties, schema, existingSecrets: existingDso.ApiSecrets);
 
         var currentScopes = await repository.GetScopesAsync(idValue, ct);
         var currentScopeIds = currentScopes.Select(s => s.Id).ToHashSet();
@@ -218,8 +218,9 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
 
         var updatedSecrets = dso.ApiSecrets.Append(newSecret).ToList();
         var updatedDso = dso with { ApiSecrets = updatedSecrets };
+        var gatedDso = await ReencodeExtendedAttributesAsync(updatedDso, ct);
 
-        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(apiResourceIdValue), updatedDso, version, ct);
+        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(apiResourceIdValue), gatedDso, version, ct);
 
         return outcome.Kind switch
         {
@@ -252,8 +253,9 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
 
         var updatedSecrets = dso.ApiSecrets.Where(s => s.Id != secretIdValue).ToList();
         var updatedDso = dso with { ApiSecrets = updatedSecrets };
+        var gatedDso = await ReencodeExtendedAttributesAsync(updatedDso, ct);
 
-        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(apiResourceIdValue), updatedDso, version, ct);
+        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(apiResourceIdValue), gatedDso, version, ct);
 
         return outcome.Kind switch
         {
@@ -266,26 +268,37 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
         };
     }
 
-    private async Task<StorageError?> ValidateExtendedPropertiesAsync(AttributeValueCollection extendedProperties, Ct ct)
+    // Re-encodes the extended attribute values through the current schema before a secret-only write is
+    // saved: a stored value that no longer complies with the schema (because the schema changed since it
+    // was written) is dropped here instead of being copied through unchanged, the same gate CreateAsync
+    // and UpdateAsync apply through MapToDso / ValidateExtendedPropertiesAsync.
+    private async Task<ApiResourceDso.V1> ReencodeExtendedAttributesAsync(ApiResourceDso.V1 dso, Ct ct)
     {
-        if (extendedProperties.Count == 0)
-        {
-            return null;
-        }
-
         var schema = await schemaStore.GetAsync(SchemaId.ApiResource, ct);
+        var values = attributeValueReader.Read(dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForApiResource(dso)).Values;
+        return dso with { ExtendedAttributeValues = EavMapper.ToDsoList(schema, values) };
+    }
+
+    private async Task<(StorageError? Error, IReadOnlyAttributeSchema? Schema)> ValidateExtendedPropertiesAsync(AttributeValueCollection extendedProperties, Ct ct)
+    {
+        var schema = await schemaStore.GetAsync(SchemaId.ApiResource, ct);
+
+        if (extendedProperties.Count == 0 && !schema.AttributeDefinitions.Values.Any(d => d.IsRequired))
+        {
+            return (null, schema);
+        }
 
         if (!extendedProperties.TryValidateAgainst(schema, out var errors))
         {
-            return StorageError.ValidationFailed(string.Join("; ", errors));
+            return (StorageError.ValidationFailed(string.Join("; ", errors)), schema);
         }
 
         if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.ApiResource, schema, extendedProperties) is { } indexError)
         {
-            return indexError;
+            return (indexError, schema);
         }
 
-        return null;
+        return (null, schema);
     }
 
     private static StorageError? ValidateStructure(string name, List<string>? userClaims, List<string>? scopes, List<string>? allowedAccessTokenSigningAlgorithms)
@@ -375,6 +388,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
         List<string>? userClaims,
         List<string>? allowedAccessTokenSigningAlgorithms,
         AttributeValueCollection extendedProperties,
+        IReadOnlyAttributeSchema? schema,
         IReadOnlyList<ApiResourceDso.SecretDso>? existingSecrets)
     {
         var secrets = existingSecrets ?? [];
@@ -391,11 +405,11 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             UserClaims = userClaims?.AsReadOnly() ?? [],
             AllowedAccessTokenSigningAlgorithms = allowedAccessTokenSigningAlgorithms?.AsReadOnly() ?? [],
             ApiSecrets = secrets,
-            ExtendedAttributeValues = EavMapper.ToDsoList(extendedProperties)
+            ExtendedAttributeValues = EavMapper.ToDsoList(schema, extendedProperties)
         };
     }
 
-    private static ApiResourceConfiguration MapToConfiguration(ApiResourceDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
+    private ApiResourceConfiguration MapToConfiguration(ApiResourceDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             Name = dso.Name,
@@ -407,7 +421,7 @@ internal sealed class ApiResourceAdmin(ApiResourceRepository repository, ApiScop
             UserClaims = new List<string>(dso.UserClaims),
             Scopes = scopeNames,
             AllowedAccessTokenSigningAlgorithms = new List<string>(dso.AllowedAccessTokenSigningAlgorithms),
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList(),
+            ExtendedProperties = attributeValueReader.Read(dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForApiResource(dso)).Values.ToList(),
             ApiSecrets = dso.ApiSecrets
                 .Select(s => new ApiResourceSecretConfiguration
                 {

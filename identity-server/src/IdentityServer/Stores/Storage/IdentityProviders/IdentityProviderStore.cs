@@ -3,6 +3,8 @@
 
 #nullable enable
 
+using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.DataExtensions.Internal.Storage;
 using Duende.IdentityServer.Models;
 using Microsoft.Extensions.Logging;
 
@@ -12,6 +14,8 @@ namespace Duende.IdentityServer.Stores.Storage.IdentityProviders;
 internal sealed class IdentityProviderStore(
     IdentityProviderRepository repository,
     IIdentityProviderFactory identityProviderFactory,
+    ISchemaStore schemaStore,
+    AttributeValueReader attributeValueReader,
     ILogger<IdentityProviderStore> logger) : IIdentityProviderStore
 {
     private const int PageSize = 200;
@@ -65,7 +69,8 @@ internal sealed class IdentityProviderStore(
         }
 
         var dso = result.Value.Dso;
-        var baseProvider = MapToBaseProvider(dso);
+        var schema = await schemaStore.GetAsync(SchemaId.BuildIdentityProviderId(dso.Type), ct);
+        var baseProvider = MapToBaseProvider(dso, schema, attributeValueReader);
         var provider = identityProviderFactory.Create(baseProvider);
 
         if (provider is null)
@@ -77,12 +82,14 @@ internal sealed class IdentityProviderStore(
         return provider;
     }
 
-    private static IdentityProvider MapToBaseProvider(IdentityProviderDso.V1 dso) =>
+    private static IdentityProvider MapToBaseProvider(
+        IdentityProviderDso.V1 dso, IReadOnlyAttributeSchema schema, AttributeValueReader attributeValueReader) =>
         new(dso.Type)
         {
             Scheme = dso.Scheme,
             DisplayName = dso.DisplayName,
             Enabled = dso.Enabled,
-            Properties = EavPropertyMapper.ExtractStringProperties(dso.ExtendedAttributeValues)
+            Properties = EavPropertyMapper.ToProperties(attributeValueReader.Read(
+                dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForIdentityProvider(dso)).Values)
         };
 }

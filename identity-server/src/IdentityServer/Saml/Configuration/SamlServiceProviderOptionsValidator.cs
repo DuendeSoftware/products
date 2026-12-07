@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using Duende.IdentityServer.Internal.Saml.Sp;
 using Duende.IdentityServer.Models;
 using Microsoft.Extensions.Options;
 
@@ -129,6 +130,7 @@ internal sealed class SamlServiceProviderOptionsValidator : IValidateOptions<Sam
                 $"SamlServiceProviderOptions.MaxRelayStateLength must be non-negative for scheme '{_scheme}'.");
         }
 
-        return ValidateOptionsResult.Success;
+        var error = RequestedAuthnContextMapper.Validate(options.RequestedAuthnContextClassRef, options.RequestedAuthnContextComparison?.ToString(), _scheme);
+        return error is null ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(error);
     }
 }

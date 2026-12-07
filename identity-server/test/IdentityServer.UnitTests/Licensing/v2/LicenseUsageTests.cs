@@ -89,4 +89,48 @@ public class LicenseUsageTests
 
         summary.FeaturesUsed.ShouldBeEmpty();
     }
+
+    [Fact]
+    public void No_feature_is_recorded_before_any_check()
+    {
+        Init();
+
+        _licenseUsageTracker.FeatureSkusUsed.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Profiles_feature_is_recorded_after_profiles_check()
+    {
+        Init();
+
+        _licenseUsageTracker.FeatureUsed("UM_002");
+
+        _licenseUsageTracker.FeatureSkusUsed.ShouldContain("UM_002");
+    }
+
+    [Fact]
+    public void User_count_is_recorded_after_count_check()
+    {
+        Init();
+
+        _licenseUsageTracker.UserCount.ShouldBeNull();
+
+        _licenseUsageTracker.RecordUserCount(42);
+
+        _licenseUsageTracker.UserCount.ShouldNotBeNull();
+        _licenseUsageTracker.UserCount!.Count.ShouldBe(42);
+    }
+
+    [Fact]
+    public void Active_space_count_is_recorded_after_count_check()
+    {
+        Init();
+
+        _licenseUsageTracker.ActiveSpaceCount.ShouldBeNull();
+
+        _licenseUsageTracker.RecordActiveSpaceCount(7);
+
+        _licenseUsageTracker.ActiveSpaceCount.ShouldNotBeNull();
+        _licenseUsageTracker.ActiveSpaceCount!.Count.ShouldBe(7);
+    }
 }

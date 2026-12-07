@@ -3,7 +3,7 @@
 
 #nullable enable
 
-using System.Globalization;
+using Duende.IdentityServer.DataExtensions.Internal;
 using Duende.UserManagement.Profiles;
 using Duende.UserManagement.Scim.Internal.Endpoints.Users;
 using UserProfile = Duende.UserManagement.Profiles.Internal.UserProfile;
@@ -128,8 +128,8 @@ internal static class ScimUserMapper
             bool b => b,
             int i => i,
             decimal d => d,
-            DateOnly date => date.ToString("O", CultureInfo.InvariantCulture),
-            DateTimeOffset dto => dto.ToString("O", CultureInfo.InvariantCulture),
+            DateOnly date => AttributeDateFormats.Format(date),
+            DateTimeOffset dto => AttributeDateFormats.Format(dto),
             string s => s,
             IReadOnlyDictionary<string, object> dict =>
                 dict.ToDictionary(kvp => kvp.Key, kvp => ConvertAttributeValue(kvp.Value)),

@@ -10,6 +10,7 @@ using System.Security.Cryptography.Xml;
 using System.Text;
 using System.Web;
 using System.Xml;
+using System.Xml.Linq;
 using Duende.IdentityServer.IntegrationTests.TestFramework;
 using Duende.IdentityServer.Models;
 using Microsoft.Net.Http.Headers;
@@ -18,6 +19,19 @@ namespace Duende.IdentityServer.IntegrationTests.Endpoints.Saml;
 
 internal static class SamlTestHelpers
 {
+    internal static readonly XNamespace SamlProtocol = "urn:oasis:names:tc:SAML:2.0:protocol";
+    private static readonly XNamespace SamlAssertion = "urn:oasis:names:tc:SAML:2.0:assertion";
+
+    internal static void AssertRequestedAuthnContext(XElement request, string classRef, string comparison)
+    {
+        request.Name.ShouldBe(SamlProtocol + "AuthnRequest");
+        var context = request.Elements(SamlProtocol + "RequestedAuthnContext").ShouldHaveSingleItem();
+        ((string?)context.Attribute("Comparison")).ShouldBe(comparison);
+        var reference = context.Elements().ShouldHaveSingleItem();
+        reference.Name.ShouldBe(SamlAssertion + "AuthnContextClassRef");
+        reference.Value.ShouldBe(classRef);
+    }
+
     public static async Task<string> EncodeRequest(string authenticationRequest, Ct ct = default)
     {
         var bytes = Encoding.UTF8.GetBytes(authenticationRequest);

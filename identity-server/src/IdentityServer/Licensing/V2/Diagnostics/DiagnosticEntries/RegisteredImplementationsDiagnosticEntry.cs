@@ -106,7 +106,7 @@ internal class RegisteredImplementationsDiagnosticEntry(ServiceCollectionAccesso
                 new(typeof(IKeyMaterialService), [typeof(DefaultKeyMaterialService)]),
                 new(typeof(ILogoutNotificationService), [typeof(LogoutNotificationService)]),
                 new(typeof(IPersistedGrantService), [typeof(DefaultPersistedGrantService)]),
-                new(typeof(IProfileService), [typeof(DefaultProfileService)]),
+                new(typeof(IProfileService), [typeof(DefaultProfileService), typeof(Duende.IdentityServer.UserManagement.UserManagementProfileService)]),
                 new(typeof(IPushedAuthorizationSerializer), [typeof(PushedAuthorizationSerializer)]),
                 new(typeof(IPushedAuthorizationService), [typeof(PushedAuthorizationService)]),
                 new(typeof(IRefreshTokenService), [typeof(DefaultRefreshTokenService)]),

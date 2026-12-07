@@ -3,6 +3,9 @@
 
 #nullable enable
 
+using Duende.IdentityServer.Licensing.V2;
+using Duende.IdentityServer.Licensing.V2.Diagnostics;
+using Duende.IdentityServer.Licensing.V2.Diagnostics.DiagnosticEntries;
 using Duende.IdentityServer.Services;
 using Duende.IdentityServer.UserManagement;
 using Duende.Spaces;
@@ -95,6 +98,11 @@ public static class IdentityServerBuilderExtensions
             }
 
             builder.Services.TryAddTransient<IProfileService, UserManagementProfileService>();
+
+            // Diagnostics
+            builder.Services.TryAddSingleton(new ServiceCollectionAccessor(builder.Services));
+            builder.Services.TryAddSingleton<ServiceRegistrationInspector>();
+            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IDiagnosticEntry, UserManagementDiagnosticEntry>());
 
             return builder;
         }

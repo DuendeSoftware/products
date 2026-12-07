@@ -273,6 +273,94 @@ public sealed class ScimCreateGroupEndpointTests(ITestOutputHelper output, WebSe
         batchesRun.ShouldBe(3, "the write tries three times before it gives up");
     }
 
+    [Theory]
+    [InlineData("\"y\"")]
+    [InlineData("null")]
+    public async Task Create_group_with_an_attribute_not_in_the_schema_returns_400_invalidValue_and_creates_nothing(string valueJson)
+    {
+        await Fixture.InitializeAsync();
+
+        var json = $$"""{"schemas":["{{ScimGroupHttpClient.GroupSchemaUrn}}"],"displayName":"CreateUnknownAttr","bogus":{{valueJson}}}""";
+        var response = await Fixture.GroupClient.PostAsync(
+            ScimGroupHttpClient.GroupsRoute, new StringContent(json, System.Text.Encoding.UTF8, ScimGroupHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+        await ShouldNotExistAsync("CreateUnknownAttr");
+    }
+
+    [Theory]
+    [InlineData("\"y\"")]
+    [InlineData("null")]
+    public async Task Create_group_with_a_member_sub_attribute_not_in_the_schema_returns_400_invalidValue_and_creates_nothing(string valueJson)
+    {
+        await Fixture.InitializeAsync();
+
+        var userId = await Fixture.CreateUserAsync("create-unknown-sub-attr-member");
+        var json = $$"""{"schemas":["{{ScimGroupHttpClient.GroupSchemaUrn}}"],"displayName":"CreateUnknownSubAttr","members":[{"value":"{{userId}}","bogus":{{valueJson}}}]}""";
+        var response = await Fixture.GroupClient.PostAsync(
+            ScimGroupHttpClient.GroupsRoute, new StringContent(json, System.Text.Encoding.UTF8, ScimGroupHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+        await ShouldNotExistAsync("CreateUnknownSubAttr");
+    }
+
+    [Fact]
+    public async Task Create_group_with_a_null_members_entry_returns_400_invalidValue_and_creates_nothing()
+    {
+        await Fixture.InitializeAsync();
+
+        var json = $$"""{"schemas":["{{ScimGroupHttpClient.GroupSchemaUrn}}"],"displayName":"CreateNullMember","members":[null]}""";
+        var response = await Fixture.GroupClient.PostAsync(
+            ScimGroupHttpClient.GroupsRoute, new StringContent(json, System.Text.Encoding.UTF8, ScimGroupHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+        await ShouldNotExistAsync("CreateNullMember");
+    }
+
+    [Fact]
+    public async Task Create_group_accepts_display_ref_and_type_on_members()
+    {
+        await Fixture.InitializeAsync();
+
+        var userId = await Fixture.CreateUserAsync("create-known-sub-attrs-member");
+        var json = $$"""{"schemas":["{{ScimGroupHttpClient.GroupSchemaUrn}}"],"displayName":"CreateKnownSubAttrs","members":[{"value":"{{userId}}","display":"d","$ref":"https://example.com/Users/x","type":"User"}]}""";
+        var response = await Fixture.GroupClient.PostAsync(
+            ScimGroupHttpClient.GroupsRoute, new StringContent(json, System.Text.Encoding.UTF8, ScimGroupHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Created);
+        using var created = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        created.RootElement.GetProperty("members").EnumerateArray()
+            .Select(m => m.GetProperty("value").GetString())
+            .ShouldContain(userId, "a create that sends display, $ref and type still adds the member");
+    }
+
+    [Fact]
+    public async Task Create_group_accepts_a_second_schema_uri_externalId_and_meta()
+    {
+        await Fixture.InitializeAsync();
+
+        var json = $$$"""{"schemas":["{{{ScimGroupHttpClient.GroupSchemaUrn}}}","http://schemas.microsoft.com/2006/11/ResourceManagement/ADSCIM/2.0/Group"],"externalId":"8aa1a0c0-c4c3-4bc0-b4a5-2ef676900159","displayName":"CreateSecondSchemaExternalIdMeta","meta":{"resourceType":"Group"}}""";
+        var response = await Fixture.GroupClient.PostAsync(
+            ScimGroupHttpClient.GroupsRoute, new StringContent(json, System.Text.Encoding.UTF8, ScimGroupHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Created, "a group create with a second schema URI, externalId and meta is accepted");
+    }
+
+    private async Task ShouldNotExistAsync(string displayName)
+    {
+        var response = await Fixture.GroupClient.GetAsync(
+            $"{ScimGroupHttpClient.GroupsRoute}?filter={Uri.EscapeDataString($"displayName eq \"{displayName}\"")}");
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("totalResults").GetInt32().ShouldBe(0);
+    }
+
     public async ValueTask DisposeAsync()
     {
         await Fixture.DisposeAsync();

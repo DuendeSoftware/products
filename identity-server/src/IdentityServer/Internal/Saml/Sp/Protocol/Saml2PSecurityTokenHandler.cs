@@ -4,6 +4,7 @@ using System.Security.Claims;
 using Duende.IdentityServer.Internal.Saml.Sp.Configuration;
 using Duende.IdentityServer.Internal.Saml.Sp.Exceptions;
 using Duende.IdentityServer.Internal.Saml.Sp.Helpers;
+using Duende.IdentityServer.Services;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.IdentityModel.Tokens.Saml2;
 
@@ -74,9 +75,12 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Protocol
             }
         }
 
-        // Override and build our own logic. The problem is ValidateTokenReplay that serializes the token back. And that
-        // breaks because it expects some optional values to be present.
-        public override ClaimsPrincipal ValidateToken(string token, TokenValidationParameters validationParameters, out Microsoft.IdentityModel.Tokens.SecurityToken validatedToken)
+        // Microsoft's ValidateToken runs its own replay check, which serializes the token back and fails on optional
+        // values, and never calls IReplayCache. Use ValidateTokenAsync.
+        public override ClaimsPrincipal ValidateToken(string token, TokenValidationParameters validationParameters, out Microsoft.IdentityModel.Tokens.SecurityToken validatedToken) =>
+            throw new NotSupportedException("Use ValidateTokenAsync, which checks for assertion replay.");
+
+        internal async Task<(ClaimsPrincipal Principal, Saml2SecurityToken Token)> ValidateTokenAsync(string token, TokenValidationParameters validationParameters, IReplayCache replayCache, Ct ct)
         {
             var samlToken = ReadSaml2Token(token);
 
@@ -88,11 +92,19 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Protocol
 
             // Just using the assertion id for token replay. As that is part of the signed value it cannot
             // be altered by someone replaying the token.
-            ValidateTokenReplay(samlToken.Assertion.Conditions.NotOnOrAfter, samlToken.Assertion.Id.Value, validationParameters);
+            // Remember the id for twice the clock skew after NotOnOrAfter, longer than the checks above accept the
+            // assertion, so a cache that expires entries a little early or runs on another clock can't open a replay window.
+            var notOnOrAfter = samlToken.Assertion.Conditions.NotOnOrAfter.Value;
+            var assertionId = samlToken.Assertion.Id.Value;
+            if (await replayCache.ExistsAsync(ReplayCachePurpose, assertionId, ct))
+            {
+                throw new Saml2ResponseFailedValidationException("The assertion was already used.");
+            }
+
+            await replayCache.AddAsync(ReplayCachePurpose, assertionId, DateTimeUtil.Add(notOnOrAfter, validationParameters.ClockSkew * 2), ct);
 
             // ValidateIssuerSecurityKey not called - we have our own signature validation.
 
-            validatedToken = samlToken;
             var identity = CreateClaimsIdentity(samlToken, issuer, validationParameters);
 
             if (validationParameters.SaveSigninToken)
@@ -100,12 +112,13 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Protocol
                 identity.BootstrapContext = samlToken;
             }
 
-            return new ClaimsPrincipal(identity);
+            return (new ClaimsPrincipal(identity), samlToken);
         }
         private static readonly Uri bearerUri = new Uri("urn:oasis:names:tc:SAML:2.0:cm:bearer");
 
         internal const string AssertionConsumerServiceUrlKey = "Duende.Saml2.AssertionConsumerServiceUrl";
         internal const string ExpectedInResponseToKey = "Duende.Saml2.ExpectedInResponseTo";
+        private const string ReplayCachePurpose = "Saml2AssertionReplay-";
 
         protected override void ValidateSubject(Saml2SecurityToken samlToken, TokenValidationParameters validationParameters)
         {

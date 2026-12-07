@@ -21,6 +21,12 @@ public class SamlAuthenticationOptions : AuthenticationSchemeOptions
     /// </summary>
     public string? SpEntityId { get; set; }
 
+    /// <summary>Overrides the stored authentication context class URI for this scheme. Null inherits the stored value.</summary>
+    public string? RequestedAuthnContextClassRef { get; set; }
+
+    /// <summary>Overrides the stored authentication context comparison for this scheme. Null inherits the stored value.</summary>
+    public Models.SamlAuthnContextComparison? RequestedAuthnContextComparison { get; set; }
+
     /// <summary>
     /// The outbound signing algorithm for requests to this provider.
     /// When set, overrides the value from <see cref="Models.SamlProvider.OutboundSigningAlgorithm"/>.

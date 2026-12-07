@@ -22,7 +22,7 @@ internal static class ExtendedAttributeStorage
     /// Values the schema doesn't define are skipped.
     /// </summary>
     internal static IReadOnlyList<AttributeValue> ToValues(IReadOnlyList<AttributeValueDso.V1>? values, IReadOnlyAttributeSchema schema) =>
-        values is null or { Count: 0 } ? [] : EavMapper.ToAttributeValues(values, schema).ToList();
+        values is null or { Count: 0 } ? [] : AttributeValueReader.ReadSilently(values, schema).Values;
 
     /// <summary>
     /// Adds the search fields of the queryable extended attributes to <paramref name="builder"/>.

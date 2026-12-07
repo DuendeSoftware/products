@@ -19,22 +19,24 @@ public sealed class Saml2ResponseTests
     private const string IdpEntityId = "https://idp.example.com";
     private const int MaxDepth = 4;
 
+    private readonly Ct _ct = TestContext.Current.CancellationToken;
+
     // Response is depth 0, EncryptedAssertion is depth 1 and Assertion is depth 2.
     [Fact]
-    public void error_when_decrypted_assertion_exceeds_configured_nesting_depth()
+    public async Task error_when_decrypted_assertion_exceeds_configured_nesting_depth()
     {
         var (response, options) = CreateEncryptedResponse(deepestElementDepth: MaxDepth + 1);
 
-        Should.Throw<XmlException>(() => response.GetClaims(options, null, new Uri("https://sp.example.com/Saml2/Acs")));
+        await Should.ThrowAsync<XmlException>(() => response.GetClaimsAsync(options, null, new Uri("https://sp.example.com/Saml2/Acs"), replayCache: null, _ct));
     }
 
     [Fact]
-    public void success_when_decrypted_assertion_is_nested_to_configured_depth()
+    public async Task success_when_decrypted_assertion_is_nested_to_configured_depth()
     {
         var (response, options) = CreateEncryptedResponse(deepestElementDepth: MaxDepth);
 
         // Decryption succeeded, so processing reaches the signature check on the decrypted assertion.
-        var exception = Should.Throw<Saml2ResponseFailedValidationException>(() => response.GetClaims(options, null, new Uri("https://sp.example.com/Saml2/Acs")));
+        var exception = await Should.ThrowAsync<Saml2ResponseFailedValidationException>(() => response.GetClaimsAsync(options, null, new Uri("https://sp.example.com/Saml2/Acs"), replayCache: null, _ct));
         exception.Message.ShouldContain("contains unsigned Assertions");
     }
 

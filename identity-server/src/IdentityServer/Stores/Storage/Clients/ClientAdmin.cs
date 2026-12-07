@@ -27,13 +27,14 @@ internal sealed class ClientAdmin(
     ISchemaStore schemaStore,
     IdentityServerOptions options,
     ApiScopeRepository apiScopeRepository,
-    IdentityResourceRepository identityResourceRepository) : IClientAdmin
+    IdentityResourceRepository identityResourceRepository,
+    AttributeValueReader attributeValueReader) : IClientAdmin
 {
-    private readonly IConfigurationValidator<ClientConfiguration>[] validators =
+    private IConfigurationValidator<ClientConfiguration>[] BuildValidators(IReadOnlyAttributeSchema schema) =>
     [
         new ClientStructureValidator(options.Validation),
         new ClientExtensionPointValidator(extensionPointValidator),
-        new ClientExtensionPropertyValidator(schemaStore),
+        new ClientExtensionPropertyValidator(schema),
     ];
 
     public async Task<SaveResult<ClientId>> CreateAsync(CreateClient client, Ct ct)
@@ -44,8 +45,9 @@ internal sealed class ClientAdmin(
             return SaveResult.Failure<ClientId>(secretError);
         }
 
+        var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
         var configuration = MapToClientConfiguration(client);
-        var validationErrors = await RunValidationPipelineAsync(configuration, ct);
+        var validationErrors = await RunValidationPipelineAsync(configuration, schema, ct);
         if (validationErrors is not null)
         {
             return SaveResult.Failure<ClientId>(validationErrors);
@@ -58,7 +60,7 @@ internal sealed class ClientAdmin(
         }
 
         var id = Duende.Storage.UuidV7.New();
-        var dso = MapToDso(id.Value, client);
+        var dso = MapToDso(id.Value, client, schema);
 
         var outcome = await repository.CreateAsync(id, dso, scopes, ct);
 
@@ -130,8 +132,9 @@ internal sealed class ClientAdmin(
 
         var (existingDso, _, _) = existing.Value;
 
+        var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
         var configuration = MapToClientConfiguration(client, existingDso.ClientSecrets);
-        var validationErrors = await RunValidationPipelineAsync(configuration, ct);
+        var validationErrors = await RunValidationPipelineAsync(configuration, schema, ct);
         if (validationErrors is not null)
         {
             return SaveResult.Failure<ClientId>(validationErrors);
@@ -143,7 +146,7 @@ internal sealed class ClientAdmin(
             return SaveResult.Failure<ClientId>(scopeError);
         }
 
-        var dso = MapToDso(id.Value, client, existingDso.ClientSecrets);
+        var dso = MapToDso(id.Value, client, schema, existingDso.ClientSecrets);
 
         var currentScopes = await repository.GetAllowedScopesAsync(id.Value, ct);
         var currentScopeIds = currentScopes.Select(s => (s.Id, s.Kind)).ToHashSet();
@@ -235,13 +238,13 @@ internal sealed class ClientAdmin(
         var updatedSecrets = dso.ClientSecrets.Append(newSecret).ToList();
         var updatedDso = dso with { ClientSecrets = updatedSecrets };
 
-        var validationErrors = await ValidateUpdatedDsoAsync(updatedDso, ct);
+        var (validationErrors, gatedDso) = await ValidateUpdatedDsoAsync(updatedDso, ct);
         if (validationErrors is not null)
         {
             return SaveResult.Failure<SecretId>(validationErrors);
         }
 
-        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(clientId.Value), updatedDso, version, ct);
+        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(clientId.Value), gatedDso, version, ct);
 
         return outcome.Kind switch
         {
@@ -273,13 +276,13 @@ internal sealed class ClientAdmin(
         var updatedSecrets = dso.ClientSecrets.Where(s => s.Id != secretId.Value).ToList();
         var updatedDso = dso with { ClientSecrets = updatedSecrets };
 
-        var validationErrors = await ValidateUpdatedDsoAsync(updatedDso, ct);
+        var (validationErrors, gatedDso) = await ValidateUpdatedDsoAsync(updatedDso, ct);
         if (validationErrors is not null)
         {
             return SaveResult.Failure<SecretId>(validationErrors);
         }
 
-        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(clientId.Value), updatedDso, version, ct);
+        var outcome = await repository.UpdateWithAttributeConflictAsync(Duende.Storage.UuidV7.From(clientId.Value), gatedDso, version, ct);
 
         return outcome.Kind switch
         {
@@ -314,16 +317,27 @@ internal sealed class ClientAdmin(
 
     // === Validation Pipeline ===
 
-    private async Task<StorageError?> ValidateUpdatedDsoAsync(ClientDso.V1 dso, Ct ct)
+    private async Task<(StorageError? Error, ClientDso.V1 Dso)> ValidateUpdatedDsoAsync(ClientDso.V1 dso, Ct ct)
     {
         var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
         var scopeNames = await repository.GetAllowedScopeNamesAsync(dso.Id, ct);
-        return await RunValidationPipelineAsync(MapToConfiguration(dso, scopeNames, schema, default), ct);
+        var configuration = MapToConfiguration(dso, scopeNames, schema, default);
+        var error = await RunValidationPipelineAsync(configuration, schema, ct);
+        if (error is not null)
+        {
+            return (error, dso);
+        }
+
+        // Re-encode through the gate with the same schema just validated against: a stored value
+        // that no longer complies with the schema is dropped here instead of being copied through
+        // unchanged.
+        var gatedDso = dso with { ExtendedAttributeValues = EavMapper.ToDsoList(schema, configuration.ExtendedProperties) };
+        return (null, gatedDso);
     }
 
-    private async Task<StorageError?> RunValidationPipelineAsync(ClientConfiguration configuration, Ct ct)
+    private async Task<StorageError?> RunValidationPipelineAsync(ClientConfiguration configuration, IReadOnlyAttributeSchema schema, Ct ct)
     {
-        foreach (var validator in validators)
+        foreach (var validator in BuildValidators(schema))
         {
             var errors = await validator.ValidateAsync(configuration, ct);
             if (errors is { Count: > 0 })
@@ -542,7 +556,7 @@ internal sealed class ClientAdmin(
     internal static IReadOnlyList<Secret> MapToIsSecrets(IReadOnlyList<ClientDso.SecretDso> secrets) =>
         secrets.Select(MapToIsSecret).ToList().AsReadOnly();
 
-    private static ClientDso.V1 MapToDso(Guid id, CreateClient client)
+    private static ClientDso.V1 MapToDso(Guid id, CreateClient client, IReadOnlyAttributeSchema? schema)
     {
         var secrets = (client.ClientSecrets ?? []).Select(MapToSecretDso).ToList();
 
@@ -633,13 +647,14 @@ internal sealed class ClientAdmin(
                 .Select(c => new ClientDso.ClaimDso(c.Type, c.Value, c.ValueType))
                 .ToList(),
 
-            ExtendedAttributeValues = EavMapper.ToDsoList(client.ExtendedProperties)
+            ExtendedAttributeValues = EavMapper.ToDsoList(schema, client.ExtendedProperties)
         };
     }
 
     private static ClientDso.V1 MapToDso(
         Guid id,
         UpdateClient client,
+        IReadOnlyAttributeSchema? schema,
         IReadOnlyList<ClientDso.SecretDso> existingSecrets) =>
         new()
         {
@@ -728,7 +743,7 @@ internal sealed class ClientAdmin(
                 .Select(c => new ClientDso.ClaimDso(c.Type, c.Value, c.ValueType))
                 .ToList(),
 
-            ExtendedAttributeValues = EavMapper.ToDsoList(client.ExtendedProperties)
+            ExtendedAttributeValues = EavMapper.ToDsoList(schema, client.ExtendedProperties)
         };
 
     internal static Secret MapToIsSecret(CreateClientSecret secret)
@@ -759,7 +774,7 @@ internal sealed class ClientAdmin(
             HashAlgorithm: shaped.HashAlgorithmName);
     }
 
-    private static ClientConfiguration MapToConfiguration(ClientDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
+    private ClientConfiguration MapToConfiguration(ClientDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             ClientId = dso.ClientId,
@@ -839,7 +854,7 @@ internal sealed class ClientAdmin(
             IdentityProviderRestrictions = dso.IdentityProviderRestrictions.ToList().AsReadOnly(),
             AllowedCorsOrigins = dso.AllowedCorsOrigins.ToList().AsReadOnly(),
 
-            ExtendedProperties = EavMapper.ToMutableCollection(EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList()),
+            ExtendedProperties = EavMapper.ToMutableCollection(attributeValueReader.Read(dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForClient(dso)).Values),
 
             // Secrets (metadata only, no Value exposed)
             ClientSecrets = dso.ClientSecrets

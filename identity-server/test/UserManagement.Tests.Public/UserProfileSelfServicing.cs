@@ -264,6 +264,81 @@ public sealed class UserProfileSelfServicing : IAsyncLifetime
         _ = Should.Throw<InvalidOperationException>(() => update.Remove(requiredCode));
     }
 
+    private async Task AddDefinitionAsync(AttributeDefinition definition, Ct ct)
+    {
+        var getResult = await _schemaAdmin.GetAsync(SchemaId.UserProfile, ct);
+        var schema = getResult.Found ? getResult.Item! : new SchemaConfiguration { SchemaId = SchemaId.UserProfile };
+        schema.AttributeDefinitions.Add(definition);
+        var saveResult = getResult.Found
+            ? await _schemaAdmin.UpdateAsync(SchemaId.UserProfile, schema, getResult.Version!.Value, ct)
+            : await _schemaAdmin.CreateAsync(schema, ct);
+        saveResult.IsSuccess.ShouldBeTrue();
+    }
+
+    private async Task<(AttributeCode StringCode, AttributeCode DetailCode, AttributeCode DetailsCode)> AddRejectionCaseDefinitionsAsync(Ct ct)
+    {
+        var stringCode = AttributeCode.Create("handle");
+        var detailCode = AttributeCode.Create("rejection_detail");
+        var detailsCode = AttributeCode.Create("rejection_details");
+        var detailType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        });
+        await AddDefinitionAsync(new AttributeDefinition { Code = stringCode, AttributeType = new ScalarAttributeType(ScalarDataType.String) }, ct);
+        await AddDefinitionAsync(new AttributeDefinition { Code = detailCode, AttributeType = detailType }, ct);
+        await AddDefinitionAsync(new AttributeDefinition { Code = detailsCode, AttributeType = new ListAttributeType(detailType) }, ct);
+        return (stringCode, detailCode, detailsCode);
+    }
+
+    public static IEnumerable<object[]> Rejection_cases()
+    {
+        var stringCode = AttributeCode.Create("handle");
+        var detailCode = AttributeCode.Create("rejection_detail");
+        var detailsCode = AttributeCode.Create("rejection_details");
+        yield return ["unknown nested property", AttributeValue.Load(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["bogus"] = "x" })];
+        yield return ["wrongly typed nested value", AttributeValue.Load(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = "abc" })];
+        yield return ["wrongly typed list element", AttributeValue.Load(detailsCode, (IReadOnlyList<object>)new List<object> { new Dictionary<string, object> { ["age"] = "abc" } })];
+        yield return ["nested null", AttributeValue.Load(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = null! })];
+        yield return ["list-element null", AttributeValue.Load(detailsCode, (IReadOnlyList<object>)new List<object> { null! })];
+        yield return ["null inside a list element's dictionary", AttributeValue.Load(detailsCode, (IReadOnlyList<object>)new List<object> { new Dictionary<string, object> { ["age"] = null! } })];
+        yield return ["top-level string holding null", AttributeValue.Load<string>(stringCode, null!)];
+    }
+
+    [Theory]
+    [MemberData(nameof(Rejection_cases))]
+    public async Task Register_with_a_non_compliant_value_built_through_load_is_rejected_and_stores_nothing(string name, AttributeValue value)
+    {
+        await AddRejectionCaseDefinitionsAsync(_ct);
+        var schema = await _selfService.GetSchemaAsync(_ct);
+        var attributes = new AttributeValueCollection(schema);
+        attributes.Set(value);
+
+        var subjectId = UserSubjectId.New();
+
+        _ = await Should.ThrowAsync<ArgumentException>(() => _selfService.TryCreateAsync(subjectId, attributes.Validate(), _ct));
+
+        (await _selfService.TryGetAsync(subjectId, _ct)).ShouldBeNull(name);
+    }
+
+    [Theory]
+    [MemberData(nameof(Rejection_cases))]
+    public async Task Update_with_a_non_compliant_value_built_through_load_is_rejected_and_leaves_the_profile_unchanged(string name, AttributeValue value)
+    {
+        var (stringCode, _, _) = await AddRejectionCaseDefinitionsAsync(_ct);
+        var schema = await _selfService.GetSchemaAsync(_ct);
+        var original = new AttributeValueCollection(schema);
+        original.Set(stringCode, "original-handle");
+        var user = (await _selfService.TryCreateAsync(UserSubjectId.New(), original.Validate(), _ct)).ShouldNotBeNull(name);
+
+        var update = user.ToUpdate();
+        update.Set(value);
+
+        _ = await Should.ThrowAsync<ArgumentException>(() => _selfService.TryUpdateAsync(user.SubjectId, update.Validate(), _ct));
+
+        var after = (await _selfService.TryGetAsync(user.SubjectId, _ct)).ShouldNotBeNull(name);
+        after.Attributes[stringCode].UntypedValue.ShouldBe("original-handle", name);
+    }
+
     private async Task<UserProfile?> TrySetAttribute(UserSubjectId subjectId, AttributeValue attribute)
     {
         var user = await _selfService.TryGetAsync(subjectId, _ct);

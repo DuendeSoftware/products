@@ -890,11 +890,9 @@ internal sealed class ScimGroupCommandProcessor(
             return ApplyResult.Ok;
         }
 
-        var memberIds = ExtractMemberIds(op.Value);
-        if (memberIds is null)
+        if (!TryExtractMemberIds(op.Value, out var memberIds, out var memberError))
         {
-            return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                "members value must be an array of objects with a 'value' property."));
+            return ApplyResult.FromError(memberError);
         }
 
         var invalid = new List<string>();
@@ -924,11 +922,9 @@ internal sealed class ScimGroupCommandProcessor(
     {
         if (HasValue(op.Value))
         {
-            var memberIds = ExtractMemberIds(op.Value);
-            if (memberIds is null)
+            if (!TryExtractMemberIds(op.Value, out var memberIds, out var memberError))
             {
-                return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                    "members value must be an array of objects with a 'value' property."));
+                return ApplyResult.FromError(memberError);
             }
 
             var invalid = new List<string>();
@@ -975,11 +971,9 @@ internal sealed class ScimGroupCommandProcessor(
         var requestedIds = new HashSet<UserSubjectId>();
         if (HasValue(op.Value))
         {
-            var memberIds = ExtractMemberIds(op.Value);
-            if (memberIds is null)
+            if (!TryExtractMemberIds(op.Value, out var memberIds, out var memberError))
             {
-                return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                    "members value must be an array of objects with a 'value' property."));
+                return ApplyResult.FromError(memberError);
             }
 
             var invalid = new List<string>();
@@ -1015,11 +1009,17 @@ internal sealed class ScimGroupCommandProcessor(
     private static bool HasValue(JsonElement value) =>
         value.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
 
-    private static List<string>? ExtractMemberIds(JsonElement value)
+    private static bool TryExtractMemberIds(
+        JsonElement value,
+        [NotNullWhen(true)] out List<string>? memberIds,
+        [NotNullWhen(false)] out ScimOperationResult? error)
     {
+        memberIds = null;
+        error = ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
+            ScimGroupRequestMapper.InvalidMembersDetail);
         if (value is not { ValueKind: JsonValueKind.Array } arr)
         {
-            return null;
+            return false;
         }
 
         var ids = new List<string>();
@@ -1027,7 +1027,16 @@ internal sealed class ScimGroupCommandProcessor(
         {
             if (item.ValueKind != JsonValueKind.Object)
             {
-                return null;
+                return false;
+            }
+
+            foreach (var property in item.EnumerateObject())
+            {
+                if (!ScimGroupRequestMapper.IsKnownMemberSubAttribute(property.Name))
+                {
+                    error = ScimGroupRequestMapper.UnknownMemberSubAttributeError(property.Name);
+                    return false;
+                }
             }
 
             if (item.TryGetProperty(ScimConstants.Attributes.Value, out var valueProp) &&
@@ -1041,7 +1050,9 @@ internal sealed class ScimGroupCommandProcessor(
             }
         }
 
-        return ids.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        memberIds = ids.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        error = null;
+        return true;
     }
 
     private static ScimOperationResult MapCreateBatchErrors(BatchResult batchResult, GroupName groupName)

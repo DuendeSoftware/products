@@ -12,6 +12,8 @@ using Duende.Storage.Schema;
 using Duende.Storage.Sqlite;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 using PoolId = Duende.Storage.PoolId;
 
 namespace Duende.Spaces;
@@ -89,6 +91,14 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         IsQueryable = true
     };
 
+    private static readonly AttributeDefinition UniqueStampDef = new()
+    {
+        Code = AttributeCode.Create("unique_stamp"),
+        AttributeType = new ScalarAttributeType(ScalarDataType.DateTime),
+        IsUnique = true,
+        IsQueryable = false
+    };
+
     private static readonly AttributeDefinition TertiaryIdDef = new()
     {
         Code = AttributeCode.Create("tertiary_id"),
@@ -143,6 +153,30 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         IsQueryable = true
     };
 
+    private static readonly AttributeCode DetailCode = AttributeCode.Create("detail");
+    private static readonly AttributeCode DetailsCode = AttributeCode.Create("details");
+
+    private static readonly ComplexAttributeType DetailSchema = new(new Dictionary<AttributeCode, ComplexAttributeProperty>
+    {
+        [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer),
+    });
+
+    private static readonly AttributeDefinition DetailDef = new()
+    {
+        Code = DetailCode,
+        AttributeType = DetailSchema,
+        IsUnique = false,
+        IsQueryable = false
+    };
+
+    private static readonly AttributeDefinition DetailsDef = new()
+    {
+        Code = DetailsCode,
+        AttributeType = new ListAttributeType(DetailSchema),
+        IsUnique = false,
+        IsQueryable = false
+    };
+
     private static readonly SchemaConfiguration SpaceSchema = new()
     {
         SchemaId = SchemaId.Space,
@@ -151,7 +185,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         AttributeDefinitions =
         [
             CompanyIdDef, ThemeDef, PriorityDef, ActiveDef, RateDef, StartDateDef, EnrolledAtDef, SecondaryIdDef, TertiaryIdDef,
-            TagsDef, AddressDef, ContactsDef
+            UniqueStampDef, TagsDef, AddressDef, ContactsDef, DetailDef, DetailsDef
         ]
     };
 
@@ -172,6 +206,249 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     }
 
     public async ValueTask DisposeAsync() => await _services.DisposeAsync();
+
+    [Fact]
+    public async Task Reading_a_space_whose_stored_values_no_longer_match_the_schema_skips_them_and_logs_one_warning()
+    {
+        var sharedDatabase = $"space-read-drift-{Guid.NewGuid():N}";
+        var noteCode = AttributeCode.Create("note");
+        var detailCode = AttributeCode.Create("detail");
+        var detailsCode = AttributeCode.Create("details");
+        var legacyCode = AttributeCode.Create("legacy");
+
+        ServiceProvider BuildServices(SchemaConfiguration schema, FakeLogCollector? logs = null)
+        {
+            var services = new ServiceCollection().AddLogging(logging =>
+            {
+                if (logs is not null)
+                {
+                    logging.AddProvider(new FakeLoggerProvider(logs));
+                }
+            });
+            services.AddIdentityServerBuilder().AddSpaces(_ => { });
+            services
+                .AddStorageInternal(builder => builder.AddSqliteInMemory(dataSourceName: sharedDatabase))
+                .AddSingleton<ISchemaStore>(new InMemorySchemaStore([schema]));
+            TestSpacesLicense.RegisterEntitled(services);
+            return services.BuildServiceProvider();
+        }
+
+        var originalSchema = new SchemaConfiguration
+        {
+            SchemaId = SchemaId.Space,
+            AttributeDefinitions =
+            [
+                new AttributeDefinition
+                {
+                    Code = detailCode,
+                    AttributeType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+                    {
+                        [noteCode] = ComplexAttributeProperty.Of(ScalarDataType.String)
+                    })
+                },
+                new AttributeDefinition { Code = detailsCode, AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String)) },
+                new AttributeDefinition { Code = legacyCode, AttributeType = new ScalarAttributeType(ScalarDataType.String) }
+            ]
+        };
+
+        await using var originalServices = BuildServices(originalSchema);
+        await originalServices.GetRequiredService<IStorageInstanceSchema>().MigrateAsync(_ct);
+        var originalAdmin = originalServices.GetRequiredService<ISpaceAdmin>();
+
+        var properties = new AttributeValueCollection();
+        properties.Set(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["note"] = "ok" });
+        properties.Set(detailsCode, (IReadOnlyList<object>)new List<object> { "5", "not-a-number" });
+        properties.Set(legacyCode, "value");
+        var createResult = await originalAdmin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Space Read Drift",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://space-read-drift.example.com" }],
+                ExtendedProperties = properties
+            },
+            _ct);
+        createResult.IsSuccess.ShouldBeTrue($"Create failed: {createResult}");
+        var spaceId = createResult.Id!;
+
+        var driftedSchema = new SchemaConfiguration
+        {
+            SchemaId = SchemaId.Space,
+            AttributeDefinitions =
+            [
+                new AttributeDefinition
+                {
+                    Code = detailCode,
+                    AttributeType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+                    {
+                        [noteCode] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+                    })
+                },
+                new AttributeDefinition { Code = detailsCode, AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.Integer)) }
+            ]
+        };
+
+        var logs = FakeLogCollector.Create(new FakeLogCollectorOptions());
+        await using var driftedServices = BuildServices(driftedSchema, logs);
+        var driftedAdmin = driftedServices.GetRequiredService<ISpaceAdmin>();
+
+        var getResult = await driftedAdmin.GetAsync(spaceId, _ct);
+        getResult.Found.ShouldBeTrue();
+        var detailAfterRead = getResult.Item!.ExtendedProperties.FirstOrDefault(x => x.Code == detailCode);
+        detailAfterRead.ShouldBeOfType<AttributeValue<IReadOnlyDictionary<string, object>>>().TypedValue.ShouldNotContainKey("note");
+        getResult.Item!.ExtendedProperties.TryGet(legacyCode, out _).ShouldBeFalse();
+        var detailsAfterRead = getResult.Item!.ExtendedProperties.FirstOrDefault(x => x.Code == detailsCode);
+        detailsAfterRead.ShouldBeOfType<AttributeValue<IReadOnlyList<object>>>().TypedValue.ShouldBe([5]);
+
+        var warnings = logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped").ToList();
+        warnings.Count.ShouldBe(1);
+        var message = warnings[0].Message;
+        message.ShouldContain("space");
+        message.ShouldContain(spaceId.Value.ToString());
+        message.ShouldContain(SchemaId.Space.Value);
+        message.ShouldContain("detail.note");
+        message.ShouldContain("details[1]");
+        message.ShouldContain("legacy");
+        foreach (var record in logs.GetSnapshot())
+        {
+            record.Message.ShouldNotContain("ok");
+            record.Message.ShouldNotContain("not-a-number");
+        }
+
+        var toUpdate = new UpdateSpace
+        {
+            Name = getResult.Item!.Name,
+            MatchPatterns = getResult.Item.MatchPatterns.ToList(),
+            ExtendedProperties = getResult.Item.ExtendedProperties
+        };
+        var updateResult = await driftedAdmin.UpdateAsync(spaceId, toUpdate, getResult.Version!.Value, _ct);
+        updateResult.IsSuccess.ShouldBeTrue($"Update failed: {updateResult}");
+
+        var warningsAfterUpdate = logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped").Count();
+
+        var secondGet = await driftedAdmin.GetAsync(spaceId, _ct);
+        var detailAfterUpdate = secondGet.Item!.ExtendedProperties.FirstOrDefault(x => x.Code == detailCode);
+        detailAfterUpdate.ShouldBeOfType<AttributeValue<IReadOnlyDictionary<string, object>>>().TypedValue.ShouldNotContainKey("note");
+        secondGet.Item!.ExtendedProperties.TryGet(legacyCode, out _).ShouldBeFalse();
+
+        var warningsAfterUnchangedRead = logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped").ToList();
+        warningsAfterUnchangedRead.Count.ShouldBe(warningsAfterUpdate, "a read of the saved (now compliant) space must not log again");
+    }
+
+    private static readonly AttributeDefinition RequiredCompanyName = new()
+    {
+        Code = AttributeCode.Create("required_company_name"),
+        AttributeType = new ScalarAttributeType(ScalarDataType.String),
+        IsRequired = true
+    };
+
+    private async Task<(ServiceProvider Services, ISpaceAdmin Admin)> BuildProviderWithSchemaAsync(SchemaConfiguration schemaConfig)
+    {
+        var sc = new ServiceCollection();
+        sc.AddLogging();
+        sc.AddIdentityServerBuilder().AddSpaces(_ => { });
+        TestSpacesLicense.RegisterEntitled(sc);
+        sc.AddStorageInternal(b => b.AddSqliteInMemory());
+        sc.AddSingleton<ISchemaStore>(new InMemorySchemaStore([schemaConfig]));
+        var services = sc.BuildServiceProvider();
+
+        var storageInstanceSchema = services.GetRequiredService<IStorageInstanceSchema>();
+        await storageInstanceSchema.MigrateAsync(_ct);
+
+        return (services, services.GetRequiredService<ISpaceAdmin>());
+    }
+
+    [Fact]
+    public async Task create_with_no_extended_properties_fails_when_the_schema_has_a_required_attribute()
+    {
+        var schemaConfig = new SchemaConfiguration { SchemaId = SchemaId.Space, AttributeDefinitions = [RequiredCompanyName] };
+        var (services, admin) = await BuildProviderWithSchemaAsync(schemaConfig);
+        await using var _ = services;
+
+        var result = await admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Required Attribute Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://required-attr.example.com" }]
+            },
+            _ct);
+
+        result.IsSuccess.ShouldBeFalse();
+        result.Errors.ShouldNotBeNull();
+        result.Errors.ShouldContain(e => e.Message.Contains("Required attribute"));
+    }
+
+    [Fact]
+    public async Task update_with_no_extended_properties_fails_when_the_schema_has_a_required_attribute()
+    {
+        var schemaConfig = new SchemaConfiguration { SchemaId = SchemaId.Space, AttributeDefinitions = [RequiredCompanyName] };
+        var (services, admin) = await BuildProviderWithSchemaAsync(schemaConfig);
+        await using var _ = services;
+
+        var properties = new AttributeValueCollection();
+        properties.Set(RequiredCompanyName.Code, "Acme");
+        var createResult = await admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Required Attribute Update Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://required-attr-update.example.com" }],
+                ExtendedProperties = properties
+            },
+            _ct);
+        createResult.IsSuccess.ShouldBeTrue($"Create failed: {createResult}");
+
+        var getResult = await admin.GetAsync(createResult.Id!, _ct);
+        var toUpdate = new UpdateSpace
+        {
+            Name = getResult.Item!.Name,
+            MatchPatterns = getResult.Item.MatchPatterns.ToList(),
+            ExtendedProperties = new AttributeValueCollection()
+        };
+
+        var updateResult = await admin.UpdateAsync(createResult.Id!, toUpdate, getResult.Version!.Value, _ct);
+
+        updateResult.IsSuccess.ShouldBeFalse();
+        updateResult.Errors.ShouldNotBeNull();
+        updateResult.Errors.ShouldContain(e => e.Message.Contains("Required attribute"));
+    }
+
+    [Fact]
+    public async Task create_with_no_extended_properties_succeeds_when_the_schema_has_no_required_attribute()
+    {
+        var result = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "No Required Attribute Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://no-required-attr.example.com" }]
+            },
+            _ct);
+
+        result.IsSuccess.ShouldBeTrue($"Create failed: {result}");
+    }
+
+    [Fact]
+    public async Task update_with_no_extended_properties_succeeds_when_the_schema_has_no_required_attribute()
+    {
+        var createResult = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "No Required Attribute Update Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://no-required-attr-update.example.com" }]
+            },
+            _ct);
+        createResult.IsSuccess.ShouldBeTrue();
+
+        var getResult = await _admin.GetAsync(createResult.Id!, _ct);
+        var toUpdate = new UpdateSpace
+        {
+            Name = getResult.Item!.Name,
+            MatchPatterns = getResult.Item.MatchPatterns.ToList(),
+            ExtendedProperties = getResult.Item.ExtendedProperties
+        };
+
+        var updateResult = await _admin.UpdateAsync(createResult.Id!, toUpdate, getResult.Version!.Value, _ct);
+
+        updateResult.IsSuccess.ShouldBeTrue($"Update failed: {updateResult}");
+    }
 
     [Fact]
     public async Task can_create_space()
@@ -1568,6 +1845,87 @@ public sealed class SpaceAdminTests : IAsyncLifetime
         result.Errors!.ShouldContain(e => e.Code == "validation_failed");
     }
 
+    public static IEnumerable<object[]> Rejection_cases() =>
+        BuildRejectionCases(ThemeDef.Code, DetailCode, DetailsCode)
+            .Select(c => new object[] { c.Name, c.Value });
+
+    /// <summary>
+    /// The shared set of non-compliant extended-property values every write path must reject
+    /// (plan Task 3, step 7), built with <see cref="AttributeValue.Load{T}"/> the same way a caller
+    /// bypassing the mutable collection's own checks would build them. <paramref name="detailCode"/>
+    /// is a complex attribute with a single Integer property named "age", and
+    /// <paramref name="detailsCode"/> a list of that same complex shape.
+    /// </summary>
+    private static IReadOnlyList<(string Name, AttributeValue Value)> BuildRejectionCases(
+        AttributeCode stringCode, AttributeCode detailCode, AttributeCode detailsCode) =>
+    [
+        ("unknown nested property", AttributeValue.Load(detailCode,
+            (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["bogus"] = "x" })),
+
+        ("wrongly typed nested value", AttributeValue.Load(detailCode,
+            (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = "abc" })),
+
+        ("wrongly typed list element", AttributeValue.Load(detailsCode,
+            (IReadOnlyList<object>)new List<object> { new Dictionary<string, object> { ["age"] = "abc" } })),
+
+        ("nested null", AttributeValue.Load(detailCode,
+            (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = null! })),
+
+        ("list-element null", AttributeValue.Load(detailsCode,
+            (IReadOnlyList<object>)new List<object> { null! })),
+
+        ("null inside a list element's dictionary", AttributeValue.Load(detailsCode,
+            (IReadOnlyList<object>)new List<object> { new Dictionary<string, object> { ["age"] = null! } })),
+
+        ("top-level string holding null", AttributeValue.Load<string>(stringCode, null!)),
+    ];
+
+    [Theory]
+    [MemberData(nameof(Rejection_cases))]
+    public async Task create_with_a_non_compliant_value_built_through_load_is_rejected_and_stores_nothing(string name, AttributeValue value)
+    {
+        var origin = $"https://rejected-create-{Guid.NewGuid():N}.example.com";
+        var space = new CreateSpace { Name = $"Rejected {name}", MatchPatterns = [new SpaceMatchPattern { Origin = origin }] };
+        space.ExtendedProperties.Set(value);
+
+        var result = await _admin.CreateAsync(space, _ct);
+
+        result.IsSuccess.ShouldBeFalse(name);
+        result.Errors!.ShouldContain(e => e.Code == "validation_failed", name);
+
+        var afterCreate = await _admin.QueryAsync(
+            QueryRequest.Create<SpaceFilter, SpaceSortField>(),
+            _ct);
+        afterCreate.Results.ShouldNotContain(s => s.Name == $"Rejected {name}", name);
+    }
+
+    [Theory]
+    [MemberData(nameof(Rejection_cases))]
+    public async Task update_with_a_non_compliant_value_built_through_load_is_rejected_and_leaves_the_space_unchanged(string name, AttributeValue value)
+    {
+        var createResult = await _admin.CreateAsync(
+            new CreateSpace
+            {
+                Name = $"Unchanged {name}",
+                MatchPatterns = [new SpaceMatchPattern { Origin = $"https://rejected-update-{Guid.NewGuid():N}.example.com" }]
+            },
+            _ct);
+        createResult.IsSuccess.ShouldBeTrue(name);
+
+        var getResult = await _admin.GetAsync(createResult.Id!, _ct);
+        var toUpdate = getResult.Item!.ToUpdate();
+        toUpdate.ExtendedProperties.Set(value);
+
+        var updateResult = await _admin.UpdateAsync(createResult.Id!, toUpdate, getResult.Version!, _ct);
+
+        updateResult.IsSuccess.ShouldBeFalse(name);
+        updateResult.Errors!.ShouldContain(e => e.Code == "validation_failed", name);
+
+        var afterUpdate = await _admin.GetAsync(createResult.Id!, _ct);
+        afterUpdate.Found.ShouldBeTrue(name);
+        afterUpdate.Item!.ExtendedProperties.Count.ShouldBe(0, name);
+    }
+
     [Fact]
     public async Task delete_drops_eav_unique_keys_so_value_can_be_reused()
     {
@@ -2720,7 +3078,7 @@ public sealed class SpaceAdminTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task undelete_fails_with_schema_drift_when_stored_attribute_missing_from_schema()
+    public async Task undelete_succeeds_and_drops_stored_attribute_no_longer_represented_by_schema()
     {
         // Two service providers share the same in-memory SQLite database so that
         // the same physical space record can be seen under two different schemas.
@@ -2771,8 +3129,9 @@ public sealed class SpaceAdminTests : IAsyncLifetime
             AttributeDefinitions = [SecondaryIdDef with { Code = AttributeCode.Create("SECONDARY_ID") }]
         };
 
+        var logs = FakeLogCollector.Create(new FakeLogCollectorOptions());
         var reducedSchemaCollection = new ServiceCollection()
-            .AddLogging();
+            .AddLogging(logging => logging.AddProvider(new FakeLoggerProvider(logs)));
         reducedSchemaCollection.AddIdentityServerBuilder().AddSpaces(_ => { });
         reducedSchemaCollection
             .AddStorageInternal(builder => builder.AddSqliteInMemory(dataSourceName: sharedDatabase))
@@ -2784,22 +3143,364 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         var undeleteResult = await adminUnderReducedSchema.UndeleteAsync(driftedSpaceId, _ct);
 
-        undeleteResult.IsSuccess.ShouldBeFalse(
-            "undelete must fail when the current schema cannot represent a stored attribute (silent drop would lose data)");
-        undeleteResult.Errors!.ShouldContain(
-            error =>
-                error.Code == "schema_drift" &&
-                error.Message.Contains(CompanyIdDef.Code.Value, StringComparison.Ordinal),
-            "drift error must name the specific attribute the current schema cannot represent");
-        undeleteResult.Errors!.ShouldNotContain(
-            error => error.Message.Contains(SecondaryIdDef.Code.Value, StringComparison.OrdinalIgnoreCase),
-            "an attribute whose name only changed case is still represented");
+        undeleteResult.IsSuccess.ShouldBeTrue(
+            "undelete must always succeed: a stored value that no longer fits the schema is left out, not fatal");
 
-        var driftedSpaceAfterFailedUndelete = await adminUnderReducedSchema.GetAsync(driftedSpaceId, _ct);
-        driftedSpaceAfterFailedUndelete.Found.ShouldBeTrue();
-        driftedSpaceAfterFailedUndelete.Item!.IsDeleted.ShouldBeTrue(
-            "failed undelete must be atomic: the space remains soft-deleted");
+        var warnings = logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped").ToList();
+        warnings.Count.ShouldBe(1, "the undelete pre-check reads silently, so only the repository's undelete read logs");
+        warnings.ShouldAllBe(r => r.Message.Contains(CompanyIdDef.Code.Value, StringComparison.Ordinal));
+        warnings.ShouldAllBe(r => !r.Message.Contains("drift-corp", StringComparison.Ordinal));
+
+        var restored = await adminUnderReducedSchema.GetAsync(driftedSpaceId, _ct);
+        restored.Found.ShouldBeTrue();
+        restored.Item!.IsDeleted.ShouldBeFalse();
+        restored.Item.ExtendedProperties.Count.ShouldBe(1, "the attribute the current schema cannot represent is left out");
+        restored.Item.ExtendedProperties.TryGet(CompanyIdDef.Code, out _).ShouldBeFalse();
+        restored.Item.ExtendedProperties.TryGet(SecondaryIdDef.Code, out var secondary).ShouldBeTrue();
+        secondary!.TryGetValue<string>(out var secondaryValue).ShouldBeTrue();
+        secondaryValue.ShouldBe("drift-secondary");
     }
+
+    [Fact]
+    public async Task undelete_succeeds_and_drops_stored_nested_property_no_longer_represented_by_schema()
+    {
+        var sharedDatabase = $"nested-drift-{Guid.NewGuid():N}";
+        var contactCode = AttributeCode.Create("contact_info");
+        AttributeDefinition ContactDefinition(params string[] properties) => new()
+        {
+            Code = contactCode,
+            AttributeType = new ComplexAttributeType(properties.ToDictionary(
+                p => AttributeCode.Create(p), _ => ComplexAttributeProperty.Of(ScalarDataType.String)))
+        };
+
+        ServiceProvider BuildServices(AttributeDefinition definition, FakeLogCollector? logs = null)
+        {
+            var services = new ServiceCollection().AddLogging(logging =>
+            {
+                if (logs is not null)
+                {
+                    logging.AddProvider(new FakeLoggerProvider(logs));
+                }
+            });
+            services.AddIdentityServerBuilder().AddSpaces(_ => { });
+            services
+                .AddStorageInternal(builder => builder.AddSqliteInMemory(dataSourceName: sharedDatabase))
+                .AddSingleton<ISchemaStore>(new InMemorySchemaStore([new SchemaConfiguration
+                {
+                    SchemaId = SchemaId.Space,
+                    DisplayName = "Space",
+                    Description = "Extended attributes for spaces.",
+                    AttributeDefinitions = [definition]
+                }]));
+            TestSpacesLicense.RegisterEntitled(services);
+            return services.BuildServiceProvider();
+        }
+
+        await using var originalServices = BuildServices(ContactDefinition("note", "removed_property"));
+        await originalServices.GetRequiredService<IStorageInstanceSchema>().MigrateAsync(_ct);
+        var originalAdmin = originalServices.GetRequiredService<ISpaceAdmin>();
+        var properties = new AttributeValueCollection();
+        properties.Set(contactCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object>
+        {
+            ["note"] = "kept",
+            ["removed_property"] = "stored-nested-text"
+        });
+        var created = await originalAdmin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Nested Drift Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://nested-drift.example.com" }],
+                ExtendedProperties = properties
+            },
+            _ct);
+        created.IsSuccess.ShouldBeTrue("space creation is a precondition for this test");
+        await originalAdmin.DeleteAsync(created.Id!, _ct);
+
+        var logs = FakeLogCollector.Create(new FakeLogCollectorOptions());
+        await using var reducedServices = BuildServices(ContactDefinition("note"), logs);
+        var reducedAdmin = reducedServices.GetRequiredService<ISpaceAdmin>();
+
+        var undeleteResult = await reducedAdmin.UndeleteAsync(created.Id!, _ct);
+
+        undeleteResult.IsSuccess.ShouldBeTrue(
+            "undelete must always succeed: a nested property the schema no longer defines makes the whole attribute non-compliant, and it is left out, not fatal");
+
+        var nestedWarnings = logs.GetSnapshot()
+            .Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped")
+            .ToList();
+        nestedWarnings.Count.ShouldBe(1, "the undelete pre-check reads silently, so only the repository's undelete read logs");
+        nestedWarnings.ShouldAllBe(r => r.Message.Contains(contactCode.Value, StringComparison.Ordinal));
+        nestedWarnings.ShouldAllBe(r => r.Message.Contains("removed_property", StringComparison.Ordinal), "the path of the dropped nested property is listed");
+        nestedWarnings.ShouldAllBe(r => !r.Message.Contains("stored-nested-text", StringComparison.Ordinal), "the warning lists paths, never values");
+
+        var restored = await reducedAdmin.GetAsync(created.Id!, _ct);
+        restored.Found.ShouldBeTrue();
+        restored.Item!.IsDeleted.ShouldBeFalse();
+        restored.Item.ExtendedProperties.TryGet(contactCode, out var contact).ShouldBeTrue(
+            "the attribute is still represented: only the nested property that no longer fits the schema is left out");
+        contact!.TryGetValue<IReadOnlyDictionary<string, object>>(out var contactValue).ShouldBeTrue();
+        contactValue!.ShouldContainKey("note");
+        contactValue.ShouldNotContainKey("removed_property");
+    }
+
+    [Fact]
+    public async Task undelete_succeeds_without_a_required_attribute_whose_stored_value_no_longer_fits_schema()
+    {
+        var sharedDatabase = $"required-skip-{Guid.NewGuid():N}";
+        var companyIdCode = AttributeCode.Create("company_id");
+        var themeCode = AttributeCode.Create("theme");
+
+        ServiceProvider BuildServices(ScalarDataType companyIdType, FakeLogCollector? logs = null)
+        {
+            var services = new ServiceCollection().AddLogging(logging =>
+            {
+                if (logs is not null)
+                {
+                    logging.AddProvider(new FakeLoggerProvider(logs));
+                }
+            });
+            services.AddIdentityServerBuilder().AddSpaces(_ => { });
+            services
+                .AddStorageInternal(builder => builder.AddSqliteInMemory(dataSourceName: sharedDatabase))
+                .AddSingleton<ISchemaStore>(new InMemorySchemaStore([new SchemaConfiguration
+                {
+                    SchemaId = SchemaId.Space,
+                    DisplayName = "Space",
+                    Description = "Extended attributes for spaces.",
+                    AttributeDefinitions =
+                    [
+                        new AttributeDefinition
+                        {
+                            Code = companyIdCode,
+                            AttributeType = new ScalarAttributeType(companyIdType),
+                            IsRequired = true
+                        },
+                        new AttributeDefinition
+                        {
+                            Code = themeCode,
+                            AttributeType = new ScalarAttributeType(ScalarDataType.String)
+                        }
+                    ]
+                }]));
+            TestSpacesLicense.RegisterEntitled(services);
+            return services.BuildServiceProvider();
+        }
+
+        await using var originalServices = BuildServices(ScalarDataType.String);
+        await originalServices.GetRequiredService<IStorageInstanceSchema>().MigrateAsync(_ct);
+        var originalAdmin = originalServices.GetRequiredService<ISpaceAdmin>();
+        var properties = new AttributeValueCollection();
+        properties.Set(companyIdCode, "acme-corp");
+        properties.Set(themeCode, "dark");
+        var created = await originalAdmin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Required Attribute Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://required-skip.example.com" }],
+                ExtendedProperties = properties
+            },
+            _ct);
+        created.IsSuccess.ShouldBeTrue("space creation is a precondition for this test");
+        await originalAdmin.DeleteAsync(created.Id!, _ct);
+
+        // The schema narrows company_id to Integer: the stored string "acme-corp" no longer fits.
+        var logs = FakeLogCollector.Create(new FakeLogCollectorOptions());
+        await using var narrowedServices = BuildServices(ScalarDataType.Integer, logs);
+        var narrowedAdmin = narrowedServices.GetRequiredService<ISpaceAdmin>();
+
+        var undeleteResult = await narrowedAdmin.UndeleteAsync(created.Id!, _ct);
+
+        undeleteResult.IsSuccess.ShouldBeTrue(
+            "undelete must succeed even though it leaves out the only value for a required attribute");
+
+        logs.GetSnapshot().Count(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped").ShouldBe(1, "the undelete pre-check reads silently, so only the repository's undelete read logs");
+
+        var restored = await narrowedAdmin.GetAsync(created.Id!, _ct);
+        restored.Item!.IsDeleted.ShouldBeFalse();
+        restored.Item.ExtendedProperties.TryGet(companyIdCode, out _).ShouldBeFalse();
+
+        // A later update that does not supply the missing required value fails, until one is given.
+        var unchangedUpdateResult = await narrowedAdmin.UpdateAsync(
+            created.Id!,
+            new UpdateSpace
+            {
+                Name = restored.Item.Name,
+                MatchPatterns = restored.Item.MatchPatterns.ToList(),
+                ExtendedProperties = restored.Item.ExtendedProperties
+            },
+            expectedVersion: restored.Version!.Value,
+            _ct);
+
+        unchangedUpdateResult.IsSuccess.ShouldBeFalse();
+        unchangedUpdateResult.Errors!.ShouldContain(
+            error => error.Message.Contains("Required attribute", StringComparison.Ordinal) &&
+                     error.Message.Contains(companyIdCode.Value, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task undelete_succeeds_without_a_required_attribute_that_was_never_stored()
+    {
+        var sharedDatabase = $"required-added-{Guid.NewGuid():N}";
+        var themeCode = AttributeCode.Create("theme");
+        var mandatoryCode = AttributeCode.Create("mandatory_field");
+
+        ServiceProvider BuildServices(bool mandatoryFieldExists, FakeLogCollector? logs = null)
+        {
+            var definitions = new List<AttributeDefinition>
+            {
+                new() { Code = themeCode, AttributeType = new ScalarAttributeType(ScalarDataType.String) }
+            };
+            if (mandatoryFieldExists)
+            {
+                definitions.Add(new AttributeDefinition
+                {
+                    Code = mandatoryCode,
+                    AttributeType = new ScalarAttributeType(ScalarDataType.String),
+                    IsRequired = true
+                });
+            }
+
+            var services = new ServiceCollection().AddLogging(logging =>
+            {
+                if (logs is not null)
+                {
+                    logging.AddProvider(new FakeLoggerProvider(logs));
+                }
+            });
+            services.AddIdentityServerBuilder().AddSpaces(_ => { });
+            services
+                .AddStorageInternal(builder => builder.AddSqliteInMemory(dataSourceName: sharedDatabase))
+                .AddSingleton<ISchemaStore>(new InMemorySchemaStore([new SchemaConfiguration
+                {
+                    SchemaId = SchemaId.Space,
+                    DisplayName = "Space",
+                    Description = "Extended attributes for spaces.",
+                    AttributeDefinitions = definitions
+                }]));
+            TestSpacesLicense.RegisterEntitled(services);
+            return services.BuildServiceProvider();
+        }
+
+        await using var originalServices = BuildServices(mandatoryFieldExists: false);
+        await originalServices.GetRequiredService<IStorageInstanceSchema>().MigrateAsync(_ct);
+        var originalAdmin = originalServices.GetRequiredService<ISpaceAdmin>();
+        var properties = new AttributeValueCollection();
+        properties.Set(themeCode, "dark");
+        var created = await originalAdmin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Required Added Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://required-added.example.com" }],
+                ExtendedProperties = properties
+            },
+            _ct);
+        created.IsSuccess.ShouldBeTrue("space creation is a precondition for this test");
+        await originalAdmin.DeleteAsync(created.Id!, _ct);
+
+        // mandatory_field became required after the deletion; it was never stored, so nothing is skipped.
+        var logs = FakeLogCollector.Create(new FakeLogCollectorOptions());
+        await using var laterServices = BuildServices(mandatoryFieldExists: true, logs);
+        var laterAdmin = laterServices.GetRequiredService<ISpaceAdmin>();
+
+        var undeleteResult = await laterAdmin.UndeleteAsync(created.Id!, _ct);
+
+        undeleteResult.IsSuccess.ShouldBeTrue(
+            "undelete must succeed even though it cannot supply a value for an attribute that became required after the deletion");
+        logs.GetSnapshot().ShouldNotContain(
+            r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped",
+            "nothing was skipped: the attribute was never stored");
+
+        var restored = await laterAdmin.GetAsync(created.Id!, _ct);
+        restored.Item!.IsDeleted.ShouldBeFalse();
+
+        var unchangedUpdateResult = await laterAdmin.UpdateAsync(
+            created.Id!,
+            new UpdateSpace
+            {
+                Name = restored.Item.Name,
+                MatchPatterns = restored.Item.MatchPatterns.ToList(),
+                ExtendedProperties = restored.Item.ExtendedProperties
+            },
+            expectedVersion: restored.Version!.Value,
+            _ct);
+
+        unchangedUpdateResult.IsSuccess.ShouldBeFalse();
+        unchangedUpdateResult.Errors!.ShouldContain(
+            error => error.Message.Contains("Required attribute", StringComparison.Ordinal) &&
+                     error.Message.Contains(mandatoryCode.Value, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task undelete_skips_a_unique_value_that_no_longer_fits_schema_and_releases_it_for_other_spaces()
+    {
+        var sharedDatabase = $"unique-skip-{Guid.NewGuid():N}";
+        var companyIdCode = AttributeCode.Create("company_id");
+
+        ServiceProvider BuildServices(ScalarDataType companyIdType)
+        {
+            var services = new ServiceCollection().AddLogging();
+            services.AddIdentityServerBuilder().AddSpaces(_ => { });
+            services
+                .AddStorageInternal(builder => builder.AddSqliteInMemory(dataSourceName: sharedDatabase))
+                .AddSingleton<ISchemaStore>(new InMemorySchemaStore([new SchemaConfiguration
+                {
+                    SchemaId = SchemaId.Space,
+                    DisplayName = "Space",
+                    Description = "Extended attributes for spaces.",
+                    AttributeDefinitions =
+                    [
+                        new AttributeDefinition
+                        {
+                            Code = companyIdCode,
+                            AttributeType = new ScalarAttributeType(companyIdType),
+                            IsUnique = true
+                        }
+                    ]
+                }]));
+            TestSpacesLicense.RegisterEntitled(services);
+            return services.BuildServiceProvider();
+        }
+
+        await using var originalServices = BuildServices(ScalarDataType.String);
+        await originalServices.GetRequiredService<IStorageInstanceSchema>().MigrateAsync(_ct);
+        var originalAdmin = originalServices.GetRequiredService<ISpaceAdmin>();
+        var properties = new AttributeValueCollection();
+        properties.Set(companyIdCode, "acme-corp");
+        var created = await originalAdmin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Unique Skip Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://unique-skip.example.com" }],
+                ExtendedProperties = properties
+            },
+            _ct);
+        created.IsSuccess.ShouldBeTrue("space creation is a precondition for this test");
+        await originalAdmin.DeleteAsync(created.Id!, _ct);
+
+        // The schema narrows company_id to Integer: the stored string "acme-corp" no longer fits and is
+        // skipped. Its unique key, already dropped by DeleteAsync, is not reclaimed on undelete.
+        await using var narrowedServices = BuildServices(ScalarDataType.Integer);
+        var narrowedAdmin = narrowedServices.GetRequiredService<ISpaceAdmin>();
+
+        var undeleteResult = await narrowedAdmin.UndeleteAsync(created.Id!, _ct);
+        undeleteResult.IsSuccess.ShouldBeTrue();
+
+        var claimantProperties = new AttributeValueCollection();
+        claimantProperties.Set(companyIdCode, 42);
+        var claimantResult = await narrowedAdmin.CreateAsync(
+            new CreateSpace
+            {
+                Name = "Claimant Space",
+                MatchPatterns = [new SpaceMatchPattern { Origin = "https://unique-skip-claimant.example.com" }],
+                ExtendedProperties = claimantProperties
+            },
+            _ct);
+
+        claimantResult.IsSuccess.ShouldBeTrue(
+            "the unique slot must be free: undelete did not re-claim a key for the value it had to skip");
+    }
+
+
 
     [Fact]
     public async Task expression_filters_by_name_starts_with()
@@ -2940,6 +3641,24 @@ public sealed class SpaceAdminTests : IAsyncLifetime
 
         found.Found.ShouldBeTrue();
         found.Version.ShouldBe(getById.Version);
+    }
+
+    [Fact]
+    public async Task get_by_attribute_parses_a_string_datetime_lookup_value_as_input()
+    {
+        var stamp = new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+        var props = new AttributeValueCollection();
+        props.Set(UniqueStampDef.Code, stamp);
+        var created = await _admin.CreateAsync(
+            new CreateSpace { Name = "Stamp Lookup Space", MatchPatterns = [new SpaceMatchPattern { Origin = "https://stamp-lookup.example.com" }], ExtendedProperties = props },
+            _ct);
+        created.IsSuccess.ShouldBeTrue();
+
+        (await _admin.GetByAttributeAsync(UniqueStampDef.Code, "2026-01-01T10:00:00", _ct)).Item!.Name.ShouldBe("Stamp Lookup Space", "no offset is read as UTC");
+        (await _admin.GetByAttributeAsync(UniqueStampDef.Code, "2026-01-01T10:00:00Z", _ct)).Item!.Name.ShouldBe("Stamp Lookup Space");
+        (await _admin.GetByAttributeAsync(UniqueStampDef.Code, "2026-01-01T12:00:00+02:00", _ct)).Item!.Name.ShouldBe("Stamp Lookup Space");
+        (await _admin.GetByAttributeAsync(UniqueStampDef.Code, stamp, _ct)).Item!.Name.ShouldBe("Stamp Lookup Space");
+        (await _admin.GetByAttributeAsync(UniqueStampDef.Code, "01/01/2026 10:00:00", _ct)).Found.ShouldBeFalse("a non-ISO string does not parse");
     }
 
     [Fact]

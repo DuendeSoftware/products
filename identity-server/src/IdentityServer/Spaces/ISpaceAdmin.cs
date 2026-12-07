@@ -48,13 +48,16 @@ public interface ISpaceAdmin
     /// Restores a previously deleted space, making it active again.
     /// Calling this on a space that is already active is a no-op success: no write occurs
     /// and the same version is returned.
+    /// Always succeeds in restoring the space: a stored value that no longer fits the current
+    /// schema is left out (logged as a warning, never thrown as an error), and a required
+    /// attribute that is left out, or that became required after the deletion, is not checked.
+    /// The space can be restored incomplete; a later update must supply any missing required
+    /// value and does enforce it.
     /// </summary>
     /// <remarks>
     /// Fails with one <see cref="StorageError"/> per conflict when any of the space's
     /// remembered unique extended attribute values are currently claimed by another space
     /// (code <c>eav_conflict</c>, one entry per conflicting value, enumeration is exhaustive).
-    /// Fails with a <see cref="StorageError"/> per missing attribute when the current schema
-    /// no longer represents an attribute stored on the deleted space (code <c>schema_drift</c>).
     /// Fails with a <see cref="StorageError"/> of code <c>not_found</c> when the space was
     /// never created, or was already purged.
     /// </remarks>

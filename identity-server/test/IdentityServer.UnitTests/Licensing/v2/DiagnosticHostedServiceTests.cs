@@ -26,7 +26,7 @@ public class DiagnosticHostedServiceTests
             secondDiagnosticEntry,
             thirdDiagnosticEntry
         };
-        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, entries, new FakeTimeProvider());
+        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, entries, new FakeTimeProvider(), NullLogger<DiagnosticDataService>.Instance);
         var diagnosticSummary = new DiagnosticSummary(diagnosticService, new IdentityServerOptions(), new StubLoggerFactory(diagnosticSummaryLogger));
 
         var options = Options.Create(new IdentityServerOptions());
@@ -58,7 +58,7 @@ public class DiagnosticHostedServiceTests
         identityServerOptions.Saml.LogoutResponseErrorInspector = _ => { };
 
         var entry = new IdentityServerOptionsDiagnosticEntry(Options.Create(identityServerOptions));
-        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [entry], new FakeTimeProvider());
+        var diagnosticService = new DiagnosticDataService(DateTime.UtcNow, [entry], new FakeTimeProvider(), NullLogger<DiagnosticDataService>.Instance);
         var diagnosticSummary = new DiagnosticSummary(diagnosticService, identityServerOptions, new StubLoggerFactory(new NullLogger<DiagnosticSummary>()));
 
         var service = new DiagnosticHostedService(diagnosticSummary, Options.Create(identityServerOptions), new NullLogger<DiagnosticHostedService>());

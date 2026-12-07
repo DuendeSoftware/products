@@ -4,6 +4,7 @@
 #nullable enable
 
 using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.DataExtensions.Internal;
 using Duende.IdentityServer.DataExtensions.Internal.Storage;
 using Duende.IdentityServer.Internal;
 using Duende.IdentityServer.Models;
@@ -22,7 +23,8 @@ namespace Duende.UserManagement.Profiles.Internal.Storage;
 internal sealed class UserProfileRepository(
     IPartitionedStorageFactory partitionedStorageFactory,
     ISchemaStore schemaStore,
-    UserRepository userRepository)
+    UserRepository userRepository,
+    AttributeValueReader attributeValueReader)
 {
     internal enum Keys
     {
@@ -77,7 +79,7 @@ internal sealed class UserProfileRepository(
             : null;
     }
 
-    private static UserProfile ToEntity(IDataStorageObject value, IReadOnlyAttributeSchema schema, EntityTimestamps timestamps) =>
+    private UserProfile ToEntity(IDataStorageObject value, IReadOnlyAttributeSchema schema, EntityTimestamps timestamps) =>
         ToEntity(UserProfileDso.ToCurrent(value), schema, timestamps);
 
     internal async Task<UpdateResult> UpdateAsync(UserProfile profile, int expectedVersion, Ct ct)
@@ -311,17 +313,20 @@ internal sealed class UserProfileRepository(
     private static UserProfileDso.V2 ToDso(UserProfile entity) => new(
         entity.Id.Uuid.Value,
         entity.SubjectId.Value,
-        EavMapper.ToDsoList(entity.Attributes.Values),
+        EavMapper.ToDsoList(entity.Schema, entity.Attributes.Values),
         entity.IsActive);
 
-    private static UserProfile ToEntity(UserProfileDso.V2 dso, IReadOnlyAttributeSchema schema, EntityTimestamps timestamps) =>
-        UserProfile.Load(
+    private UserProfile ToEntity(UserProfileDso.V2 dso, IReadOnlyAttributeSchema schema, EntityTimestamps timestamps)
+    {
+        var subjectId = UserSubjectId.Load(dso.SubjectId);
+        return UserProfile.Load(
             UserProfileId.Load(dso.Id),
-            UserSubjectId.Load(dso.SubjectId),
+            subjectId,
             schema,
-            EavMapper.ToAttributeValues(dso.Attributes, schema),
+            attributeValueReader.Read(dso.Attributes, schema, StoredAttributeOwner.ForUserProfile(subjectId)).Values,
             dso.IsActive,
             timestamps);
+    }
 
     private static List<DataStorageKey> GetJsonKeys(UserProfile profile)
     {
@@ -356,6 +361,11 @@ internal sealed class UserProfileRepository(
         if (ValidateNames(schema, attributeList) is { } nameError)
         {
             return nameError;
+        }
+
+        if (AttributeValueCompliance.GetErrors(schema, attributeList) is { Count: > 0 } errors)
+        {
+            return string.Join("; ", errors);
         }
 
         _ = TryBuildSearchFields(schema, attributeList, isActive: true, out _, out var error);

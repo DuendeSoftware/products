@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.IntegrationTests.Common;
 using Duende.IdentityServer.Models;
 using Duende.IdentityServer.Stores;
@@ -20,7 +21,34 @@ public class StorageIdentityProviderStoreContractTests : IdentityProviderStoreCo
     private readonly string _dbName = $"StorageIdentityProviderContract_{Guid.NewGuid():N}";
     private ServiceProvider _provider = null!;
 
-    public override async ValueTask InitializeAsync() => _provider = await StorageContractTestServices.CreateAsync(_dbName, b => b.AddConfigurationStorage(), services => services.Replace(ServiceDescriptor.Singleton<IIdentityProviderFactory, TestIdentityProviderFactory>()));
+    // The contract fixtures seed provider-specific string properties (SAML's IdpEntityId and
+    // SingleSignOnServiceUrl, the test custom provider's CustomProperty), which the runtime store now
+    // exposes only for attributes the schema defines (Decision 13). These schemas define them as
+    // String so they round-trip the way the contract fixtures expect.
+    private static readonly SchemaConfiguration SamlSchema = new()
+    {
+        SchemaId = SchemaId.SamlIdentityProvider,
+        AttributeDefinitions =
+        [
+            new AttributeDefinition { Code = AttributeCode.Create("IdpEntityId"), AttributeType = new ScalarAttributeType(ScalarDataType.String) },
+            new AttributeDefinition { Code = AttributeCode.Create("SingleSignOnServiceUrl"), AttributeType = new ScalarAttributeType(ScalarDataType.String) },
+        ]
+    };
+
+    private static readonly SchemaConfiguration CustomProviderSchema = new()
+    {
+        SchemaId = SchemaId.BuildIdentityProviderId("test-custom"),
+        AttributeDefinitions =
+        [
+            new AttributeDefinition { Code = AttributeCode.Create("CustomProperty"), AttributeType = new ScalarAttributeType(ScalarDataType.String) },
+        ]
+    };
+
+    public override async ValueTask InitializeAsync() => _provider = await StorageContractTestServices.CreateAsync(
+        _dbName,
+        b => b.AddConfigurationStorage(),
+        services => services.Replace(ServiceDescriptor.Singleton<IIdentityProviderFactory, TestIdentityProviderFactory>()),
+        schemas: [SamlSchema, CustomProviderSchema]);
 
     public override async ValueTask DisposeAsync()
     {

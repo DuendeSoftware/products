@@ -4,12 +4,9 @@
 #nullable enable
 
 using Duende.IdentityServer.Configuration.DependencyInjection;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Net.Http.Headers;
 
 namespace Duende.UserManagement.Scim.Internal;
@@ -19,8 +16,7 @@ namespace Duende.UserManagement.Scim.Internal;
 /// 401 and 403 responses on SCIM data endpoints carry a SCIM error body (RFC 7644 section 3.12).
 /// </summary>
 internal sealed class ScimAuthorizationMiddlewareResultHandler(
-    Decorator<IAuthorizationMiddlewareResultHandler> inner,
-    IAuthenticationSchemeProvider schemes)
+    Decorator<IAuthorizationMiddlewareResultHandler> inner)
     : IAuthorizationMiddlewareResultHandler
 {
     internal const string UnauthorizedDetail = "Authentication is required to access this resource.";
@@ -53,74 +49,13 @@ internal sealed class ScimAuthorizationMiddlewareResultHandler(
 
         if (status == StatusCodes.Status403Forbidden
             && !context.Response.Headers.ContainsKey(HeaderNames.WWWAuthenticate)
-            && UsesBearerScheme(context.Request)
-            && await ForbidUsedJwtBearerAsync(context, policy))
+            && HasScimBearerIdentity(context))
         {
             context.Response.Headers.WWWAuthenticate = InsufficientScopeChallenge;
         }
 
         var detail = status == StatusCodes.Status401Unauthorized ? UnauthorizedDetail : ForbiddenDetail;
         await ScimResults.Error(status, detail).ExecuteAsync(context);
-    }
-
-    // Mirrors the scheme selection of the default result handler's forbid
-    private async Task<bool> ForbidUsedJwtBearerAsync(HttpContext context, AuthorizationPolicy policy)
-    {
-        if (policy.AuthenticationSchemes.Count == 0)
-        {
-            var defaultScheme = await schemes.GetDefaultForbidSchemeAsync();
-            return defaultScheme is not null && await ResolvesToJwtBearerAsync(context, defaultScheme.Name);
-        }
-
-        foreach (var name in policy.AuthenticationSchemes)
-        {
-            if (await ResolvesToJwtBearerAsync(context, name))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    // Authentication handlers forward a forbid before handling it (ForwardForbid, then
-    // ForwardDefaultSelector, then ForwardDefault), so the scheme that forbids can differ from the named one.
-    // A ForwardDefaultSelector is host code, so it isn't called a second time here: such a route gets no
-    // insufficient_scope, which RFC 6750 allows. The JWT bearer scheme must also have authenticated the
-    // caller; an invalid bearer token next to another scheme's sign-in isn't an insufficient scope.
-    private static async Task<bool> ResolvesToJwtBearerAsync(HttpContext context, string name)
-    {
-        const int maxForwards = 10;
-        var handlers = context.RequestServices.GetRequiredService<IAuthenticationHandlerProvider>();
-
-        for (var i = 0; i <= maxForwards; i++)
-        {
-            var handler = await handlers.GetHandlerAsync(context, name);
-            var (forbid, selector, fallback) = handler switch
-            {
-                AuthenticationHandler<JwtBearerOptions> h =>
-                    (h.Options.ForwardForbid, h.Options.ForwardDefaultSelector, h.Options.ForwardDefault),
-                AuthenticationHandler<PolicySchemeOptions> h =>
-                    (h.Options.ForwardForbid, h.Options.ForwardDefaultSelector, h.Options.ForwardDefault),
-                _ => (null, null, null)
-            };
-
-            if (forbid is null && selector is not null)
-            {
-                return false;
-            }
-
-            var target = forbid ?? fallback;
-            if (string.IsNullOrEmpty(target) || target == name)
-            {
-                // The policy evaluator already authenticated this scheme; the handler returns its cached result
-                return handler is JwtBearerHandler jwt && (await jwt.AuthenticateAsync()).Succeeded;
-            }
-
-            name = target;
-        }
-
-        return false;
     }
 
     // HasStarted stays false when a host buffers the response, so also leave a response
@@ -130,7 +65,7 @@ internal sealed class ScimAuthorizationMiddlewareResultHandler(
         || response.ContentLength is not null
         || response.Body is { CanSeek: true, Length: > 0 };
 
-    private static bool UsesBearerScheme(HttpRequest request) =>
-        request.Headers.Authorization.ToString()
-            .StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase);
+    private static bool HasScimBearerIdentity(HttpContext context) =>
+        context.User.Identities.Any(identity =>
+            identity is { IsAuthenticated: true, AuthenticationType: ScimConstants.AuthenticationScheme });
 }

@@ -27,11 +27,23 @@ internal static class TestApiScopeAttributes
             [AttributeCode.Create("at")] = ComplexAttributeProperty.Of(ScalarDataType.DateTime)
         }));
 
+    public static readonly TypedAttributeDefinition<IReadOnlyDictionary<string, object>> Detail =
+        new(AttributeCode.Create("detail"), new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        }));
+
+    public static readonly TypedAttributeDefinition<IReadOnlyList<object>> Details =
+        new(AttributeCode.Create("details"), new ListAttributeType(new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        })));
+
     public static readonly SchemaConfiguration Schema = new()
     {
         SchemaId = SchemaId.Create("api-scope"),
         DisplayName = "API Scope",
         Description = "Extended attributes for API scopes.",
-        AttributeDefinitions = [Owner, Version, Item]
+        AttributeDefinitions = [Owner, Version, Item, Detail, Details]
     };
 }

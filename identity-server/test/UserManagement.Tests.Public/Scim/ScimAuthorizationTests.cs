@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 
 namespace Duende.Platform.UserManagement.Scim;
 
@@ -433,26 +434,6 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
     }
 
     [Fact]
-    public async Task ShouldNotAddInsufficientScopeChallengeOn403WhenJwtBearerForbidForwardsToAnotherScheme()
-    {
-        Fixture.ConfigureServices = services =>
-        {
-            _ = services.AddAuthentication()
-                .AddScheme<AuthenticationSchemeOptions, HostSchemeHandler>(HostSchemeName, null);
-            _ = services.PostConfigure<JwtBearerOptions>("DuendeScimBearer", o => o.ForwardForbid = HostSchemeName);
-        };
-        await Fixture.InitializeAsync();
-        var client = Fixture.BuildScimClient(null);
-        client.SetBearerToken(ScimFixture.CreateAccessToken("scim.read"));
-
-        var payload = new { schemas = new[] { ScimHttpClient.UserSchemaUrn }, userName = "forbidden-user" };
-        var response = await client.PostAsync("/scim/Users", ScimHttpClient.ScimJsonContent(payload));
-
-        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
-        response.Headers.WwwAuthenticate.ShouldBeEmpty();
-    }
-
-    [Fact]
     public async Task Host_result_handler_body_under_response_buffering_is_left_unchanged()
     {
         Fixture.ConfigureServices = services =>
@@ -532,6 +513,193 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
         await ShouldBeScimError(response, HttpStatusCode.Forbidden);
     }
 
+    [Fact]
+    public async Task Forbid_forwarded_to_jwt_bearer_runs_no_bearer_callbacks_and_returns_403()
+    {
+        Fixture.ConfigureScimAuthOptions = opts => opts.AuthorizationPolicyName = "ForwardingPolicy";
+        Fixture.ConfigureServices = services =>
+        {
+            _ = services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, HostSchemeHandler>(HostSchemeName, null)
+                .AddPolicyScheme("HostForwardingScheme", null, o =>
+                {
+                    o.ForwardAuthenticate = HostSchemeName;
+                    o.ForwardForbid = "DuendeScimBearer";
+                });
+            _ = services.PostConfigure<JwtBearerOptions>("DuendeScimBearer", o => o.Events.OnMessageReceived =
+                _ => throw new InvalidOperationException("bearer callback ran"));
+            _ = services.AddAuthorizationBuilder()
+                .AddPolicy("ForwardingPolicy", policy => policy
+                    .AddAuthenticationSchemes("HostForwardingScheme")
+                    .RequireClaim("allowed"));
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("X-Host-User", "other");
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer anything");
+
+        var payload = new { schemas = new[] { ScimHttpClient.UserSchemaUrn }, userName = "forbidden-user" };
+        var response = await client.PostAsync("/scim/Users", ScimHttpClient.ScimJsonContent(payload));
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task Bearer_scheme_forwarding_authentication_gets_no_insufficient_scope_on_403()
+    {
+        Fixture.ConfigureServices = services =>
+        {
+            _ = services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, HostSchemeHandler>(HostSchemeName, null);
+            _ = services.PostConfigure<JwtBearerOptions>("DuendeScimBearer", o => o.ForwardAuthenticate = HostSchemeName);
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("X-Host-User", "other");
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer garbage");
+
+        var payload = new { schemas = new[] { ScimHttpClient.UserSchemaUrn }, userName = "forbidden-user" };
+        var response = await client.PostAsync("/scim/Users", ScimHttpClient.ScimJsonContent(payload));
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.ShouldBeEmpty("the bearer token was never validated");
+    }
+
+    [Fact]
+    public async Task Bearer_token_rejected_by_host_token_validated_callback_gets_no_insufficient_scope_on_403()
+    {
+        Fixture.ConfigureScimAuthOptions = opts => opts.AuthorizationPolicyName = HostSchemePolicyName;
+        Fixture.ConfigureServices = services =>
+        {
+            _ = services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, HostSchemeHandler>(HostSchemeName, null);
+            _ = services.Configure<JwtBearerOptions>("DuendeScimBearer", o => o.Events.OnTokenValidated =
+                context =>
+                {
+                    context.Fail("rejected by host");
+                    return Task.CompletedTask;
+                });
+            _ = services.AddAuthorizationBuilder()
+                .AddPolicy(HostSchemePolicyName, policy => policy
+                    .AddAuthenticationSchemes(HostSchemeName, "DuendeScimBearer")
+                    .RequireClaim("allowed"));
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("X-Host-User", "other");
+        client.SetBearerToken(ScimFixture.CreateAccessToken("scim.read"));
+
+        var response = await client.GetAsync("/scim/Users");
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.ShouldBeEmpty("the host rejected the bearer token");
+    }
+
+    private const string OwnBearerSchemeName = "MyScimBearer";
+
+#pragma warning disable IDE0022 // Use expression body for method: a block body is required so a begin-snippet/end-snippet pair can wrap only the statements, not the signature.
+    private static void AddOwnBearerScheme(IServiceCollection services)
+    {
+        // begin-snippet: scim-own-bearer-insufficient-scope
+        _ = services.AddAuthentication()
+            .AddJwtBearer("MyScimBearer", options =>
+            {
+                // Marks identities built from a token this scheme validated itself
+                options.TokenValidationParameters.AuthenticationType = "MyScimBearer";
+
+                // ASP.NET Core's JWT bearer handler sends no WWW-Authenticate header with a 403
+                options.Events.OnForbidden = context =>
+                {
+                    var tokenValidated = context.HttpContext.User.Identities.Any(identity =>
+                        identity is { IsAuthenticated: true, AuthenticationType: "MyScimBearer" });
+                    if (tokenValidated)
+                    {
+                        // Append, so a challenge another scheme in the policy already set is kept
+                        context.Response.Headers.Append(HeaderNames.WWWAuthenticate, "Bearer error=\"insufficient_scope\"");
+                    }
+
+                    return Task.CompletedTask;
+                };
+            });
+        // end-snippet
+    }
+#pragma warning restore IDE0022
+
+    [Fact]
+    public async Task Own_jwt_bearer_scheme_sends_insufficient_scope_from_its_forbidden_event()
+    {
+        Fixture.ConfigureScimAuthOptions = opts => opts.AuthorizationPolicyName = "OwnBearerPolicy";
+        Fixture.ConfigureServices = services =>
+        {
+            AddOwnBearerScheme(services);
+            _ = services.PostConfigure<JwtBearerOptions>(OwnBearerSchemeName, ScimFixture.UseTestTokenValidation);
+            _ = services.AddAuthorizationBuilder()
+                .AddPolicy("OwnBearerPolicy", policy => policy
+                    .AddAuthenticationSchemes(OwnBearerSchemeName)
+                    .RequireClaim("scope", "scim"));
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        client.SetBearerToken(ScimFixture.CreateAccessToken("scim.read"));
+
+        var response = await client.GetAsync("/scim/Users");
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.Single().ToString().ShouldBe("Bearer error=\"insufficient_scope\"");
+    }
+
+    [Fact]
+    public async Task Own_jwt_bearer_scheme_sends_no_insufficient_scope_for_an_invalid_token_next_to_a_host_sign_in()
+    {
+        Fixture.ConfigureScimAuthOptions = opts => opts.AuthorizationPolicyName = "OwnBearerPolicy";
+        Fixture.ConfigureServices = services =>
+        {
+            AddOwnBearerScheme(services);
+            _ = services.PostConfigure<JwtBearerOptions>(OwnBearerSchemeName, ScimFixture.UseTestTokenValidation);
+            _ = services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, HostSchemeHandler>(HostSchemeName, null);
+            _ = services.AddAuthorizationBuilder()
+                .AddPolicy("OwnBearerPolicy", policy => policy
+                    .AddAuthenticationSchemes(HostSchemeName, OwnBearerSchemeName)
+                    .RequireClaim("allowed"));
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("X-Host-User", "other");
+        _ = client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer garbage");
+
+        var response = await client.GetAsync("/scim/Users");
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.ShouldBeEmpty("the bearer token was invalid, so its scope is not the reason for the 403");
+    }
+
+    [Fact]
+    public async Task Own_jwt_bearer_scheme_keeps_another_schemes_challenge_on_403()
+    {
+        Fixture.ConfigureScimAuthOptions = opts => opts.AuthorizationPolicyName = "OwnBearerPolicy";
+        Fixture.ConfigureServices = services =>
+        {
+            AddOwnBearerScheme(services);
+            _ = services.PostConfigure<JwtBearerOptions>(OwnBearerSchemeName, ScimFixture.UseTestTokenValidation);
+            _ = services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, ChallengingForbidHandler>(HostSchemeName, null);
+            _ = services.AddAuthorizationBuilder()
+                .AddPolicy("OwnBearerPolicy", policy => policy
+                    .AddAuthenticationSchemes(HostSchemeName, OwnBearerSchemeName)
+                    .RequireClaim("scope", "scim"));
+        };
+        await Fixture.InitializeAsync();
+        var client = Fixture.BuildScimClient(null);
+        client.SetBearerToken(ScimFixture.CreateAccessToken("scim.read"));
+
+        var response = await client.GetAsync("/scim/Users");
+
+        await ShouldBeScimError(response, HttpStatusCode.Forbidden);
+        response.Headers.WwwAuthenticate.Select(h => h.ToString())
+            .ShouldBe([ChallengingForbidHandler.Challenge, "Bearer error=\"insufficient_scope\""]);
+    }
+
     public async ValueTask DisposeAsync() => await Fixture.DisposeAsync();
 
     private sealed class BodyWritingResultHandler : IAuthorizationMiddlewareResultHandler
@@ -576,6 +744,25 @@ public sealed class ScimAuthorizationTests(ITestOutputHelper output, WebServerFi
             var identity = new ClaimsIdentity(claims, HostSchemeName);
             return Task.FromResult(AuthenticateResult.Success(
                 new AuthenticationTicket(new ClaimsPrincipal(identity), HostSchemeName)));
+        }
+    }
+
+    private sealed class ChallengingForbidHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        internal const string Challenge = "Custom realm=\"host\"";
+
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync() =>
+            Task.FromResult(AuthenticateResult.NoResult());
+
+        protected override Task HandleForbiddenAsync(AuthenticationProperties properties)
+        {
+            Response.StatusCode = StatusCodes.Status403Forbidden;
+            Response.Headers.Append(HeaderNames.WWWAuthenticate, Challenge);
+            return Task.CompletedTask;
         }
     }
 

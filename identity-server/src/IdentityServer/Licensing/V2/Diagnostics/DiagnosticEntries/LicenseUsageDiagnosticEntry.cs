@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 using System.Text.Json;
+using Duende.Private.Licencing.V2;
 
 namespace Duende.IdentityServer.Licensing.V2.Diagnostics.DiagnosticEntries;
 
@@ -29,10 +30,24 @@ internal class LicenseUsageDiagnosticEntry(LicenseUsageTracker licenseUsageTrack
         }
         writer.WriteEndArray();
 
+        writer.WriteStartArray("FeatureSkusUsed");
+        foreach (var skuId in licenseUsageTracker.FeatureSkusUsed.Where(s => Skus.Get(s) is not null).OrderBy(s => s, StringComparer.Ordinal))
+        {
+            writer.WriteStringValue(skuId);
+        }
+        writer.WriteEndArray();
+
         writer.WriteStartArray("EntitledSkus");
         foreach (var sku in licenseUsageSummary.EntitledSkus)
         {
             writer.WriteStringValue(sku);
+        }
+        writer.WriteEndArray();
+
+        writer.WriteStartArray("EntitledSkuIds");
+        foreach (var skuId in licenseUsageTracker.EntitledSkuIds.Where(s => Skus.Get(s) is not null))
+        {
+            writer.WriteStringValue(skuId);
         }
         writer.WriteEndArray();
 

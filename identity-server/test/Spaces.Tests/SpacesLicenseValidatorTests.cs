@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 using System.Net;
+using Duende.IdentityServer.Licensing.V2;
 using Duende.Spaces.Internal;
 using Duende.Spaces.Internal.Licensing;
 using Duende.Storage.Internal;
@@ -257,6 +258,43 @@ public class SpacesLicenseValidatorTests
             Ct.None);
 
         await act.ShouldNotThrowAsync();
+    }
+
+    [Fact]
+    public async Task Active_space_count_is_recorded_after_count_check()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddIdentityServerBuilder().AddSpaces(_ => { });
+        TestSpacesLicense.RegisterEntitledWithSpaceLimit(services, spaceLimit: 10, out _);
+        await using var serviceProvider = services.BuildServiceProvider();
+
+        var validator = serviceProvider.GetRequiredService<SpacesLicenseValidator>();
+        var tracker = serviceProvider.GetRequiredService<LicenseUsageTracker>();
+
+        tracker.ActiveSpaceCount.ShouldBeNull();
+
+        await validator.ValidateSpaceCountAsync(_ => Task.FromResult(3L), Ct);
+
+        tracker.ActiveSpaceCount.ShouldNotBeNull();
+        tracker.ActiveSpaceCount!.Count.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task Space_count_failure_does_not_record_a_count()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddIdentityServerBuilder().AddSpaces(_ => { });
+        TestSpacesLicense.RegisterEntitledWithSpaceLimit(services, spaceLimit: 10, out _);
+        await using var serviceProvider = services.BuildServiceProvider();
+
+        var validator = serviceProvider.GetRequiredService<SpacesLicenseValidator>();
+        var tracker = serviceProvider.GetRequiredService<LicenseUsageTracker>();
+
+        await validator.ValidateSpaceCountAsync(_ => throw new InvalidOperationException("boom"), Ct);
+
+        tracker.ActiveSpaceCount.ShouldBeNull();
     }
 
     [Fact]

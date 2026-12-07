@@ -25,6 +25,21 @@ internal static class ScimRequestMapper
             "schemas", "id", "externalid", "username", "meta", "password", "groups", "active"
         };
 
+    private const string PrimaryKey = "primary";
+
+    /// <summary>
+    /// Describes the type an attribute expects, for an "invalid value type" error detail. For a Date or
+    /// DateTime scalar, names the expected text format instead of the internal type name, since neither
+    /// "Date" nor "DateTime" alone tells the caller what text to send.
+    /// </summary>
+    internal static string DescribeExpectedType(AttributeType attributeType) =>
+        attributeType switch
+        {
+            ScalarAttributeType { DataType: ScalarDataType.Date } => "an xsd:date value (yyyy-MM-dd)",
+            ScalarAttributeType { DataType: ScalarDataType.DateTime } => "an xsd:dateTime value (ISO 8601, for example 2024-01-01T10:00:00Z)",
+            _ => attributeType.GetType().Name,
+        };
+
     /// <summary>
     /// Result of mapping a SCIM user request to domain attributes.
     /// </summary>
@@ -150,6 +165,8 @@ internal static class ScimRequestMapper
         // Map additional JSON attributes to schema attributes
         if (request.AdditionalAttributes is not null && schema is not null)
         {
+            // Spellings that differ only by case address the same attribute: the last one wins, so only it is mapped.
+            var winners = new Dictionary<AttributeCode, KeyValuePair<string, JsonElement>>();
             foreach (var kvp in request.AdditionalAttributes)
             {
                 // Skip known top-level fields
@@ -175,6 +192,19 @@ internal static class ScimRequestMapper
                         ScimConstants.ErrorTypes.InvalidValue);
                 }
 
+                // Every spelling is validated, but into a throwaway collection so a shadowed one sets nothing.
+                var invalid = MapJsonElement(kvp.Value, definition, definition, new AttributeValueCollection(schema));
+                if (invalid is not null)
+                {
+                    return invalid;
+                }
+
+                winners[attrName] = kvp;
+            }
+
+            foreach (var (attrName, kvp) in winners)
+            {
+                var definition = schema.AttributeDefinitions[attrName];
                 var mapResult = MapJsonElement(kvp.Value, definition, definition, collection);
                 if (mapResult is not null)
                 {
@@ -198,7 +228,15 @@ internal static class ScimRequestMapper
             }
         }
 
-        return MappingResult.Success(collection.Validate(), request.Password, isActive);
+        // A required attribute can be missing here because the request left it out or sent it with no value.
+        if (!collection.TryValidate(out var validated, out var validationErrors))
+        {
+            return MappingResult.Failure(
+                string.Join("; ", validationErrors),
+                ScimConstants.ErrorTypes.InvalidValue);
+        }
+
+        return MappingResult.Success(validated, request.Password, isActive);
     }
 
     private static void LogUndefinedAttributes(
@@ -261,11 +299,11 @@ internal static class ScimRequestMapper
     {
         try
         {
-            var set = TrySetJsonElement(element, definition, attrCode, collection);
+            var set = TrySetJsonElement(element, definition, attrCode, collection, out var error);
             if (!set)
             {
                 return MappingResult.Failure(
-                    $"Invalid value type for attribute '{attrCode}': expected {definition.AttributeType.GetType().Name}.",
+                    error ?? $"Invalid value type for attribute '{attrCode}': expected {DescribeExpectedType(definition.AttributeType)}.",
                     ScimConstants.ErrorTypes.InvalidValue);
             }
         }
@@ -281,41 +319,52 @@ internal static class ScimRequestMapper
 
     /// <summary>
     /// Sets a <see cref="JsonElement"/> value on <paramref name="collection"/> for the given attribute.
-    /// Returns false if the element's JSON value kind does not match the expected type.
+    /// Returns false if the element's JSON value kind does not match the expected type, or if a list
+    /// marks more than one entry primary; in that case <paramref name="error"/> holds the detail.
     /// </summary>
     /// <exception cref="ArgumentException">Thrown when the collection rejects the value.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the value leaves a required attribute with no value.</exception>
     internal static bool TrySetJsonElement(
         JsonElement element,
         AttributeDefinition definition,
         AttributeCode attrCode,
-        AttributeValueCollection collection)
+        AttributeValueCollection collection,
+        out string? error)
     {
+        error = null;
         switch (definition.AttributeType)
         {
-            case ComplexAttributeType complexType:
-                if (element.ValueKind != JsonValueKind.Object)
+            case ComplexAttributeType or ListAttributeType:
+                if (!TryConvertJsonValue(element, definition.AttributeType, out var converted))
                 {
                     return false;
                 }
-                var dict = ConvertComplexJsonToDict(element, complexType);
-                if (dict is null)
-                {
-                    return false;
-                }
-                collection.Set(attrCode, (IReadOnlyDictionary<string, object>)dict);
-                return true;
 
-            case ListAttributeType listType:
-                if (element.ValueKind != JsonValueKind.Array)
+                switch (converted)
                 {
-                    return false;
+                    case IReadOnlyDictionary<string, object> dict:
+                        collection.Set(attrCode, dict);
+                        break;
+                    case IReadOnlyList<object> list:
+                        if (definition.AttributeType is ListAttributeType && CountPrimaryEntries(list) > 1)
+                        {
+                            error = $"The attribute '{attrCode}' has more than one entry marked primary, and only one entry can be primary.";
+                            return false;
+                        }
+
+                        collection.Set(attrCode, list);
+                        break;
+                    default:
+                        // No value is left once null sub-attributes and empty entries are unassigned,
+                        // so this is handled as if the request had left the attribute out.
+                        if (collection.TryGet(attrCode, out _))
+                        {
+                            _ = collection.Remove(attrCode);
+                        }
+
+                        break;
                 }
-                var list = ConvertListJsonToList(element, listType);
-                if (list is null)
-                {
-                    return false;
-                }
-                collection.Set(attrCode, (IReadOnlyList<object>)list);
+
                 return true;
 
             case ScalarAttributeType scalarType:
@@ -355,14 +404,14 @@ internal static class ScimRequestMapper
                 collection.Set(attrCode, element.GetString()!);
                 return true;
             case ScalarDataType.Date when element.ValueKind == JsonValueKind.String:
-                if (!DateOnly.TryParse(element.GetString(), out var d))
+                if (!AttributeDateFormats.TryParseDate(element.GetString() ?? string.Empty, out var d))
                 {
                     return false;
                 }
                 collection.Set(attrCode, d);
                 return true;
             case ScalarDataType.DateTime when element.ValueKind == JsonValueKind.String:
-                if (!DateTimeOffset.TryParse(element.GetString(), out var dt))
+                if (!AttributeDateFormats.TryParseInputDateTime(element.GetString() ?? string.Empty, out var dt))
                 {
                     return false;
                 }
@@ -373,79 +422,124 @@ internal static class ScimRequestMapper
         }
     }
 
-    /// <summary>
-    /// Converts a JSON object element to a <see cref="Dictionary{TKey,TValue}"/> for a <see cref="ComplexAttributeType"/>.
-    /// Property names are compared case-insensitively. Returns null on type mismatch.
-    /// </summary>
-    private static Dictionary<string, object>? ConvertComplexJsonToDict(
-        JsonElement element,
-        ComplexAttributeType complexType)
+    internal static List<object> ClearExtraPrimaries(List<object> entries)
     {
-        var result = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var prop in element.EnumerateObject())
+        var primaryIndexes = new List<int>();
+        for (var i = 0; i < entries.Count; i++)
         {
-            if (!complexType.TryGetProperty(prop.Name, out var canonicalKey, out var complexProp))
+            if (entries[i] is IReadOnlyDictionary<string, object> dict && GetPrimaryFlag(dict) == true)
             {
-                // Unknown sub-property — return null to signal type mismatch (triggers 400)
-                return null;
+                primaryIndexes.Add(i);
             }
-
-            var converted = ConvertJsonValueByType(prop.Value, complexProp.Type);
-            if (converted is null)
-            {
-                return null;
-            }
-
-            result[canonicalKey!.Value] = converted;
         }
 
-        return result;
-    }
-
-    /// <summary>
-    /// Converts a JSON array element to a <see cref="List{T}"/> for a <see cref="ListAttributeType"/>.
-    /// Returns null on element type mismatch.
-    /// </summary>
-    private static List<object>? ConvertListJsonToList(
-        JsonElement element,
-        ListAttributeType listType)
-    {
-        var result = new List<object>();
-
-        foreach (var item in element.EnumerateArray())
+        if (primaryIndexes.Count <= 1)
         {
-            var converted = ConvertJsonValueByType(item, listType.ElementType);
-            if (converted is null)
-            {
-                return null;
-            }
-
-            result.Add(converted);
+            return entries;
         }
 
-        return result;
+        foreach (var i in primaryIndexes.Take(primaryIndexes.Count - 1))
+        {
+            var dict = (IReadOnlyDictionary<string, object>)entries[i];
+            var updated = new Dictionary<string, object>(dict, StringComparer.OrdinalIgnoreCase);
+            updated[PrimaryKey] = false;
+            entries[i] = updated;
+        }
+
+        return entries;
     }
+
+    private static bool? GetPrimaryFlag(IReadOnlyDictionary<string, object> dict)
+    {
+        foreach (var (key, value) in dict)
+        {
+            if (string.Equals(key, PrimaryKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return value as bool?;
+            }
+        }
+
+        return null;
+    }
+
+    internal static int CountPrimaryEntries(IReadOnlyList<object> entries) =>
+        entries.Count(entry => entry is IReadOnlyDictionary<string, object> dict && GetPrimaryFlag(dict) == true);
 
     /// <summary>
     /// Converts a <see cref="JsonElement"/> to the CLR value appropriate for the given <see cref="AttributeType"/>.
-    /// Returns null on type mismatch.
+    /// Returns false on a type mismatch or an unknown sub-attribute name, at any depth. A null sub-attribute is
+    /// unassigned (RFC 7643 section 2.5), as is a null list element, which RFC 7643 doesn't cover. A complex
+    /// value or list with nothing left is unassigned too: <paramref name="value"/> is null and the result is true.
     /// </summary>
-    internal static object? ConvertJsonValueByType(JsonElement element, AttributeType attributeType) =>
-        attributeType switch
+    internal static bool TryConvertJsonValue(JsonElement element, AttributeType attributeType, out object? value)
+    {
+        value = null;
+        switch (attributeType)
         {
-            ComplexAttributeType complexType when element.ValueKind == JsonValueKind.Object =>
-                ConvertComplexJsonToDict(element, complexType),
+            case ComplexAttributeType complexType when element.ValueKind == JsonValueKind.Object:
+                var dict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                foreach (var prop in element.EnumerateObject())
+                {
+                    // The name is checked before the value, so an unknown sub-attribute is rejected even when it is null.
+                    if (!complexType.TryGetProperty(prop.Name, out var canonicalKey, out var complexProp))
+                    {
+                        return false;
+                    }
 
-            ListAttributeType listType when element.ValueKind == JsonValueKind.Array =>
-                ConvertListJsonToList(element, listType),
+                    object? converted = null;
+                    if (prop.Value.ValueKind != JsonValueKind.Null
+                        && !TryConvertJsonValue(prop.Value, complexProp.Type, out converted))
+                    {
+                        return false;
+                    }
 
-            ScalarAttributeType scalarType => ConvertScalarJsonValue(element, scalarType.DataType),
+                    // A later spelling of the same sub-attribute wins, even when it is unassigned.
+                    if (converted is null)
+                    {
+                        dict.Remove(canonicalKey.Value);
+                    }
+                    else
+                    {
+                        dict[canonicalKey.Value] = converted;
+                    }
+                }
 
-            _ => null
-        };
+                value = dict.Count == 0 ? null : dict;
+                return true;
 
-    private static object? ConvertScalarJsonValue(JsonElement element, ScalarDataType dataType) =>
+            case ListAttributeType listType when element.ValueKind == JsonValueKind.Array:
+                var list = new List<object>();
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Null)
+                    {
+                        continue;
+                    }
+
+                    if (!TryConvertJsonValue(item, listType.ElementType, out var converted))
+                    {
+                        return false;
+                    }
+
+                    if (converted is not null)
+                    {
+                        list.Add(converted);
+                    }
+                }
+
+                value = list.Count == 0 ? null : list;
+                return true;
+
+            case ScalarAttributeType scalarType:
+                value = ConvertScalarJsonValue(element, scalarType.DataType);
+                return value is not null;
+
+            default:
+                return false;
+        }
+    }
+
+    internal static object? ConvertScalarJsonValue(JsonElement element, ScalarDataType dataType) =>
         dataType switch
         {
             ScalarDataType.Boolean when TryParseLenientBoolean(element, out var boolValue) => (object)boolValue,
@@ -455,9 +549,9 @@ internal static class ScimRequestMapper
                 element.TryGetDecimal(out var dec) ? (object)dec : null,
             ScalarDataType.String when element.ValueKind == JsonValueKind.String => element.GetString()!,
             ScalarDataType.Date when element.ValueKind == JsonValueKind.String =>
-                DateOnly.TryParse(element.GetString(), out var d) ? (object)d : null,
+                AttributeDateFormats.TryParseDate(element.GetString() ?? string.Empty, out var d) ? (object)d : null,
             ScalarDataType.DateTime when element.ValueKind == JsonValueKind.String =>
-                DateTimeOffset.TryParse(element.GetString(), out var dt) ? (object)dt : null,
+                AttributeDateFormats.TryParseInputDateTime(element.GetString() ?? string.Empty, out var dt) ? (object)dt : null,
             _ => null
         };
 

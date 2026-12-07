@@ -629,6 +629,76 @@ public sealed class ScimPatchGroupEndpointTests(ITestOutputHelper output, WebSer
         ScimGroupHttpClient.GetETag(getResponse).ShouldBe(ScimGroupHttpClient.GetETag(createResponse), "a rejected PATCH leaves the group unchanged");
     }
 
+    [Theory]
+    [InlineData("add", true, "\"y\"")]
+    [InlineData("add", true, "null")]
+    [InlineData("add", false, "\"y\"")]
+    [InlineData("add", false, "null")]
+    [InlineData("replace", true, "\"y\"")]
+    [InlineData("replace", true, "null")]
+    [InlineData("replace", false, "\"y\"")]
+    [InlineData("replace", false, "null")]
+    [InlineData("remove", true, "\"y\"")]
+    [InlineData("remove", true, "null")]
+    public async Task Patch_members_with_a_sub_attribute_not_in_the_schema_returns_400_invalidValue_and_leaves_members_unchanged(
+        string operation, bool withPath, string valueJson)
+    {
+        await Fixture.InitializeAsync();
+
+        var existingMemberId = await Fixture.CreateUserAsync("patch-unknown-sub-attr-existing");
+        var newMemberId = await Fixture.CreateUserAsync("patch-unknown-sub-attr-new");
+        var (createResponse, createBody) = await Fixture.GroupClient.CreateGroupAsync(
+            "PatchUnknownSubAttr", [existingMemberId]);
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimGroupHttpClient.GetGroupId(createBody);
+
+        var memberId = operation == "remove" ? existingMemberId : newMemberId;
+        var members = $$"""[{"value":"{{memberId}}","bogus":{{valueJson}}}]""";
+        var op = withPath
+            ? $$"""{"op":"{{operation}}","path":"members","value":{{members}}}"""
+            : $$"""{"op":"{{operation}}","value":{"members":{{members}} } }""";
+        var payloadJson = $$"""{"schemas":["{{ScimGroupHttpClient.PatchOpSchemaUrn}}"],"Operations":[{{op}}]}""";
+        var response = await Fixture.GroupClient.PatchAsync(
+            $"{ScimGroupHttpClient.GroupsRoute}/{id}",
+            new StringContent(payloadJson, System.Text.Encoding.UTF8, ScimGroupHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+        body.RootElement.GetProperty("detail").GetString()!.ShouldContain("bogus");
+
+        var getResponse = await Fixture.GroupClient.GetAsync($"{ScimGroupHttpClient.GroupsRoute}/{id}");
+        using var stored = await JsonDocument.ParseAsync(await getResponse.Content.ReadAsStreamAsync());
+        var storedMembers = stored.RootElement.GetProperty("members").EnumerateArray().ToList();
+        storedMembers.Count.ShouldBe(1);
+        storedMembers[0].GetProperty("value").GetString().ShouldBe(existingMemberId);
+    }
+
+    [Fact]
+    public async Task Patch_add_members_accepts_display_ref_and_type()
+    {
+        await Fixture.InitializeAsync();
+
+        var memberId = await Fixture.CreateUserAsync("patch-known-sub-attrs-member");
+        var (createResponse, createBody) = await Fixture.GroupClient.CreateGroupAsync("PatchKnownSubAttrs");
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimGroupHttpClient.GetGroupId(createBody);
+
+        var payloadJson = $$"""
+            {"schemas":["{{ScimGroupHttpClient.PatchOpSchemaUrn}}"],"Operations":[
+            {"op":"add","path":"members","value":[{"value":"{{memberId}}","display":"d","$ref":"https://example.com/Users/x","type":"User"}]}]}
+            """;
+        var response = await Fixture.GroupClient.PatchAsync(
+            $"{ScimGroupHttpClient.GroupsRoute}/{id}",
+            new StringContent(payloadJson, System.Text.Encoding.UTF8, ScimGroupHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var getResponse = await Fixture.GroupClient.GetAsync($"{ScimGroupHttpClient.GroupsRoute}/{id}");
+        using var stored = await JsonDocument.ParseAsync(await getResponse.Content.ReadAsStreamAsync());
+        stored.RootElement.GetProperty("members").EnumerateArray()
+            .Select(m => m.GetProperty("value").GetString()).ShouldContain(memberId);
+    }
+
     public async ValueTask DisposeAsync()
     {
         await Fixture.DisposeAsync();

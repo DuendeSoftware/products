@@ -7,19 +7,16 @@ using Duende.IdentityServer.Models;
 
 namespace Duende.IdentityServer.Stores.Storage.Clients;
 
-internal sealed class ClientExtensionPropertyValidator(ISchemaStore schemaStore) : IConfigurationValidator<ClientConfiguration>
+internal sealed class ClientExtensionPropertyValidator(IReadOnlyAttributeSchema schema) : IConfigurationValidator<ClientConfiguration>
 {
-    public async Task<IReadOnlyList<StorageError>> ValidateAsync(ClientConfiguration configuration, Ct ct)
+    public Task<IReadOnlyList<StorageError>> ValidateAsync(ClientConfiguration configuration, Ct ct)
     {
-        if (configuration.ExtendedProperties.Count == 0)
+        if (configuration.ExtendedProperties.Count == 0 && !schema.AttributeDefinitions.Values.Any(d => d.IsRequired))
         {
-            return [];
+            return Task.FromResult<IReadOnlyList<StorageError>>([]);
         }
 
-        var schema = await schemaStore.GetAsync(SchemaId.Client, ct);
-
         var attributes = new AttributeValueCollection();
-
 
         foreach (var attribute in configuration.ExtendedProperties)
         {
@@ -29,14 +26,14 @@ internal sealed class ClientExtensionPropertyValidator(ISchemaStore schemaStore)
         // Todo: we should be able to show which properties have errors.
         if (!attributes.TryValidateAgainst(schema, out var errors))
         {
-            return [StorageError.ValidationFailed(string.Join("; ", errors))];
+            return Task.FromResult<IReadOnlyList<StorageError>>([StorageError.ValidationFailed(string.Join("; ", errors))]);
         }
 
         if (ExtendedAttributeStorage.ValidateIndexable(SchemaId.Client, schema, attributes) is { } indexError)
         {
-            return [indexError];
+            return Task.FromResult<IReadOnlyList<StorageError>>([indexError]);
         }
 
-        return [];
+        return Task.FromResult<IReadOnlyList<StorageError>>([]);
     }
 }

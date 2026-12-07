@@ -222,4 +222,18 @@ public class SamlProviderTests
         provider.Properties["AuthnRequestSigningBehavior"] = "NotARealEnumValue";
         provider.AuthnRequestSigningBehavior.ShouldBe(AuthnRequestSigningBehavior.Never);
     }
+
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("0")]
+    [InlineData("exact")]
+    [InlineData("99")]
+    [Trait("Category", Category)]
+    public void requested_authn_context_comparison_should_return_null_when_persisted_value_is_not_an_enum_name(string value)
+    {
+        var provider = new SamlProvider();
+        provider.Properties["RequestedAuthnContextComparison"] = value;
+
+        provider.RequestedAuthnContextComparison.ShouldBeNull();
+    }
 }

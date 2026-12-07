@@ -20,11 +20,23 @@ internal static class TestIdentityResourceAttributes
     public static readonly TypedAttributeDefinition<int> Version =
         new(AttributeCode.Create("version"), new ScalarAttributeType(ScalarDataType.Integer));
 
+    public static readonly TypedAttributeDefinition<IReadOnlyDictionary<string, object>> Detail =
+        new(AttributeCode.Create("detail"), new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        }));
+
+    public static readonly TypedAttributeDefinition<IReadOnlyList<object>> Details =
+        new(AttributeCode.Create("details"), new ListAttributeType(new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        })));
+
     public static readonly SchemaConfiguration Schema = new()
     {
         SchemaId = SchemaId.IdentityResource,
         DisplayName = "Identity Resource",
         Description = "Extended attributes for identity resources.",
-        AttributeDefinitions = [Owner, Version]
+        AttributeDefinitions = [Owner, Version, Detail, Details]
     };
 }

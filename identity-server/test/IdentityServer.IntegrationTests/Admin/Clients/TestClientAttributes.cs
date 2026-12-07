@@ -23,11 +23,23 @@ internal static class TestClientAttributes
     public static readonly TypedAttributeDefinition<string> Environment =
         new(AttributeCode.Create("environment"), new ScalarAttributeType(ScalarDataType.String));
 
+    public static readonly TypedAttributeDefinition<IReadOnlyDictionary<string, object>> Detail =
+        new(AttributeCode.Create("detail"), new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        }));
+
+    public static readonly TypedAttributeDefinition<IReadOnlyList<object>> Details =
+        new(AttributeCode.Create("details"), new ListAttributeType(new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        })));
+
     public static readonly SchemaConfiguration Schema = new()
     {
         SchemaId = SchemaId.Client,
         DisplayName = "Client",
         Description = "Extended attributes for OAuth/OIDC clients.",
-        AttributeDefinitions = [Department, CostCenter, Environment]
+        AttributeDefinitions = [Department, CostCenter, Environment, Detail, Details]
     };
 }

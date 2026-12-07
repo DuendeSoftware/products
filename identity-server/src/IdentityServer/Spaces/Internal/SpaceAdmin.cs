@@ -151,7 +151,7 @@ internal sealed class SpaceAdmin(
         // a path across spaces. The read here can go stale under a concurrent write; storage keys
         // stay the final word for pattern reservation, but origin/path consistency has no
         // authoritative re-check.
-        var existing = await repository.GetByIdRawAsync(id, ct);
+        var existing = await repository.GetByIdRawSilentlyAsync(id, ct);
         if (!existing.Found)
         {
             return SaveResult.Failure<SpaceId>(StorageError.NotFound("space", id.Value.ToString()));
@@ -167,11 +167,12 @@ internal sealed class SpaceAdmin(
                 return SaveResult.Failure<SpaceId>(uniquenessError);
             }
 
-            var schemaError = await ValidateExtendedPropertiesAsync(existing.Item.ExtendedProperties ?? new AttributeValueCollection(), ct);
-            if (schemaError is not null)
-            {
-                return SaveResult.Failure<SpaceId>(schemaError);
-            }
+            // No schema or required-attribute check runs here: undelete must always succeed. The
+            // extended properties this pre-check would otherwise validate already come from a
+            // reporting read (GetByIdRawSilentlyAsync), so they already comply with the schema; a required
+            // value the read had to skip, or one that became required after the deletion, is left
+            // for a later update to supply (that update does run the check). The warning for any skipped
+            // value is logged once, by repository.UndeleteAsync below.
         }
 
         var result = await repository.UndeleteAsync(id, ct);
@@ -211,7 +212,7 @@ internal sealed class SpaceAdmin(
         }
 
         var (dso, version, timestamps) = result.Value;
-        return GetResult.Found(await repository.MapToConfigurationAsync(dso, timestamps, ct), (DataVersion)version);
+        return GetResult.Found(await repository.MapToConfigurationForAdminAsync(dso, timestamps, ct), (DataVersion)version);
     }
 
     private void EnsureLicensed()
@@ -231,13 +232,13 @@ internal sealed class SpaceAdmin(
         AttributeValueCollection extendedProperties,
         Ct ct)
     {
-        if (extendedProperties.Count == 0)
-        {
-            return null;
-        }
-
         if (schemaStore is null)
         {
+            if (extendedProperties.Count == 0)
+            {
+                return null;
+            }
+
             return StorageError.ValidationFailed(
                 "ExtendedProperties cannot be used: no schema store is configured. " +
                 "Register a schema store to enable extended properties.",
@@ -251,10 +252,20 @@ internal sealed class SpaceAdmin(
         }
         if (schema is null)
         {
+            if (extendedProperties.Count == 0)
+            {
+                return null;
+            }
+
             return StorageError.ValidationFailed(
                 "ExtendedProperties cannot be used: no space schema is configured. " +
                 "Register a schema via ISchemaStore to enable extended properties.",
                 "ExtendedProperties");
+        }
+
+        if (extendedProperties.Count == 0 && !schema.AttributeDefinitions.Values.Any(d => d.IsRequired))
+        {
+            return null;
         }
 
         if (!extendedProperties.TryValidateAgainst(schema, out var errors))

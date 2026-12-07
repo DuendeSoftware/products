@@ -388,6 +388,24 @@ public sealed class ScimSchemasEndpointTests(ITestOutputHelper output, WebServer
         saveResult.IsSuccess.ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task Get_group_schema_lists_type_as_a_members_sub_attribute()
+    {
+        await Fixture.InitializeAsync();
+
+        var response = await Fixture.Client.GetAsync($"{ListRoute}/{GroupSchemaUrn}");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        var members = body.RootElement.GetProperty("attributes").EnumerateArray()
+            .Single(a => a.GetProperty("name").GetString() == "members");
+        var type = members.GetProperty("subAttributes").EnumerateArray()
+            .Single(a => a.GetProperty("name").GetString() == "type");
+        type.GetProperty("type").GetString().ShouldBe("string");
+        type.GetProperty("mutability").GetString().ShouldBe("immutable");
+        type.GetProperty("canonicalValues").EnumerateArray().Select(v => v.GetString()).ShouldBe(["User", "Group"]);
+    }
+
     public async ValueTask DisposeAsync()
     {
         await Fixture.DisposeAsync();

@@ -88,19 +88,11 @@ internal sealed class SchemasEndpoint
     {
         var baseUrl = _serverUrls.Origin + (ctx.Request.PathBase.Value ?? string.Empty);
         var metadataRoute = _options.MetadataRoute.TrimStart('/');
-        var result = new List<ScimSchemaDefinition>();
-
-        if (_capabilities.UsersEnabled)
-        {
-            result.Add(await BuildUserSchemaAsync(baseUrl, metadataRoute, ct));
-        }
-
-        if (_capabilities.GroupsEnabled)
-        {
-            result.Add(BuildGroupSchema(baseUrl, metadataRoute));
-        }
-
-        return result;
+        return
+        [
+            await BuildUserSchemaAsync(baseUrl, metadataRoute, ct),
+            BuildGroupSchema(baseUrl, metadataRoute)
+        ];
     }
 
     private async Task<ScimSchemaDefinition> BuildUserSchemaAsync(string baseUrl, string metadataRoute, Ct ct)
@@ -306,6 +298,18 @@ internal sealed class SchemasEndpoint
                             Description = "A human-readable name for the member.",
                             CaseExact = false,
                             Mutability = ScimConstants.MutabilityValues.ReadOnly,
+                            Returned = ScimConstants.ReturnedValues.Default,
+                            Uniqueness = ScimConstants.UniquenessValues.None
+                        },
+                        new ScimSchemaAttribute
+                        {
+                            Name = ScimConstants.Attributes.Type,
+                            Type = ScimConstants.DataTypes.String,
+                            Description = "A label indicating the type of resource, e.g., 'User' or 'Group'.",
+                            Required = false,
+                            CaseExact = false,
+                            CanonicalValues = ["User", "Group"],
+                            Mutability = ScimConstants.MutabilityValues.Immutable,
                             Returned = ScimConstants.ReturnedValues.Default,
                             Uniqueness = ScimConstants.UniquenessValues.None
                         }

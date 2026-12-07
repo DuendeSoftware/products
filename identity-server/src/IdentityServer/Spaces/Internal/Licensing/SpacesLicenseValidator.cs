@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using Duende.IdentityServer.Licensing.V2;
 using Duende.Private.Licencing.V2;
 
 namespace Duende.Spaces.Internal.Licensing;
@@ -11,13 +12,17 @@ namespace Duende.Spaces.Internal.Licensing;
 /// Spaces license validation. Delegates to the shared <see cref="LicenseValidator"/>
 /// infrastructure for rate-limited logging and entitlement checks.
 /// </summary>
-internal sealed class SpacesLicenseValidator(LicenseValidator validator, TimeProvider timeProvider)
+internal sealed class SpacesLicenseValidator(LicenseValidator validator, LicenseUsageTracker usageTracker, TimeProvider timeProvider)
 {
     private static readonly TimeSpan SpaceCountWindow = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan SpaceCountTimeout = TimeSpan.FromSeconds(5);
     private long _spaceCountWindowStartTicks;
 
-    internal bool ValidateSpaces() => validator.ValidateFeature(SkuIds.PLT_024);
+    internal bool ValidateSpaces()
+    {
+        usageTracker.FeatureUsed(SkuIds.PLT_024);
+        return validator.ValidateFeature(SkuIds.PLT_024);
+    }
 
     /// <summary>
     /// Soft license check. Called on the success path of admin operations that can raise
@@ -41,6 +46,7 @@ internal sealed class SpacesLicenseValidator(LicenseValidator validator, TimePro
             using var countCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
             var raw = await getActiveCount(countCancellation.Token);
             var count = (int)Math.Min(raw, int.MaxValue);
+            usageTracker.RecordActiveSpaceCount(raw);
             validator.ValidateQuantized(SkuIds.PLT_023, count);
         }
 #pragma warning disable CA1031

@@ -4,6 +4,7 @@
 #nullable enable
 
 using System.Net;
+using Duende.IdentityServer.Test;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -96,5 +97,35 @@ public class SamlIdpInitiatedTests(ITestOutputHelper output)
 
         // Assert - should be rejected (400 error from our endpoint)
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task when_a_signed_in_user_is_deactivated_and_then_starts_idp_initiated_sso_expect_no_assertion()
+    {
+        var signedInUser = new TestUser { SubjectId = SamlDynamicProviderFixture.TestUserSub, Username = "test-user", IsActive = true };
+        await using var fixture = new SamlDynamicProviderFixture(output,
+            additionalIdpServices: services => services.AddIdentityServerBuilder().AddTestUsers([signedInUser]));
+        await fixture.InitializeAsync();
+        var idpUri = fixture.IdpHost!.Uri();
+        var spUri = fixture.SpHost!.Uri();
+
+        await fixture.BrowserClient!.GetAsync($"{idpUri}/auto-login", _ct);
+        var idpInitiatedSsoUrl = $"{idpUri}/idp-initiated-sso?sp={Uri.EscapeDataString(spUri)}";
+
+        var activeUserResponse = await fixture.BrowserClient.GetAsync(idpInitiatedSsoUrl, _ct);
+        activeUserResponse.StatusCode.ShouldBe(HttpStatusCode.OK,
+            "the signed-in, active user getting an assertion from IdP-initiated SSO is a precondition");
+
+        signedInUser.IsActive = false;
+
+        var inactiveUserResponse = await fixture.BrowserClient.GetAsync(idpInitiatedSsoUrl, _ct);
+
+        inactiveUserResponse.StatusCode.ShouldBe(HttpStatusCode.BadRequest,
+            "IdP-initiated SSO must not issue a SAML assertion for a user the profile service reports as inactive (for example a user an administrator disabled during their session)");
+
+        var inactiveUserResponseBody = await inactiveUserResponse.Content.ReadAsStringAsync(_ct);
+        inactiveUserResponseBody.ShouldBe("User is not active",
+            "the refusal is for the inactive user, not for another IdP-initiated SSO rule");
     }
 }

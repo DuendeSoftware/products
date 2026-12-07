@@ -39,12 +39,62 @@ internal static class ScimGroupRequestMapper
             new() { IsSuccess = false, ErrorDetail = detail, ErrorScimType = scimType };
     }
 
+    // Read-only or reserved attributes that a client may send; they are ignored.
+    private static readonly HashSet<string> ReservedTopLevelFields =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ScimConstants.Attributes.Schemas, ScimConstants.Attributes.Id, ScimConstants.Attributes.Meta
+        };
+
+    // Allowed member sub-attribute names for POST, PUT and PATCH.
+    private static readonly HashSet<string> MemberSubAttributes =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ScimConstants.Attributes.Value,
+            ScimConstants.Attributes.Ref,
+            ScimConstants.Attributes.Display,
+            ScimConstants.Attributes.Type
+        };
+
+    internal static bool IsKnownMemberSubAttribute(string name) => MemberSubAttributes.Contains(name);
+
+    internal const string InvalidMembersDetail = "members value must be an array of objects with a 'value' property.";
+
+    private static string UnknownMemberSubAttributeDetail(string name) =>
+        $"Sub-attribute '{name}' is not defined for 'members'.";
+
+    internal static ScimOperationResult UnknownMemberSubAttributeError(string name) =>
+        ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue, UnknownMemberSubAttributeDetail(name));
+
     /// <summary>
     /// Maps a <see cref="ScimGroupRequest"/> to domain objects.
     /// Returns an error result if <c>displayName</c> is missing or invalid.
     /// </summary>
     internal static MappingResult Map(ScimGroupRequest request)
     {
+        var unknownAttribute = request.AdditionalAttributes?.Keys.FirstOrDefault(k => !ReservedTopLevelFields.Contains(k));
+        if (unknownAttribute is not null)
+        {
+            return MappingResult.Failure(
+                $"Attribute '{unknownAttribute}' is not defined in the schema.",
+                ScimConstants.ErrorTypes.InvalidValue);
+        }
+
+        if (request.Members?.Any(m => m is null) == true)
+        {
+            return MappingResult.Failure(InvalidMembersDetail, ScimConstants.ErrorTypes.InvalidValue);
+        }
+
+        var unknownSubAttribute = request.Members?
+            .SelectMany(m => m.AdditionalAttributes?.Keys ?? Enumerable.Empty<string>())
+            .FirstOrDefault(k => !IsKnownMemberSubAttribute(k));
+        if (unknownSubAttribute is not null)
+        {
+            return MappingResult.Failure(
+                UnknownMemberSubAttributeDetail(unknownSubAttribute),
+                ScimConstants.ErrorTypes.InvalidValue);
+        }
+
         if (string.IsNullOrWhiteSpace(request.DisplayName))
         {
             return MappingResult.Failure(

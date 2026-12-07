@@ -15,6 +15,22 @@ public class SamlProviderConfigurationValidationTests
     private const string Category = "SamlProvider Configuration Validation Tests";
     private readonly IIdentityProviderConfigurationValidator _validator;
 
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task stored_provider_rejects_multiple_requested_authn_context_class_refs()
+    {
+        const string classRefs = "urn:example:staff urn:example:admin";
+        var provider = ValidProvider();
+        provider.RequestedAuthnContextClassRef = classRefs;
+        var ctx = new IdentityProviderConfigurationValidationContext(provider);
+
+        await _validator.ValidateAsync(ctx, default);
+
+        ctx.IsValid.ShouldBeFalse();
+        ctx.ErrorMessage.ShouldContain("RequestedAuthnContextClassRef");
+        ctx.ErrorMessage.ShouldNotContain(classRefs);
+    }
+
     public SamlProviderConfigurationValidationTests()
     {
         var options = new IdentityServerOptions();

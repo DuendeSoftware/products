@@ -28,6 +28,8 @@ internal sealed class SamlAuthenticationConfigureOptions : ConfigureAuthenticati
         var options = context.AuthenticationOptions;
 
         options.SpEntityId = provider.SpEntityId;
+        options.RequestedAuthnContextClassRef = provider.RequestedAuthnContextClassRef;
+        options.RequestedAuthnContextComparison = provider.RequestedAuthnContextComparison;
         options.OutboundSigningAlgorithm = provider.OutboundSigningAlgorithm;
         options.WantAssertionsSigned = provider.WantAssertionsSigned;
         options.AuthnRequestSigningBehavior = provider.AuthnRequestSigningBehavior;

@@ -5,6 +5,7 @@
 
 using System.Globalization;
 using Duende.IdentityServer.DataExtensions;
+using Duende.IdentityServer.DataExtensions.Internal;
 using Duende.Storage.Internal.Filtering;
 using Duende.Storage.Internal.Filtering.Expressions;
 
@@ -65,9 +66,9 @@ internal static class ScimValueFilterEvaluator
     {
         (string text, string expectedText) => string.Compare(text, expectedText, StringComparison.OrdinalIgnoreCase),
         (bool flag, bool expectedFlag) => flag.CompareTo(expectedFlag),
-        (DateOnly date, string expectedText) when DateOnly.TryParse(expectedText, CultureInfo.InvariantCulture, DateTimeStyles.None, out var expectedDate) =>
+        (DateOnly date, string expectedText) when AttributeDateFormats.TryParseDate(expectedText, out var expectedDate) =>
             date.CompareTo(expectedDate),
-        (DateTimeOffset dateTime, string expectedText) when DateTimeOffset.TryParse(expectedText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expectedDateTime) =>
+        (DateTimeOffset dateTime, string expectedText) when AttributeDateFormats.TryParseInputDateTime(expectedText, out var expectedDateTime) =>
             dateTime.CompareTo(expectedDateTime),
         _ when IsNumber(actual) && IsNumber(expected) =>
             Convert.ToDecimal(actual, CultureInfo.InvariantCulture).CompareTo(Convert.ToDecimal(expected, CultureInfo.InvariantCulture)),

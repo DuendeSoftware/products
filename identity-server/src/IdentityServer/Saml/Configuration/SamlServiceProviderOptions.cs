@@ -19,6 +19,12 @@ public sealed class SamlServiceProviderOptions
     /// </summary>
     public string? SpEntityId { get; set; }
 
+    /// <summary>The single absolute authentication context class URI to request. Null omits the element.</summary>
+    public string? RequestedAuthnContextClassRef { get; set; }
+
+    /// <summary>How to compare against the requested class. Defaults to exact when a class is configured.</summary>
+    public SamlAuthnContextComparison? RequestedAuthnContextComparison { get; set; }
+
     /// <summary>
     /// The module path that the Saml2 handler intercepts for ACS and metadata
     /// callbacks. Defaults to <c>/Saml2</c>.

@@ -28,7 +28,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\shared\ShouldlyExtensions\ShouldlyExtensions.csproj" />
-    <ProjectReference Include="..\..\src\AspNetIdentity\IdentityServer.AspNetIdentity.csproj" />
+    <ProjectReference Include="..\..\src\AspNetIdentity\IdentityServer.AspNetIdentity.csproj" Aliases="global,AspNetIdentity" />
     <!--
       The EntityFramework project is needed for SAML signin state mapper tests.
       Unlike other mappers (which live in EntityFramework.Storage), the SAML mappers

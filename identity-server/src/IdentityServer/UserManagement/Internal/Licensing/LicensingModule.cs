@@ -3,11 +3,11 @@
 
 #nullable enable
 
+using Duende.IdentityServer.Licensing.V2;
 using Duende.Private.Licencing.V2;
 using Duende.UserManagement.Internal.Modules;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Logging;
 
 namespace Duende.UserManagement.Internal.Licensing;
 
@@ -15,14 +15,11 @@ internal sealed class LicensingModule : IDuendeModule
 {
     public static void Register(IServiceCollection services)
     {
-        services.TryAddSingleton(sp =>
-        {
-            var logger = sp.GetRequiredService<ILogger<V2LicenseAccessor>>();
-            var accessor = new V2LicenseAccessor(() => null, logger);
-            return accessor.Current;
-        });
+        FallbackV2LicenseRegistration.TryAddFallback(services);
 
+        services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<LicenseValidator>();
+        services.TryAddSingleton<LicenseUsageTracker>();
         services.TryAddScoped<IUserCountProvider, StorageUserCountProvider>();
         services.TryAddSingleton<UserManagementLicenseValidator>();
     }

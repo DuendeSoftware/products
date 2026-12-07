@@ -30,6 +30,7 @@ using Duende.IdentityServer.Stores.Storage.ServerSideSessions;
 using Duende.IdentityServer.Stores.Storage.SigningKeys;
 using Duende.Storage;
 using Duende.IdentityServer.DataExtensions.Internal;
+using Duende.IdentityServer.DataExtensions.Internal.Storage;
 using Duende.Storage.Internal;
 using Duende.Storage.Internal.Builder;
 using Duende.Storage.Internal.Outbox;
@@ -330,6 +331,8 @@ public static class IdentityServerStorageBuilderExtensions
             var services = builder.Services;
 
             services.GetOrAddStorageInstanceRouter().AddMapping(DataCategoryName.Configuration, storageInstanceId);
+
+            services.TryAddSingleton<AttributeValueReader>();
 
             // Clients
             services.TryAddTransient<IClientAdmin, ClientAdmin>();

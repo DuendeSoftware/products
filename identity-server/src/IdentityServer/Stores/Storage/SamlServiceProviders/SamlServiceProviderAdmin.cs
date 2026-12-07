@@ -24,7 +24,8 @@ internal sealed class SamlServiceProviderAdmin(
     ApiScopeRepository apiScopeRepository,
     IdentityResourceRepository identityResourceRepository,
     ISamlServiceProviderConfigurationValidator validator,
-    ISchemaStore schemaStore) : ISamlServiceProviderAdmin
+    ISchemaStore schemaStore,
+    AttributeValueReader attributeValueReader) : ISamlServiceProviderAdmin
 {
     // === CRUD ===
 
@@ -45,9 +46,9 @@ internal sealed class SamlServiceProviderAdmin(
         }
 
         var extError = await ValidateExtendedPropertiesAsync(input, ct);
-        if (extError is not null)
+        if (extError.Error is not null)
         {
-            return SaveResult.Failure<SamlServiceProviderId>(extError);
+            return SaveResult.Failure<SamlServiceProviderId>(extError.Error);
         }
 
         var (scopes, scopeError) = await ResolveAllowedScopesAsync(input.AllowedScopes, ct);
@@ -57,7 +58,7 @@ internal sealed class SamlServiceProviderAdmin(
         }
 
         var id = Duende.Storage.UuidV7.New();
-        var dso = MapToDso(id.Value, input, forceNewCertIds: true);
+        var dso = MapToDso(id.Value, input, extError.Schema, forceNewCertIds: true);
 
         var result = await repository.CreateAsync(id, dso, scopes, ct);
 
@@ -142,9 +143,9 @@ internal sealed class SamlServiceProviderAdmin(
         }
 
         var extError = await ValidateExtendedPropertiesAsync(input, ct);
-        if (extError is not null)
+        if (extError.Error is not null)
         {
-            return SaveResult.Failure<SamlServiceProviderId>(extError);
+            return SaveResult.Failure<SamlServiceProviderId>(extError.Error);
         }
 
         var (scopes, scopeError) = await ResolveAllowedScopesAsync(input.AllowedScopes, ct);
@@ -153,7 +154,7 @@ internal sealed class SamlServiceProviderAdmin(
             return SaveResult.Failure<SamlServiceProviderId>(scopeError);
         }
 
-        var dso = MapToDso(idValue, input);
+        var dso = MapToDso(idValue, input, extError.Schema);
 
         var currentScopes = await repository.GetAllowedScopesAsync(idValue, ct);
         var currentScopeIds = currentScopes.Select(s => s.Id).ToHashSet();
@@ -398,27 +399,27 @@ internal sealed class SamlServiceProviderAdmin(
 
     // === Validator Pipeline ===
 
-    private async Task<StorageError?> ValidateExtendedPropertiesAsync(SamlSpInput sp, Ct ct)
+    private async Task<(StorageError? Error, IReadOnlyAttributeSchema? Schema)> ValidateExtendedPropertiesAsync(SamlSpInput sp, Ct ct)
     {
-        if (sp.ExtendedProperties.Count == 0)
-        {
-            return null;
-        }
-
         var schemaId = SchemaId.SamlServiceProvider;
         var schema = await schemaStore.GetAsync(schemaId, ct);
 
+        if (sp.ExtendedProperties.Count == 0 && !schema.AttributeDefinitions.Values.Any(d => d.IsRequired))
+        {
+            return (null, schema);
+        }
+
         if (!sp.ExtendedProperties.TryValidateAgainst(schema, out var errors))
         {
-            return StorageError.ValidationFailed(string.Join("; ", errors));
+            return (StorageError.ValidationFailed(string.Join("; ", errors)), schema);
         }
 
         if (ExtendedAttributeStorage.ValidateIndexable(schemaId, schema, sp.ExtendedProperties) is { } indexError)
         {
-            return indexError;
+            return (indexError, schema);
         }
 
-        return null;
+        return (null, schema);
     }
 
     private async Task<StorageError?> RunValidatorAsync(SamlSpInput sp, Ct ct)
@@ -545,7 +546,7 @@ internal sealed class SamlServiceProviderAdmin(
 
     // === Mapping: Input → DSO ===
 
-    private static SamlServiceProviderDso.V1 MapToDso(Guid id, SamlSpInput sp, bool forceNewCertIds = false) =>
+    private static SamlServiceProviderDso.V1 MapToDso(Guid id, SamlSpInput sp, IReadOnlyAttributeSchema? schema, bool forceNewCertIds = false) =>
         new()
         {
             Id = id,
@@ -596,7 +597,7 @@ internal sealed class SamlServiceProviderAdmin(
             AllowedSignatureAlgorithms = sp.AllowedSignatureAlgorithms?.AsReadOnly() ?? [],
 
             // Extended properties
-            ExtendedAttributeValues = EavMapper.ToDsoList(sp.ExtendedProperties)
+            ExtendedAttributeValues = EavMapper.ToDsoList(schema, sp.ExtendedProperties)
         };
 
     private static List<SamlServiceProviderDso.CertificateDso> NormalizeCertificates(
@@ -624,7 +625,7 @@ internal sealed class SamlServiceProviderAdmin(
 
     // === Mapping: DSO → Configuration ===
 
-    private static SamlServiceProviderConfiguration MapToConfiguration(SamlServiceProviderDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
+    private SamlServiceProviderConfiguration MapToConfiguration(SamlServiceProviderDso.V1 dso, List<string> scopeNames, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             EntityId = dso.EntityId,
@@ -699,7 +700,7 @@ internal sealed class SamlServiceProviderAdmin(
             AllowedSignatureAlgorithms = [.. dso.AllowedSignatureAlgorithms],
 
             // Extended properties
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList(),
+            ExtendedProperties = attributeValueReader.Read(dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForSamlServiceProvider(dso)).Values.ToList(),
             Created = timestamps.Created,
             LastUpdated = timestamps.LastUpdated
         };

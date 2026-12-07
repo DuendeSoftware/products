@@ -4,7 +4,6 @@
 #nullable enable
 
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Text.Json;
 using Duende.IdentityServer.DataExtensions;
 using Duende.IdentityServer.Internal;
@@ -744,7 +743,10 @@ internal sealed class ScimUserCommandProcessor(
                 "password is not supported when user authentication is not enabled.");
         }
 
-        var validatedAttributes = attributes.Validate();
+        if (!attributes.TryValidate(out var validatedAttributes, out var validationErrors))
+        {
+            return ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue, string.Join("; ", validationErrors));
+        }
 
         if (UserProfileRepository.ValidateAttributes(schema, validatedAttributes) is { } attributeError)
         {
@@ -1142,34 +1144,53 @@ internal sealed class ScimUserCommandProcessor(
             return ApplyResult.Ok;
         }
 
-        // Collect existing + incoming entries first.
+        var incoming = new List<object>();
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Null)
+            {
+                // A null element isn't covered by RFC 7643 for a multi-valued attribute: it is left
+                // out rather than stored or rejected.
+                continue;
+            }
+
+            if (!ScimRequestMapper.TryConvertJsonValue(item, listType.ElementType, out var converted))
+            {
+                return ApplyResult.FromError(InvalidSubValue(path));
+            }
+
+            // An entry with no sub-attributes is unassigned: it is not stored.
+            if (converted is not null)
+            {
+                incoming.Add(converted);
+            }
+        }
+
+        var comparer = new AttributeValueComparer(listType.ElementType);
+        var incomingDeduped = incoming.Where(new HashSet<object>(comparer).Add).ToList();
+
+        if (ScimRequestMapper.CountPrimaryEntries(incomingDeduped) > 1)
+        {
+            return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
+                $"The attribute '{path}' has more than one entry marked primary, and only one entry can be primary."));
+        }
+
         var merged = new List<object>();
         if (attributes.TryGet(attrName, out var existingAttr) && existingAttr.UntypedValue is IReadOnlyList<object> existingList)
         {
             merged.AddRange(existingList);
         }
 
-        foreach (var item in value.EnumerateArray())
-        {
-            var converted = ConvertJsonValueForSubType(item, listType.ElementType, path);
-            if (!converted.Success)
-            {
-                return ApplyResult.FromError(converted.Error);
-            }
-
-            merged.Add(converted.Value);
-        }
+        merged.AddRange(incomingDeduped);
 
         // "add" never updates an existing entry, it only adds new ones: entries are compared for
         // duplicates ignoring the "primary" sub-attribute (AttributeValueComparer), stored entries
         // first, so an added entry that matches a stored entry except for "primary" is dropped,
-        // keeping the stored one. Within the incoming array, a duplicate also collapses to its first
-        // occurrence. ClearExtraPrimaries then applies the "last primary wins" rule below.
-        var comparer = new AttributeValueComparer(listType.ElementType);
+        // keeping the stored one.
         var seen = new HashSet<object>(comparer);
         merged = merged.Where(item => seen.Add(item)).ToList();
 
-        merged = ClearExtraPrimaries(merged);
+        merged = ScimRequestMapper.ClearExtraPrimaries(merged);
 
         try
         {
@@ -1182,51 +1203,6 @@ internal sealed class ScimUserCommandProcessor(
         }
 
         return ApplyResult.Ok;
-    }
-
-    // RFC 7643 section 2.4: at most one entry in a multi-valued attribute can be "primary": true.
-    // Mirrors ApplyValuePath/ClearOtherPrimaries' approach for a value-path add (clear the other
-    // primaries rather than reject) so a whole-list add behaves the same way. The last entry marked
-    // primary wins, whether it came from the existing list or from the incoming array — including two
-    // entries inside the incoming array itself.
-    private static List<object> ClearExtraPrimaries(List<object> merged)
-    {
-        var primaryIndexes = new List<int>();
-        for (var i = 0; i < merged.Count; i++)
-        {
-            if (merged[i] is IReadOnlyDictionary<string, object> dict && GetPrimaryFlag(dict) == true)
-            {
-                primaryIndexes.Add(i);
-            }
-        }
-
-        if (primaryIndexes.Count <= 1)
-        {
-            return merged;
-        }
-
-        foreach (var i in primaryIndexes.Take(primaryIndexes.Count - 1))
-        {
-            var dict = (IReadOnlyDictionary<string, object>)merged[i];
-            var updated = new Dictionary<string, object>(dict, StringComparer.OrdinalIgnoreCase);
-            updated[PrimaryKey] = false;
-            merged[i] = updated;
-        }
-
-        return merged;
-    }
-
-    private static bool? GetPrimaryFlag(IReadOnlyDictionary<string, object> dict)
-    {
-        foreach (var (key, value) in dict)
-        {
-            if (string.Equals(key, PrimaryKey, StringComparison.OrdinalIgnoreCase))
-            {
-                return value as bool?;
-            }
-        }
-
-        return null;
     }
 
     // Deep value equality used to decide whether "add" already holds a value (RFC 7644 section 3.5.2.1:
@@ -1524,29 +1500,9 @@ internal sealed class ScimUserCommandProcessor(
         AttributeValueCollection attributes)
     {
         var merged = ReadExistingComplexDict(definition.Code, attributes);
-        foreach (var prop in value.EnumerateObject())
+        if (MergeComplex(merged, value, complexType, path) is { } error)
         {
-            if (!complexType.TryGetProperty(prop.Name, out var canonicalKey, out var subAttribute))
-            {
-                return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                    $"Sub-attribute '{prop.Name}' is not defined on '{path}'."));
-            }
-
-            var name = canonicalKey.Value;
-            if (prop.Value.ValueKind == JsonValueKind.Null)
-            {
-                _ = merged.Remove(name);
-                continue;
-            }
-
-            // The same conversion as for a whole attribute value, so nested complex and list sub-attributes work too.
-            if (ScimRequestMapper.ConvertJsonValueByType(prop.Value, subAttribute.Type) is not { } converted)
-            {
-                return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                    $"Invalid value type for sub-attribute '{path}.{prop.Name}'."));
-            }
-
-            merged[name] = converted;
+            return ApplyResult.FromError(error);
         }
 
         if (merged.Count == 0)
@@ -1566,6 +1522,90 @@ internal sealed class ScimUserCommandProcessor(
 
         return ApplyResult.Ok;
     }
+
+    // Merges a JSON object into an existing complex value at any depth: a sub-attribute the value doesn't name keeps
+    // its value, a null one is unassigned, and anything left with no sub-attributes is unassigned. A name is checked
+    // before its value, so an unknown sub-attribute is rejected whatever its value.
+    private static ScimOperationResult? MergeComplex(
+        Dictionary<string, object> existing,
+        JsonElement value,
+        ComplexAttributeType complexType,
+        string path)
+    {
+        foreach (var prop in value.EnumerateObject())
+        {
+            if (!complexType.TryGetProperty(prop.Name, out var canonicalKey, out var subAttribute))
+            {
+                return ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
+                    $"Sub-attribute '{prop.Name}' is not defined on '{path}'.");
+            }
+
+            if (SetSubAttribute(existing, canonicalKey.Value, subAttribute.Type, prop.Value, $"{path}.{prop.Name}") is { } error)
+            {
+                return error;
+            }
+        }
+
+        return null;
+    }
+
+    // Applies a value to one sub-attribute of a complex value: null unassigns it, a complex value is merged into the
+    // existing one, and anything else replaces it (a list or scalar value is never merged).
+    private static ScimOperationResult? SetSubAttribute(
+        Dictionary<string, object> target,
+        string key,
+        AttributeType type,
+        JsonElement value,
+        string path)
+    {
+        if (value.ValueKind == JsonValueKind.Null)
+        {
+            _ = target.Remove(key);
+            return null;
+        }
+
+        if (type is ComplexAttributeType complexType && value.ValueKind == JsonValueKind.Object)
+        {
+            var inner = target.TryGetValue(key, out var existing) && existing is IReadOnlyDictionary<string, object> existingDict
+                ? new Dictionary<string, object>(existingDict, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            if (MergeComplex(inner, value, complexType, path) is { } error)
+            {
+                return error;
+            }
+
+            if (inner.Count == 0)
+            {
+                _ = target.Remove(key);
+            }
+            else
+            {
+                target[key] = inner;
+            }
+
+            return null;
+        }
+
+        if (!ScimRequestMapper.TryConvertJsonValue(value, type, out var converted))
+        {
+            return InvalidSubValue(path);
+        }
+
+        if (converted is null)
+        {
+            _ = target.Remove(key);
+        }
+        else
+        {
+            target[key] = converted;
+        }
+
+        return null;
+    }
+
+    private static ScimOperationResult InvalidSubValue(string path) =>
+        ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
+            $"Invalid value type for sub-attribute '{path}'.");
 
     private static bool IsReadOnlyPath(string path) =>
         ScimAttributePath.RootAttributeName(path).Equals("groups", StringComparison.OrdinalIgnoreCase)
@@ -1636,6 +1676,12 @@ internal sealed class ScimUserCommandProcessor(
 
     private static ApplyResult RemoveAttribute(AttributeCode attribute, AttributeValueCollection attributes)
     {
+        // Nothing to remove: a required attribute that isn't stored is left to the final validation, so a later operation can still supply it.
+        if (!attributes.Contains(attribute))
+        {
+            return ApplyResult.Ok;
+        }
+
         try
         {
             _ = attributes.Remove(attribute);
@@ -1792,16 +1838,45 @@ internal sealed class ScimUserCommandProcessor(
             return RemoveFromValuePath(valuePath, entries, matchedIndexes, attributes);
         }
 
-        var newValue = ConvertValuePathValue(op.Value, valuePath, op.Path!);
-        if (!newValue.Success)
+        if (op.Value.ValueKind == JsonValueKind.Null && valuePath.SubAttributeKey is not null)
         {
-            return ApplyResult.FromError(newValue.Error);
+            // A null value at a value path with a sub-attribute key clears that sub-attribute
+            // (RFC 7643 section 2.5), the same as a 'remove' of that key.
+            foreach (var index in matchedIndexes)
+            {
+                _ = entries[index].Remove(valuePath.SubAttributeKey);
+            }
+
+            foreach (var index in matchedIndexes.AsEnumerable().OrderDescending())
+            {
+                if (entries[index].Count == 0)
+                {
+                    entries.RemoveAt(index);
+                }
+            }
+
+            return SetListEntries(valuePath.Attribute, entries, op.Path!, attributes);
         }
 
+        // The value is applied to an empty entry first: it shows whether the value is valid and what it sets, before any
+        // matched entry is changed.
+        var applied = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        if (ApplyToEntry(valuePath, op.Value, applied, op.Path!) is { } valueError)
+        {
+            return ApplyResult.FromError(valueError);
+        }
+
+        var setsPrimary = IsPrimary(applied);
         var isReplace = string.Equals(op.Op, ScimConstants.PatchOps.Replace, StringComparison.OrdinalIgnoreCase);
         if (matchedIndexes.Count == 0)
         {
-            var createdEntry = isReplace && entries.Count > 0 ? null : TryCreateEntry(valuePath, newValue.Value);
+            // An add that sets nothing changes nothing, as at every other path form; replace keeps noTarget (RFC 7644 section 3.5.2.3).
+            if (!isReplace && applied.Count == 0)
+            {
+                return ApplyResult.Ok;
+            }
+
+            var createdEntry = (isReplace && entries.Count > 0) || applied.Count == 0 ? null : TryCreateEntry(valuePath);
             if (createdEntry is null)
             {
                 return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.NoTarget,
@@ -1812,7 +1887,7 @@ internal sealed class ScimUserCommandProcessor(
             matchedIndexes.Add(entries.Count - 1);
         }
 
-        if (matchedIndexes.Count > 1 && SetsPrimary(valuePath, newValue.Value))
+        if (matchedIndexes.Count > 1 && setsPrimary)
         {
             return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
                 $"The path '{op.Path}' selects {matchedIndexes.Count} entries, and only one entry can be primary."));
@@ -1820,29 +1895,37 @@ internal sealed class ScimUserCommandProcessor(
 
         foreach (var index in matchedIndexes)
         {
-            if (valuePath.SubAttributeKey is not null)
-            {
-                entries[index][valuePath.SubAttributeKey] = newValue.Value;
-            }
-            else if (isReplace)
-            {
-                entries[index] = new Dictionary<string, object>((Dictionary<string, object>)newValue.Value, StringComparer.OrdinalIgnoreCase);
-            }
-            else
-            {
-                foreach (var (key, value) in (Dictionary<string, object>)newValue.Value)
-                {
-                    entries[index][key] = value;
-                }
-            }
+            _ = ApplyToEntry(valuePath, op.Value, entries[index], op.Path!);
         }
 
-        if (SetsPrimary(valuePath, newValue.Value))
+        if (setsPrimary)
         {
             ClearOtherPrimaries(entries, matchedIndexes);
         }
 
+        foreach (var index in matchedIndexes.AsEnumerable().Reverse().Where(index => entries[index].Count == 0))
+        {
+            entries.RemoveAt(index);
+        }
+
         return SetListEntries(valuePath.Attribute, entries, op.Path!, attributes);
+    }
+
+    private static ScimOperationResult? ApplyToEntry(
+        ValuePath valuePath,
+        JsonElement value,
+        Dictionary<string, object> entry,
+        string path)
+    {
+        if (valuePath.SubAttributeKey is not null && valuePath.SubAttributeType is not null)
+        {
+            return SetSubAttribute(entry, valuePath.SubAttributeKey, valuePath.SubAttributeType, value, path);
+        }
+
+        return value.ValueKind == JsonValueKind.Object
+            ? MergeComplex(entry, value, valuePath.ElementType, path)
+            : ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
+                $"The value for path '{path}' must be an object matching the attribute schema.");
     }
 
     private static void ClearOtherPrimaries(List<Dictionary<string, object>> entries, List<int> changedIndexes)
@@ -1857,12 +1940,6 @@ internal sealed class ScimUserCommandProcessor(
             entries[index][PrimaryKey] = false;
         }
     }
-
-    private static bool SetsPrimary(ValuePath valuePath, object newValue) =>
-        valuePath.SubAttributeKey is null
-            ? newValue is Dictionary<string, object> entry &&
-              entry.Any(property => string.Equals(property.Key, PrimaryKey, StringComparison.OrdinalIgnoreCase) && property.Value is true)
-            : string.Equals(valuePath.SubAttributeKey, PrimaryKey, StringComparison.OrdinalIgnoreCase) && newValue is true;
 
     private static bool IsPrimary(Dictionary<string, object> entry) =>
         entry.TryGetValue(PrimaryKey, out var primary) && primary is true;
@@ -1924,34 +2001,20 @@ internal sealed class ScimUserCommandProcessor(
         return ApplyResult.Ok;
     }
 
-    private static Result<object, ScimOperationResult> ConvertValuePathValue(JsonElement value, ValuePath valuePath, string path)
-    {
-        if (valuePath.SubAttributeType is not null)
-        {
-            return ConvertJsonValueForSubType(value, valuePath.SubAttributeType, path);
-        }
-
-        return value.ValueKind == JsonValueKind.Object && ConvertComplexSubDict(value, valuePath.ElementType) is { } entry
-            ? entry
-            : ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                $"The value for path '{path}' must be an object matching the attribute schema.");
-    }
-
-    private static Dictionary<string, object>? TryCreateEntry(ValuePath valuePath, object newValue)
+    private static Dictionary<string, object>? TryCreateEntry(ValuePath valuePath)
     {
         if (valuePath.SubAttributeKey is null ||
             valuePath.Filter is not ComparisonExpression { Operator: ComparisonOperator.Equal } equality ||
             !valuePath.ElementType.TryGetProperty(equality.AttributePath.Path, out var filterKey, out var filterProperty) ||
             filterProperty.Type is not ScalarAttributeType filterType ||
-            ConvertScalarSubValue(JsonSerializer.SerializeToElement(equality.Value), filterType.DataType) is not { } filterValue)
+            ScimRequestMapper.ConvertScalarJsonValue(JsonSerializer.SerializeToElement(equality.Value), filterType.DataType) is not { } filterValue)
         {
             return null;
         }
 
         return new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
         {
-            [filterKey.Value] = filterValue,
-            [valuePath.SubAttributeKey] = newValue
+            [filterKey.Value] = filterValue
         };
     }
     private static Result<List<Dictionary<string, object>>, ScimOperationResult> ReadListEntries(
@@ -2141,17 +2204,22 @@ internal sealed class ScimUserCommandProcessor(
 
         try
         {
-            var set = ScimRequestMapper.TrySetJsonElement(value, definition, definition, attributes);
+            var set = ScimRequestMapper.TrySetJsonElement(value, definition, definition, attributes, out var error);
             if (!set)
             {
                 return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                    $"Invalid value type for attribute '{path}': expected {definition.AttributeType.GetType().Name}."));
+                    error ?? $"Invalid value type for attribute '{path}': expected {ScimRequestMapper.DescribeExpectedType(definition.AttributeType)}."));
             }
         }
         catch (ArgumentException)
         {
             return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
                 $"Invalid value for attribute '{path}'."));
+        }
+        catch (InvalidOperationException)
+        {
+            // A value with nothing left unassigns the attribute, which a required attribute doesn't allow.
+            return RequiredAttributeError(definition.Code.Value);
         }
         return ApplyResult.Ok;
     }
@@ -2196,13 +2264,16 @@ internal sealed class ScimUserCommandProcessor(
         }
 
         var existingDict = ReadExistingComplexDict(parentDefinition.Code, attributes);
-        var convertResult = ConvertJsonValueForSubType(value, subAttrType.Type, path);
-        if (!convertResult.Success)
+
+        if (SetSubAttribute(existingDict, canonicalSubKey.Value, subAttrType.Type, value, path) is { } error)
         {
-            return ApplyResult.FromError(convertResult.Error);
+            return ApplyResult.FromError(error);
         }
 
-        existingDict[canonicalSubKey.Value] = convertResult.Value;
+        if (existingDict.Count == 0)
+        {
+            return RemoveAttribute(parentDefinition.Code, attributes);
+        }
 
         try
         {
@@ -2248,14 +2319,24 @@ internal sealed class ScimUserCommandProcessor(
             ? new Dictionary<string, object>(existingNestedDict, StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
-        var convertResult = ConvertJsonValueForSubType(value, subAttrProp.Type, fullPath);
-        if (!convertResult.Success)
+        if (SetSubAttribute(innerDict, canonicalDeeperKey.Value, subAttrProp.Type, value, fullPath) is { } error)
         {
-            return ApplyResult.FromError(convertResult.Error);
+            return ApplyResult.FromError(error);
         }
 
-        innerDict[canonicalDeeperKey.Value] = convertResult.Value;
         outerDict[canonicalSegmentKey.Value] = (IReadOnlyDictionary<string, object>)innerDict;
+
+        if (innerDict.Count == 0)
+        {
+            // The nested dictionary is now empty: don't store an empty complex value, leave the
+            // segment out entirely (mirrors the single-level case for the whole attribute).
+            _ = outerDict.Remove(canonicalSegmentKey.Value);
+        }
+
+        if (outerDict.Count == 0)
+        {
+            return RemoveAttribute(parentAttrCode, attributes);
+        }
 
         try
         {
@@ -2297,29 +2378,29 @@ internal sealed class ScimUserCommandProcessor(
                 $"Attribute '{parentPathRaw}' is not a complex type and does not support dot-notation paths."));
         }
 
-        if (!complexType.TryGetProperty(subPathRaw, out var canonicalSubKey, out _))
+        var dict = attributes.TryGet(parentDefinition.Code, out var existingAttr) &&
+                   existingAttr.UntypedValue is IReadOnlyDictionary<string, object> existingDict
+            ? new Dictionary<string, object>(existingDict, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+
+        // Recursively remove the key at subPathRaw, however deep: removing a key may empty the
+        // dictionary it lived in, in which case that dictionary's own key is removed from its parent
+        // too, all the way up. Only the whole attribute (not a dictionary with no properties) is ever
+        // stored.
+        var removeResult = RemoveNestedDotPath(dict, subPathRaw, complexType, path, parentPathRaw);
+        if (!removeResult.Success)
         {
-            return ApplyResult.FromError(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidPath,
-                $"Sub-attribute '{subPathRaw}' is not defined on '{parentPathRaw}'."));
+            return ApplyResult.FromError(removeResult.Error);
         }
 
-        if (!attributes.TryGet(parentDefinition.Code, out var existingAttr) ||
-            existingAttr.UntypedValue is not IReadOnlyDictionary<string, object> existingDict)
-        {
-            return ApplyResult.Ok;
-        }
-
-        var updatedDict = new Dictionary<string, object>(existingDict, StringComparer.OrdinalIgnoreCase);
-        _ = updatedDict.Remove(canonicalSubKey.Value);
-
-        if (updatedDict.Count == 0)
+        if (dict.Count == 0)
         {
             return RemoveAttribute(parentDefinition.Code, attributes);
         }
 
         try
         {
-            attributes.Set(parentDefinition.Code, (IReadOnlyDictionary<string, object>)updatedDict);
+            attributes.Set(parentDefinition.Code, (IReadOnlyDictionary<string, object>)dict);
         }
         catch (ArgumentException)
         {
@@ -2328,6 +2409,58 @@ internal sealed class ScimUserCommandProcessor(
         }
 
         return ApplyResult.Ok;
+    }
+
+    // Removes the property named by the (possibly dotted) remainingPath from dict, recursing into
+    // nested complex dictionaries for a multi-level path (e.g. "coordinates.lat"). When removing a key
+    // empties the dictionary that held it, that dictionary's own key is removed from its parent too.
+    private static Result<bool, ScimOperationResult> RemoveNestedDotPath(
+        Dictionary<string, object> dict, string remainingPath, ComplexAttributeType complexType, string fullPath, string parentPathRaw)
+    {
+        var dotIndex = remainingPath.IndexOf('.', StringComparison.Ordinal);
+        if (dotIndex < 0)
+        {
+            if (!complexType.TryGetProperty(remainingPath, out var canonicalKey, out _))
+            {
+                return Result.Create(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidPath,
+                    $"Sub-attribute '{remainingPath}' is not defined on '{parentPathRaw}'."));
+            }
+
+            _ = dict.Remove(canonicalKey.Value);
+            return true;
+        }
+
+        var segment = remainingPath[..dotIndex];
+        var deeper = remainingPath[(dotIndex + 1)..];
+
+        if (!complexType.TryGetProperty(segment, out var canonicalSegmentKey, out var segmentProp) ||
+            segmentProp.Type is not ComplexAttributeType nestedComplexType)
+        {
+            return Result.Create(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidPath,
+                $"Sub-attribute '{segment}' on '{parentPathRaw}' is not a complex type."));
+        }
+
+        var innerDict = dict.TryGetValue(canonicalSegmentKey.Value, out var existingNested) &&
+                        existingNested is IReadOnlyDictionary<string, object> existingNestedDict
+            ? new Dictionary<string, object>(existingNestedDict, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+
+        var nestedResult = RemoveNestedDotPath(innerDict, deeper, nestedComplexType, fullPath, segment);
+        if (!nestedResult.Success)
+        {
+            return nestedResult;
+        }
+
+        if (innerDict.Count == 0)
+        {
+            _ = dict.Remove(canonicalSegmentKey.Value);
+        }
+        else
+        {
+            dict[canonicalSegmentKey.Value] = (IReadOnlyDictionary<string, object>)innerDict;
+        }
+
+        return true;
     }
 
     private static Dictionary<string, object> ReadExistingComplexDict(
@@ -2341,138 +2474,5 @@ internal sealed class ScimUserCommandProcessor(
         }
 
         return new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-    }
-
-    private static Result<object, ScimOperationResult> ConvertJsonValueForSubType(JsonElement value, AttributeType subAttrType, string path)
-    {
-        if (subAttrType is ScalarAttributeType scalarType)
-        {
-            var converted = ConvertScalarSubValue(value, scalarType.DataType);
-            if (converted is null)
-            {
-                return Result.Create(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                    $"Invalid value type for sub-attribute '{path}'."));
-            }
-
-            return converted;
-        }
-
-        if (subAttrType is ComplexAttributeType subComplex && value.ValueKind == JsonValueKind.Object)
-        {
-            var dict = ConvertComplexSubDict(value, subComplex);
-            if (dict is null)
-            {
-                return Result.Create(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                    $"Invalid complex value for sub-attribute '{path}'."));
-            }
-
-            return dict;
-        }
-
-        if (subAttrType is ListAttributeType subList && value.ValueKind == JsonValueKind.Array)
-        {
-            var list = ConvertListSubList(value, subList);
-            if (list is null)
-            {
-                return Result.Create(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-                    $"Invalid list value for sub-attribute '{path}'."));
-            }
-
-            return list;
-        }
-
-        return Result.Create(ScimOperationResult.Error(400, ScimConstants.ErrorTypes.InvalidValue,
-            $"Invalid value type for sub-attribute '{path}'."));
-    }
-
-    private static object? ConvertScalarSubValue(JsonElement element, ScalarDataType dataType) =>
-        dataType switch
-        {
-            ScalarDataType.Boolean when ScimRequestMapper.TryParseLenientBoolean(element, out var boolValue) => (object)boolValue,
-            ScalarDataType.Integer when element.ValueKind == JsonValueKind.Number => element.TryGetInt32(out var i) ? (object)i : null,
-            ScalarDataType.Decimal when element.ValueKind == JsonValueKind.Number => element.TryGetDecimal(out var dec) ? (object)dec : null,
-            ScalarDataType.String when element.ValueKind == JsonValueKind.String => element.GetString()!,
-            ScalarDataType.Date when element.ValueKind == JsonValueKind.String =>
-                DateOnly.TryParse(element.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? (object)d : null,
-            ScalarDataType.DateTime when element.ValueKind == JsonValueKind.String =>
-                DateTimeOffset.TryParse(element.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt) ? (object)dt : null,
-            _ => null
-        };
-
-    private static Dictionary<string, object>? ConvertComplexSubDict(JsonElement element, ComplexAttributeType complexType)
-    {
-        var result = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var prop in element.EnumerateObject())
-        {
-            if (!complexType.TryGetProperty(prop.Name, out var canonicalKey, out var propEntry))
-            {
-                return null;
-            }
-
-            var converted = ConvertComplexSubPropertyValue(prop.Value, propEntry.Type);
-            if (converted is null)
-            {
-                return null;
-            }
-
-            result[canonicalKey!.Value] = converted;
-        }
-
-        return result;
-    }
-
-    // A schema-defined complex sub-attribute can itself hold a nested complex or list value (the request
-    // mapper used by POST/PUT already accepts this, via ConvertJsonValueByType); recurse the same way here so
-    // PATCH "add" can create the same entries that POST/PUT can.
-    private static object? ConvertComplexSubPropertyValue(JsonElement value, AttributeType subAttrType) =>
-        subAttrType switch
-        {
-            ScalarAttributeType scalarPropType => ConvertScalarSubValue(value, scalarPropType.DataType),
-            ComplexAttributeType nestedComplex when value.ValueKind == JsonValueKind.Object =>
-                ConvertComplexSubDict(value, nestedComplex),
-            ListAttributeType nestedList when value.ValueKind == JsonValueKind.Array =>
-                ConvertListSubList(value, nestedList),
-            _ => null
-        };
-
-    private static List<object>? ConvertListSubList(JsonElement element, ListAttributeType listType)
-    {
-        var result = new List<object>();
-
-        foreach (var item in element.EnumerateArray())
-        {
-            if (listType.ElementType is ComplexAttributeType elemComplex)
-            {
-                if (item.ValueKind != JsonValueKind.Object)
-                {
-                    return null;
-                }
-
-                var dict = ConvertComplexSubDict(item, elemComplex);
-                if (dict is null)
-                {
-                    return null;
-                }
-
-                result.Add(dict);
-            }
-            else if (listType.ElementType is ScalarAttributeType elemScalar)
-            {
-                var converted = ConvertScalarSubValue(item, elemScalar.DataType);
-                if (converted is null)
-                {
-                    return null;
-                }
-
-                result.Add(converted);
-            }
-            else
-            {
-                return null;
-            }
-        }
-
-        return result;
     }
 }

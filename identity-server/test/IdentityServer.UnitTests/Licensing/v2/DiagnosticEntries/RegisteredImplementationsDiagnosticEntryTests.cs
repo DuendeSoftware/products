@@ -104,6 +104,20 @@ public class RegisteredImplementationsDiagnosticEntryTests
     }
 
     [Fact]
+    public async Task User_management_profile_service_is_not_reported_as_registered_implementation()
+    {
+        var serviceCollection = new ServiceCollection()
+            .AddSingleton<IProfileService, Duende.IdentityServer.UserManagement.UserManagementProfileService>();
+        var subject = new RegisteredImplementationsDiagnosticEntry(new ServiceCollectionAccessor(serviceCollection));
+
+        var result = await DiagnosticEntryTestHelper.WriteEntryToJson(subject);
+
+        var registeredImplementations = result.RootElement.GetProperty("RegisteredImplementations");
+        var services = registeredImplementations.GetProperty("Services");
+        services.EnumerateArray().Any(entry => entry.TryGetProperty(nameof(IProfileService), out _)).ShouldBeFalse();
+    }
+
+    [Fact]
     public void Should_Track_All_Public_Interfaces()
     {
         var interfaces = AppDomain.CurrentDomain.GetAssemblies()

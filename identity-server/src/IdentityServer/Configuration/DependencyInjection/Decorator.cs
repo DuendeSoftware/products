@@ -19,11 +19,33 @@ internal class Decorator<TService, TImpl> : Decorator<TService>
     }
 }
 
-internal class DisposableDecorator<TService> : Decorator<TService>, IDisposable
+internal class DisposableDecorator<TService> : Decorator<TService>, IDisposable, IAsyncDisposable
 {
     public DisposableDecorator(TService instance) : base(instance)
     {
     }
 
-    public void Dispose() => (Instance as IDisposable)?.Dispose();
+    public void Dispose()
+    {
+        if (Instance is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
+        else if (Instance is IAsyncDisposable)
+        {
+            throw new InvalidOperationException(
+                $"'{Instance!.GetType()}' type only implements IAsyncDisposable. Use DisposeAsync to dispose the container.");
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (Instance is IAsyncDisposable asyncDisposable)
+        {
+            return asyncDisposable.DisposeAsync();
+        }
+
+        (Instance as IDisposable)?.Dispose();
+        return default;
+    }
 }

@@ -21,7 +21,10 @@ using Duende.UserManagement.Profiles.Internal.Storage;
 using Duende.UserManagement.Scim.Internal;
 using Duende.UserManagement.Scim.Internal.Endpoints.Users;
 using Duende.UserManagement.Scim.Internal.Models;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 using DataRange = Duende.Storage.Internal.Pagination.DataRange;
 using Profile = Duende.UserManagement.Profiles.Internal.UserProfile;
 using ProfileSubjectKey = Duende.UserManagement.Profiles.Internal.Storage.UserSubjectIdDskV1;
@@ -46,6 +49,7 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
     private readonly SwitchingSchemaStore _schemaStore = new();
     private readonly OverwriteConflictResolver _conflictResolver = new();
     private readonly Ct _ct = TestContext.Current.CancellationToken;
+    private readonly FakeLogCollector _logs = FakeLogCollector.Create(new FakeLogCollectorOptions());
     private ServiceProvider _services = null!;
     private UserProfileRepository _repository = null!;
     private IPartitionedStorageFactory _partitionedStorageFactory = null!;
@@ -56,10 +60,11 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
         _services = await UsersServiceProviderFactory.CreateUsersBuilderAsync(null, false, services =>
         {
             _ = services.AddSingleton<ISchemaStore>(_schemaStore);
+            _ = services.AddLogging(logging => logging.AddProvider(new FakeLoggerProvider(_logs)));
             _ = services.AddSingleton<IUserImportConflictResolver>(_conflictResolver);
             _ = services.AddSingleton<IServerUrls>(new TestServerUrls());
             _ = services.AddScoped<ScimUserCommandProcessor>();
-        });
+        }, builder => builder.EnableScim(_ => { }, _ => { }));
         _repository = _services.GetRequiredService<UserProfileRepository>();
         _partitionedStorageFactory = _services.GetRequiredService<IPartitionedStorageFactory>();
     }
@@ -244,7 +249,7 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
         var attributes = new AttributeValueCollection(schema);
         attributes.Set(UserName, username);
         var profile = new Profile(subjectId, schema, attributes.Validate());
-        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value, EavMapper.ToDsoList(profile.Attributes.Values));
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value, EavMapper.ToDsoList(schema, profile.Attributes.Values));
         var keys = new List<DataStorageKey>
         {
             DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)),
@@ -301,6 +306,52 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
             property.Name.ShouldBe("value");
             property.Value.GetString().ShouldBe("first");
         }
+    }
+
+    [Fact]
+    public async Task duplicate_top_level_stored_codes_are_read_as_a_single_value_on_every_path_and_an_unchanged_save_succeeds()
+    {
+        // Before the first-entry-wins rule applied at the top level, GetAsync's ToDictionary threw
+        // (duplicate key) while the query path silently kept the first entry, so the two paths
+        // disagreed and GetAsync returned a 500 instead of the same single value.
+        var schema = ComplexSchema(isQueryable: false);
+        _schemaStore.Use(schema);
+        var subjectId = UserSubjectId.New();
+        var profile = new Profile(subjectId, schema, ValidatedAttributeValueCollection.Empty);
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value,
+        [
+            new AttributeValueDso.V1(UserName.Value, "first"),
+            new AttributeValueDso.V1("USERNAME", "second")
+        ]);
+        var createOp = CreateOperation.For(profile.Id.Uuid, dso,
+            [DataStorageKey.Create(ProfileSubjectKey.Create(subjectId))], new SearchFieldsBuilder().Build(), Expiration.NoExpiration);
+        var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        (await partitionedStorage.ExecuteBatchAsync([createOp], [], _ct)).Success.ShouldBeTrue();
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var reader = _services.GetRequiredService<UserProfileReader>();
+        _logs.Clear();
+
+        var read = (await admin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull();
+        var queried = (await reader.QueryAsync(null, null, Duende.Storage.Internal.Querying.SortDirection.Ascending, 1, 10, _ct))
+            .Items.Single(r => r.SubjectId == subjectId);
+
+        read.Attributes[UserName].UntypedValue.ShouldBe("first");
+        queried.Attributes[UserName.Value].ShouldBe("first");
+
+        // GetAsync and QueryAsync each convert the stored DSO independently, so each path logs its own
+        // warning; both list the same path, in schema spelling.
+        var warnings = _logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped").ToList();
+        warnings.Count.ShouldBe(2);
+        warnings.ShouldAllBe(w => w.Message.Contains(UserName.Value));
+
+        var toUpdate = read.ToUpdate();
+        var updateResult = await admin.UpdateAsync(subjectId, toUpdate, (Duende.IdentityServer.Models.DataVersion)1, _ct);
+        updateResult.IsSuccess.ShouldBeTrue($"Update failed: {updateResult}");
+
+        var record = await partitionedStorage.TryReadAsync(UserProfileDso.EntityType, DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)), _ct);
+        record.Found.ShouldBeTrue();
+        var storedAttributes = UserProfileDso.ToCurrent(record.Dso!).Attributes;
+        storedAttributes.Count(a => string.Equals(a.Name, UserName.Value, StringComparison.OrdinalIgnoreCase)).ShouldBe(1);
     }
 
     [Fact]
@@ -416,6 +467,61 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
 
             updated.Attributes[UserName].UntypedValue.ShouldBe("changed");
         }
+    }
+
+    [Theory]
+    [InlineData("1e400")]
+    [InlineData("1e30")]
+    public async Task stored_number_beyond_decimal_range_is_left_out_of_a_string_attribute_and_logged_on_every_read_path(string storedNumber)
+    {
+        var subjectId = UserSubjectId.New();
+        var profile = new Profile(subjectId, _schema, ValidatedAttributeValueCollection.Empty);
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value,
+            [new AttributeValueDso.V1(Department.Value, JsonDocument.Parse(storedNumber).RootElement)]);
+        var createOp = CreateOperation.For(profile.Id.Uuid, dso,
+            [DataStorageKey.Create(ProfileSubjectKey.Create(subjectId))], new SearchFieldsBuilder().Build(), Expiration.NoExpiration);
+        var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        (await partitionedStorage.ExecuteBatchAsync([createOp], [], _ct)).Success.ShouldBeTrue();
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var reader = _services.GetRequiredService<UserProfileReader>();
+        _logs.Clear();
+
+        var read = (await admin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull();
+        var queried = (await reader.QueryAsync(null, null, Duende.Storage.Internal.Querying.SortDirection.Ascending, 1, 10, _ct))
+            .Items.Single(r => r.SubjectId == subjectId);
+
+        read.Attributes.Values.ShouldBeEmpty();
+        queried.Attributes.ShouldBeEmpty();
+        var warnings = _logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped").ToList();
+        warnings.Count.ShouldBe(2);
+        warnings.ShouldAllBe(r => r.Message.Contains("department") && r.Message.Contains(subjectId.Value));
+        _logs.GetSnapshot().ShouldAllBe(r => !r.Message.Contains(storedNumber));
+    }
+
+    [Fact]
+    public async Task stored_entries_for_one_attribute_that_do_not_fit_are_logged_once_with_the_total_on_every_read_path()
+    {
+        var subjectId = UserSubjectId.New();
+        var profile = new Profile(subjectId, _schema, ValidatedAttributeValueCollection.Empty);
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value,
+        [
+            new AttributeValueDso.V1("Department", JsonDocument.Parse("1e400").RootElement),
+            new AttributeValueDso.V1("department", JsonDocument.Parse("1e30").RootElement)
+        ]);
+        var createOp = CreateOperation.For(profile.Id.Uuid, dso,
+            [DataStorageKey.Create(ProfileSubjectKey.Create(subjectId))], new SearchFieldsBuilder().Build(), Expiration.NoExpiration);
+        var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        (await partitionedStorage.ExecuteBatchAsync([createOp], [], _ct)).Success.ShouldBeTrue();
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var reader = _services.GetRequiredService<UserProfileReader>();
+        _logs.Clear();
+
+        _ = await admin.GetAsync(subjectId, _ct);
+        _ = await reader.QueryAsync(null, null, Duende.Storage.Internal.Querying.SortDirection.Ascending, 1, 10, _ct);
+
+        var warnings = _logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped").ToList();
+        warnings.Count.ShouldBe(2, "one warning per read path");
+        warnings.ShouldAllBe(r => r.Message.Contains("department"));
     }
 
     [Fact]
@@ -999,7 +1105,7 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
         var persisted = await partitionedStorageAfter.TryReadAsync(
             UserProfileDso.EntityType, DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)), _ct);
         persisted.Version.ShouldBe(retry ? 3 : 2);
-        var storedAttributes = EavMapper.ToAttributeValues(persisted.Dso.ShouldBeOfType<UserProfileDso.V2>().Attributes, profileSchema);
+        var storedAttributes = EavMapper.ConvertStored(persisted.Dso.ShouldBeOfType<UserProfileDso.V2>().Attributes, profileSchema).Values;
         storedAttributes.Single(attribute => attribute.Code == Retained).UntypedValue.ShouldBe("keep-me");
         _schemaStore.ReadCount.ShouldBe(retry ? 3 : 2);
     }
@@ -1053,11 +1159,255 @@ public sealed class UserProfileSchemaConsistencyTests : IAsyncLifetime
         var persisted = await partitionedStorage.TryReadAsync(
             UserProfileDso.EntityType, DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)), _ct);
         persisted.Version.ShouldBe(1);
-        var storedAttributes = EavMapper.ToAttributeValues(persisted.Dso.ShouldBeOfType<UserProfileDso.V2>().Attributes, _schema);
+        var storedAttributes = EavMapper.ConvertStored(persisted.Dso.ShouldBeOfType<UserProfileDso.V2>().Attributes, _schema).Values;
         storedAttributes.ShouldBe(initial, ignoreOrder: true);
         await AssertIndexesAsync(subjectId, "before");
         await AssertAttributeIndexAsync(subjectId, UserName, "after", false);
         await AssertIndexesAsync(nextSubjectId, "next");
+    }
+
+    [Fact]
+    public async Task GetAsync_admin_query_scim_list_and_scim_search_agree_on_values_that_no_longer_match_the_schema()
+    {
+        var keep = AttributeCode.Create("keep");
+        var intLeadingZero = AttributeCode.Create("int_leading_zero");
+        var intFraction = AttributeCode.Create("int_fraction");
+        var boolTopLevel = AttributeCode.Create("bool_top_level");
+        var dateTopLevel = AttributeCode.Create("date_top_level");
+        var dateTimeNoOffset = AttributeCode.Create("datetime_no_offset");
+        var dictUnderScalar = AttributeCode.Create("dict_under_scalar");
+        var complexAttr = AttributeCode.Create("complex_attr");
+        var listAttr = AttributeCode.Create("list_attr");
+        var contact = AttributeCode.Create("contact");
+        var boolSub = AttributeCode.Create("bool_sub");
+        var dateSub = AttributeCode.Create("date_sub");
+        var keptSub = AttributeCode.Create("kept_sub");
+
+        var contactType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [boolSub] = ComplexAttributeProperty.Of(ScalarDataType.Boolean),
+            [dateSub] = ComplexAttributeProperty.Of(ScalarDataType.Date),
+            [keptSub] = ComplexAttributeProperty.Of(ScalarDataType.String)
+        });
+        var schema = AttributeSchemaFactory.Create(
+        [
+            new AttributeDefinition { Code = keep, AttributeType = new ScalarAttributeType(ScalarDataType.String) },
+            new AttributeDefinition { Code = intLeadingZero, AttributeType = new ScalarAttributeType(ScalarDataType.Integer) },
+            new AttributeDefinition { Code = intFraction, AttributeType = new ScalarAttributeType(ScalarDataType.Integer) },
+            new AttributeDefinition { Code = boolTopLevel, AttributeType = new ScalarAttributeType(ScalarDataType.Boolean) },
+            new AttributeDefinition { Code = dateTopLevel, AttributeType = new ScalarAttributeType(ScalarDataType.Date) },
+            new AttributeDefinition { Code = dateTimeNoOffset, AttributeType = new ScalarAttributeType(ScalarDataType.DateTime) },
+            new AttributeDefinition { Code = dictUnderScalar, AttributeType = new ScalarAttributeType(ScalarDataType.String) },
+            new AttributeDefinition
+            {
+                Code = complexAttr,
+                AttributeType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+                {
+                    [AttributeCode.Create("value")] = ComplexAttributeProperty.Of(ScalarDataType.String)
+                })
+            },
+            new AttributeDefinition { Code = listAttr, AttributeType = new ListAttributeType(new ScalarAttributeType(ScalarDataType.String)) },
+            new AttributeDefinition { Code = contact, AttributeType = contactType }
+        ]);
+        _schemaStore.Use(schema);
+
+        var subjectId = UserSubjectId.New();
+        var profile = new Profile(subjectId, schema, ValidatedAttributeValueCollection.Empty);
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value,
+        [
+            new AttributeValueDso.V1(keep.Value, "kept-value"),
+            new AttributeValueDso.V1(intLeadingZero.Value, "01"),
+            new AttributeValueDso.V1(intFraction.Value, JsonDocument.Parse("1.5").RootElement),
+            new AttributeValueDso.V1(boolTopLevel.Value, "True"),
+            new AttributeValueDso.V1(dateTopLevel.Value, "05/06/2024"),
+            new AttributeValueDso.V1(dateTimeNoOffset.Value, "2026-01-01T00:00:00"),
+            new AttributeValueDso.V1(dictUnderScalar.Value, new Dictionary<string, object> { ["x"] = "y" }),
+            new AttributeValueDso.V1(complexAttr.Value, "not-a-dictionary"),
+            new AttributeValueDso.V1(listAttr.Value, new Dictionary<string, object> { ["a"] = "b" }),
+            new AttributeValueDso.V1(contact.Value, new Dictionary<string, object>
+            {
+                [boolSub.Value] = "True",
+                [dateSub.Value] = "05/06/2024",
+                [keptSub.Value] = "kept-nested"
+            })
+        ]);
+        var createOp = CreateOperation.For(profile.Id.Uuid, dso,
+            [DataStorageKey.Create(ProfileSubjectKey.Create(subjectId))], new SearchFieldsBuilder().Build(), Expiration.NoExpiration);
+        var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        (await partitionedStorage.ExecuteBatchAsync([createOp], [], _ct)).Success.ShouldBeTrue();
+
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var getResult = (await admin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull();
+        var queryResult = (await admin.QueryAsync(
+            new QueryRequest<UserProfileFilter, UserProfileSortField> { Range = ModelsDataRange.FromPage(1, 50) }, _ct))
+            .Results.Single(p => p.SubjectId == subjectId);
+
+        var listEndpoint = _services.GetRequiredService<ScimListUsersEndpoint>();
+        var searchEndpoint = _services.GetRequiredService<ScimSearchUsersEndpoint>();
+        var httpContext = new DefaultHttpContext { RequestServices = _services };
+
+        var listResult = await listEndpoint.HandleAsync(httpContext, null, 1, null, null, null, null, null, _ct);
+        var listResponse = ((IValueHttpResult)listResult).Value.ShouldBeOfType<ScimListResponse<ScimUserResource>>();
+        var listResource = listResponse.Resources.Single(r => r.Id == subjectId.Value);
+
+        var searchResult = await searchEndpoint.HandleAsync(new ScimSearchRequest { StartIndex = 1 }, httpContext, _ct);
+        var searchResponse = ((IValueHttpResult)searchResult).Value.ShouldBeOfType<ScimListResponse<ScimUserResource>>();
+        var searchResource = searchResponse.Resources.Single(r => r.Id == subjectId.Value);
+
+        // Values that comply only at top level (the User Management 1.0.0 legacy forms) are kept.
+        getResult.Attributes[boolTopLevel].UntypedValue.ShouldBe(true);
+        getResult.Attributes[dateTopLevel].UntypedValue.ShouldBe(new DateOnly(2024, 5, 6));
+        var getContact = getResult.Attributes[contact].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull();
+        getContact.ShouldHaveSingleItem().ShouldBe(new KeyValuePair<string, object>(keptSub.Value, "kept-nested"));
+
+        // Everything that doesn't comply at any level is left out: a fraction or a leading zero under
+        // Integer, a DateTime without an offset, a dictionary under a scalar, a scalar under Complex, a
+        // dictionary under List, and the legacy Boolean/Date forms nested rather than top level.
+        foreach (var skipped in new[] { intLeadingZero, intFraction, dateTimeNoOffset, dictUnderScalar, complexAttr, listAttr })
+        {
+            getResult.Attributes.Values.ShouldNotContain(a => a.Code == skipped);
+        }
+
+        bool HasAdditional(ScimUserResource resource, AttributeCode code) =>
+            resource.AdditionalAttributes?.ContainsKey(code.Value) == true;
+
+        foreach (var resource in new[] { listResource, searchResource })
+        {
+            resource.AdditionalAttributes.ShouldNotBeNull()[boolTopLevel.Value].ShouldBe(true);
+            resource.AdditionalAttributes[dateTopLevel.Value].ShouldBe("2024-05-06");
+            var scimContact = resource.AdditionalAttributes[contact.Value].ShouldBeAssignableTo<Dictionary<string, object?>>().ShouldNotBeNull();
+            scimContact.ShouldHaveSingleItem().ShouldBe(new KeyValuePair<string, object?>(keptSub.Value, "kept-nested"));
+            foreach (var skipped in new[] { intLeadingZero, intFraction, dateTimeNoOffset, dictUnderScalar, complexAttr, listAttr })
+            {
+                HasAdditional(resource, skipped).ShouldBeFalse();
+            }
+        }
+
+        // The admin query path, built on the same reader, must report exactly what GetAsync does.
+        queryResult.Attributes[boolTopLevel].UntypedValue.ShouldBe(true);
+        queryResult.Attributes[dateTopLevel].UntypedValue.ShouldBe(new DateOnly(2024, 5, 6));
+        var queryContact = queryResult.Attributes[contact].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull();
+        queryContact.ShouldHaveSingleItem().ShouldBe(new KeyValuePair<string, object>(keptSub.Value, "kept-nested"));
+        foreach (var skipped in new[] { intLeadingZero, intFraction, dateTimeNoOffset, dictUnderScalar, complexAttr, listAttr })
+        {
+            queryResult.Attributes.Values.ShouldNotContain(a => a.Code == skipped);
+        }
+    }
+
+    [Fact]
+    public async Task reading_a_profile_then_saving_it_unchanged_removes_skipped_complex_and_list_values_and_the_next_read_logs_nothing()
+    {
+        var intProp = AttributeCode.Create("int_prop");
+        var dateProp = AttributeCode.Create("date_prop");
+        var dateTimeProp = AttributeCode.Create("datetime_prop");
+        var boolProp = AttributeCode.Create("bool_prop");
+        var data = AttributeCode.Create("data");
+        var items = AttributeCode.Create("items");
+
+        var dataType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [intProp] = ComplexAttributeProperty.Of(ScalarDataType.Integer),
+            [dateProp] = ComplexAttributeProperty.Of(ScalarDataType.Date),
+            [dateTimeProp] = ComplexAttributeProperty.Of(ScalarDataType.DateTime),
+            [boolProp] = ComplexAttributeProperty.Of(ScalarDataType.Boolean)
+        });
+        var schema = AttributeSchemaFactory.Create(
+        [
+            new AttributeDefinition { Code = data, AttributeType = dataType },
+            new AttributeDefinition { Code = items, AttributeType = new ListAttributeType(dataType) }
+        ]);
+        _schemaStore.Use(schema);
+
+        var subjectId = UserSubjectId.New();
+        var profile = new Profile(subjectId, schema, ValidatedAttributeValueCollection.Empty);
+        // "data" has a bad Integer and a bad DateTime, but good Date and Boolean; the list's one
+        // element has a bad Date and a bad Boolean, but a good Integer and DateTime.
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value,
+        [
+            new AttributeValueDso.V1(data.Value, new Dictionary<string, object>
+            {
+                [intProp.Value] = "01",
+                [dateProp.Value] = "2026-01-01",
+                [dateTimeProp.Value] = "2026-01-01T00:00:00",
+                [boolProp.Value] = true
+            }),
+            new AttributeValueDso.V1(items.Value, new List<object>
+            {
+                new Dictionary<string, object>
+                {
+                    [intProp.Value] = 7,
+                    [dateProp.Value] = "01/01/2026",
+                    [dateTimeProp.Value] = "2026-01-01T00:00:00+00:00",
+                    [boolProp.Value] = "True"
+                }
+            })
+        ]);
+        var createOp = CreateOperation.For(profile.Id.Uuid, dso,
+            [DataStorageKey.Create(ProfileSubjectKey.Create(subjectId))], new SearchFieldsBuilder().Build(), Expiration.NoExpiration);
+        var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        (await partitionedStorage.ExecuteBatchAsync([createOp], [], _ct)).Success.ShouldBeTrue();
+
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        _logs.Clear();
+        var getResult = await admin.GetAsync(subjectId, _ct);
+        var stored = getResult.Item.ShouldNotBeNull();
+        var warnings = _logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped").ToList();
+        warnings.ShouldHaveSingleItem();
+
+        var dataValue = stored.Attributes[data].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull();
+        dataValue.Keys.ShouldBe([dateProp.Value, boolProp.Value], ignoreOrder: true);
+        var itemValue = stored.Attributes[items].UntypedValue.ShouldBeAssignableTo<IReadOnlyList<object>>().ShouldNotBeNull()
+            .ShouldHaveSingleItem().ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull();
+        itemValue.Keys.ShouldBe([intProp.Value, dateTimeProp.Value], ignoreOrder: true);
+
+        var update = await admin.UpdateAsync(subjectId, stored.ToUpdate(), getResult.Version!.Value, _ct);
+        update.IsSuccess.ShouldBeTrue(string.Join("; ", update.Errors ?? []));
+
+        var record = await partitionedStorage.TryReadAsync(UserProfileDso.EntityType, DataStorageKey.Create(ProfileSubjectKey.Create(subjectId)), _ct);
+        var storedDso = UserProfileDso.ToCurrent(record.Dso!);
+        var storedValues = EavMapper.ConvertStored(storedDso.Attributes, schema).Values;
+        storedValues.Single(a => a.Code == data).UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull()
+            .Keys.ShouldBe([dateProp.Value, boolProp.Value], ignoreOrder: true);
+
+        _logs.Clear();
+        var secondRead = (await admin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull();
+        _logs.GetSnapshot().ShouldNotContain(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped");
+        secondRead.Attributes[data].UntypedValue.ShouldBeAssignableTo<IReadOnlyDictionary<string, object>>().ShouldNotBeNull()
+            .Keys.ShouldBe([dateProp.Value, boolProp.Value], ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task an_unchanged_save_fails_when_the_only_stored_value_for_a_required_attribute_was_skipped_on_read()
+    {
+        var required = AttributeCode.Create("required_attribute");
+        var otherSchema = AttributeSchemaFactory.Create(
+            [Definition(UserName, false), Definition(required, false) with { IsRequired = true }]);
+        _schemaStore.Use(otherSchema);
+        var subjectId = UserSubjectId.New();
+        var profile = new Profile(subjectId, otherSchema, ValidatedAttributeValueCollection.Empty);
+        var dso = new UserProfileDso.V1(profile.Id.Uuid.Value, subjectId.Value,
+        [
+            new AttributeValueDso.V1(UserName.Value, "kept-user"),
+            new AttributeValueDso.V1(required.Value, JsonDocument.Parse("1e400").RootElement)
+        ]);
+        var createOp = CreateOperation.For(profile.Id.Uuid, dso,
+            [DataStorageKey.Create(ProfileSubjectKey.Create(subjectId))], new SearchFieldsBuilder().Build(), Expiration.NoExpiration);
+        var partitionedStorage = await _partitionedStorageFactory.GetPartitionedStorageAsync(DataCategoryName.UserManagement, _ct);
+        (await partitionedStorage.ExecuteBatchAsync([createOp], [], _ct)).Success.ShouldBeTrue();
+
+        // "required_attribute" is declared as String in otherSchema above but stored as a JSON number
+        // beyond decimal range, which never complies with String (the Decimal text rule): it is
+        // skipped on read, leaving the profile without a value for a required attribute.
+        var admin = _services.GetRequiredService<IUserProfileAdmin>();
+        var getResult = await admin.GetAsync(subjectId, _ct);
+        var stored = getResult.Item.ShouldNotBeNull();
+        stored.Attributes.Values.ShouldNotContain(a => a.Code == required);
+
+        var update = await admin.UpdateAsync(subjectId, stored.ToUpdate(), getResult.Version!.Value, _ct);
+
+        update.IsSuccess.ShouldBeFalse();
+        var error = update.Errors.ShouldNotBeNull().ShouldHaveSingleItem();
+        error.Message.ShouldContain($"Required attribute '{required.Value}' is missing");
     }
 
     private async Task<Profile> SeedAsync(UserSubjectId subjectId, IReadOnlyAttributeSchema schema, ValidatedAttributeValueCollection attributes)

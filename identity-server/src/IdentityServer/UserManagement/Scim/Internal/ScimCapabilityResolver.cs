@@ -4,8 +4,6 @@
 #nullable enable
 
 using Duende.UserManagement.Authentication.Passwords;
-using Duende.UserManagement.Membership;
-using Duende.UserManagement.Profiles;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -26,17 +24,16 @@ internal sealed class ScimCapabilityResolver
         _options = options.Value;
     }
 
-    /// <summary>Whether SCIM User resource endpoints are available.</summary>
-    public bool UsersEnabled =>
-        _options.EnableUsers ?? _services.GetService<IUserProfileAdmin>() is not null;
-
-    /// <summary>Whether SCIM Group resource endpoints are available.</summary>
-    public bool GroupsEnabled =>
-        _options.EnableGroups ?? _services.GetService<IGroupAdmin>() is not null;
-
     /// <summary>Whether the SCIM changePassword capability is supported.</summary>
     public bool ChangePasswordSupported =>
-        _options.ChangePassword ?? _services.GetService<IPasswordAuthenticator>() is not null;
+        Resolve(_options.ChangePassword, () => _services.GetService<IPasswordAuthenticator>() is not null);
+
+    /// <summary>
+    /// The capability auto-detection rule shared with <see cref="Duende.IdentityServer.Licensing.V2.Diagnostics.DiagnosticEntries.UserManagementDiagnosticEntry"/>:
+    /// an explicit option value always wins; otherwise the capability is on exactly when the relevant
+    /// admin service is registered. <paramref name="autoDetect"/> is only invoked when <paramref name="explicitValue"/> is null.
+    /// </summary>
+    internal static bool Resolve(bool? explicitValue, Func<bool> autoDetect) => explicitValue ?? autoDetect();
 
     /// <summary>Maximum number of resources returned in a single list response.</summary>
     public int MaxResults => _options.MaxResults;

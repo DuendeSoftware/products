@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Security.Claims;
 using Duende.IdentityServer.Internal.Saml.Sp.Exceptions;
 using Duende.IdentityServer.Internal.Saml.Sp.Helpers;
+using Duende.IdentityServer.Services;
 namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
 {
     /// <summary>
@@ -235,5 +236,10 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
         /// Authentication scheme that received the request
         /// </summary>
         public string SchemeName { get; set; }
+
+        /// <summary>
+        /// The host's replay cache, from the request's services, that records the assertion IDs already used
+        /// </summary>
+        public IReplayCache ReplayCache { get; set; }
     }
 }

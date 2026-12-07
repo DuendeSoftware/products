@@ -5,6 +5,8 @@
 
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using System.Xml.Linq;
+using Duende.IdentityServer.Hosting.DynamicProviders;
 using Duende.IdentityServer.IntegrationTests.Endpoints.Saml.DynamicProvider;
 using Duende.IdentityServer.IntegrationTests.TestFramework;
 using Duende.IdentityServer.Models;
@@ -44,6 +46,10 @@ public sealed class SamlServiceProviderAuthnRequestPostBindingSigningTests(ITest
                     opts.IdpEntityId = "https://idp.example.com";
                     opts.SingleSignOnServiceUrl = "https://idp.example.com/sso";
                     opts.BindingType = SamlBindingType.HttpPost;
+                    // begin-snippet: saml-sp-requested-authn-context
+                    opts.RequestedAuthnContextClassRef = "urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport";
+                    opts.RequestedAuthnContextComparison = SamlAuthnContextComparison.Minimum;
+                    // end-snippet
                     opts.AuthnRequestSigningBehavior = AuthnRequestSigningBehavior.Always;
                     opts.SpSigningCertificateBase64 = Convert.ToBase64String(
                         spCertificate.Export(X509ContentType.Pfx));
@@ -53,12 +59,23 @@ public sealed class SamlServiceProviderAuthnRequestPostBindingSigningTests(ITest
                         opts.OutboundSigningAlgorithm = outboundSigningAlgorithm;
                     }
                 });
+                services.AddAuthentication().AddSamlServiceProvider("unconfigured-context", opts =>
+                {
+                    opts.SpEntityId = "https://other-sp.example.com";
+                    opts.IdpEntityId = "https://idp.example.com";
+                    opts.SingleSignOnServiceUrl = "https://idp.example.com/sso";
+                    opts.BindingType = SamlBindingType.HttpPost;
+                });
             },
             app =>
             {
                 app.MapGet("/login", async (HttpContext ctx) =>
                 {
                     await ctx.ChallengeAsync(SamlServiceProviderDefaults.Scheme, new AuthenticationProperties { RedirectUri = "/" });
+                });
+                app.MapGet("/login-unconfigured", async (HttpContext ctx) =>
+                {
+                    await ctx.ChallengeAsync("unconfigured-context");
                 });
             },
             ct);
@@ -82,13 +99,20 @@ public sealed class SamlServiceProviderAuthnRequestPostBindingSigningTests(ITest
 
         using var response = await GetChallengePostFormResponseAsync(host, _ct);
         var (xml, _, _) = await SamlTestHelpers.ExtractSamlPostMessageAsync(response, "SAMLRequest", _ct);
-
         SamlTestHelpers.VerifyPostBindingSignature(
                 xml,
                 spCert,
                 expectedSignatureMethod: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
                 expectedDigestMethod: "http://www.w3.org/2001/04/xmlenc#sha256")
             .ShouldBeTrue();
+
+        SamlTestHelpers.AssertRequestedAuthnContext(XElement.Parse(xml),
+            "urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport", "minimum");
+
+        using var client = host.CreateClient(allowAutoRedirect: false);
+        using var unconfiguredResponse = await client.GetAsync("/login-unconfigured", _ct);
+        var (unconfiguredXml, _, _) = await SamlTestHelpers.ExtractSamlPostMessageAsync(unconfiguredResponse, "SAMLRequest", _ct);
+        XElement.Parse(unconfiguredXml).Elements(SamlTestHelpers.SamlProtocol + "RequestedAuthnContext").ShouldBeEmpty();
     }
 
     [Fact]
@@ -105,7 +129,13 @@ public sealed class SamlServiceProviderAuthnRequestPostBindingSigningTests(ITest
                 provider.AuthnRequestSigningBehavior = AuthnRequestSigningBehavior.Always;
                 provider.SpSigningCertificateBase64 = spCertBase64;
                 provider.BindingType = "post";
-            });
+                provider.RequestedAuthnContextClassRef = "urn:example:stored";
+                provider.RequestedAuthnContextComparison = SamlAuthnContextComparison.Minimum;
+            },
+            additionalSpServices: services => services.Configure<SamlAuthenticationOptions>("saml-idp", opts =>
+            {
+                opts.RequestedAuthnContextClassRef = "urn:example:override";
+            }));
         await fixture.InitializeAsync();
 
         using var client = fixture.SpHost!.CreateClient(allowAutoRedirect: false);
@@ -114,11 +144,28 @@ public sealed class SamlServiceProviderAuthnRequestPostBindingSigningTests(ITest
 
         var (xml, _, _) = await SamlTestHelpers.ExtractSamlPostMessageAsync(response, "SAMLRequest", _ct);
 
+        SamlTestHelpers.AssertRequestedAuthnContext(XElement.Parse(xml), "urn:example:override", "minimum");
         SamlTestHelpers.VerifyPostBindingSignature(
                 xml,
                 spCert,
                 expectedSignatureMethod: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
                 expectedDigestMethod: "http://www.w3.org/2001/04/xmlenc#sha256")
             .ShouldBeTrue();
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task dynamic_provider_without_requested_authn_context_omits_element()
+    {
+        await using var fixture = new SamlDynamicProviderFixture(output,
+            configureSamlProvider: provider => provider.BindingType = "post");
+        await fixture.InitializeAsync();
+
+        using var client = fixture.SpHost!.CreateClient(allowAutoRedirect: false);
+        using var response = await client.GetAsync("/account/login?ReturnUrl=/", _ct);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        var (xml, _, _) = await SamlTestHelpers.ExtractSamlPostMessageAsync(response, "SAMLRequest", _ct);
+        XElement.Parse(xml).Elements(SamlTestHelpers.SamlProtocol + "RequestedAuthnContext").ShouldBeEmpty();
     }
 }

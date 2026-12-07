@@ -53,7 +53,7 @@ public sealed class AttributeValueCollection : IEnumerable<AttributeValue>
                     $"Attribute '{attribute.Code}' is not defined in the schema.", nameof(attributes));
             }
 
-            if (!AttributeTypeMatchesValue(definition, attribute))
+            if (!AttributeValueCompliance.AttributeTypeMatchesValue(definition, attribute))
             {
                 throw new ArgumentException(
                     $"Attribute '{attribute.Code}' has a value of the wrong type.", nameof(attributes));
@@ -83,7 +83,7 @@ public sealed class AttributeValueCollection : IEnumerable<AttributeValue>
                     $"Attribute '{attribute.Code}' is not defined in the schema.", nameof(attribute));
             }
 
-            if (!AttributeTypeMatchesValue(definition, attribute))
+            if (!AttributeValueCompliance.AttributeTypeMatchesValue(definition, attribute))
             {
                 throw new ArgumentException(
                     $"Attribute '{attribute.Code}' has a value of the wrong type.", nameof(attribute));
@@ -250,7 +250,7 @@ public sealed class AttributeValueCollection : IEnumerable<AttributeValue>
         if (_schema != null)
         {
             var errorList = new List<string>();
-            TryCollectComplexErrors(code, value, _schema, errorList);
+            AttributeValueCompliance.TryCollectComplexErrors(code, value, _schema, errorList);
             if (errorList.Count > 0)
             {
                 errors = errorList;
@@ -273,7 +273,7 @@ public sealed class AttributeValueCollection : IEnumerable<AttributeValue>
         if (_schema != null)
         {
             var errorList = new List<string>();
-            TryCollectListErrors(code, value, _schema, errorList);
+            AttributeValueCompliance.TryCollectListErrors(code, value, _schema, errorList);
             if (errorList.Count > 0)
             {
                 errors = errorList;
@@ -287,8 +287,9 @@ public sealed class AttributeValueCollection : IEnumerable<AttributeValue>
     }
 
     /// <summary>
-    ///     Validates the collection against an externally-provided schema and returns errors.
-    ///     Use this when the collection was created without a schema (schema-less creation path)
+    ///     Validates the collection against an externally-provided schema and returns errors: an undefined
+    ///     code, a value of the wrong type, a null value at any level, and any required attribute that is
+    ///     missing. Use this when the collection was created without a schema (schema-less creation path)
     ///     and the schema is resolved at a later stage, e.g. at the admin store boundary.
     /// </summary>
     /// <param name="schema">The schema to validate against.</param>
@@ -298,23 +299,7 @@ public sealed class AttributeValueCollection : IEnumerable<AttributeValue>
     {
         ArgumentNullException.ThrowIfNull(schema);
 
-        var errorList = new List<string>();
-
-        // Check: all attributes in collection are defined in schema with correct types
-        foreach (var attribute in _dict.Values)
-        {
-            if (!schema.AttributeDefinitions.TryGetValue(attribute.Code, out var definition))
-            {
-                errorList.Add($"Attribute '{attribute.Code}' is not defined in the schema.");
-                continue;
-            }
-
-            if (!AttributeTypeMatchesValue(definition, attribute))
-            {
-                var expected = definition.AttributeType is ScalarAttributeType s ? s.DataType.ToString() : definition.AttributeType.GetType().Name;
-                errorList.Add($"Attribute '{attribute.Code}' type mismatch: expected '{expected}'.");
-            }
-        }
+        var errorList = new List<string>(AttributeValueCompliance.GetErrors(schema, _dict.Values));
 
         // Check: all required attributes are present
         foreach (var definition in schema.AttributeDefinitions.Values.Where(d => d.IsRequired))
@@ -397,6 +382,14 @@ public sealed class AttributeValueCollection : IEnumerable<AttributeValue>
     ///     Gets the number of attribute values in the collection.
     /// </summary>
     public int Count => _dict.Count;
+
+    /// <summary>
+    ///     The schema this collection validates against, or <see langword="null"/> for a schema-less
+    ///     collection. Used internally to pass the schema a collection already carries to
+    ///     <see cref="Internal.Storage.EavMapper.ToDsoList"/> without requiring every caller to track it
+    ///     separately.
+    /// </summary>
+    internal IReadOnlyAttributeSchema? Schema => _schema;
 
     /// <summary>
     ///     Removes the attribute value with the specified code.
@@ -499,7 +492,7 @@ public sealed class AttributeValueCollection : IEnumerable<AttributeValue>
     private void ValidateComplexAgainstSchema(AttributeCode code, IReadOnlyDictionary<string, object> value)
     {
         var errorList = new List<string>();
-        TryCollectComplexErrors(code, value, _schema!, errorList);
+        AttributeValueCompliance.TryCollectComplexErrors(code, value, _schema!, errorList);
         if (errorList.Count > 0)
         {
             throw new ArgumentException(string.Join("; ", errorList));
@@ -509,178 +502,10 @@ public sealed class AttributeValueCollection : IEnumerable<AttributeValue>
     private void ValidateListAgainstSchema(AttributeCode code, IReadOnlyList<object> value)
     {
         var errorList = new List<string>();
-        TryCollectListErrors(code, value, _schema!, errorList);
+        AttributeValueCompliance.TryCollectListErrors(code, value, _schema!, errorList);
         if (errorList.Count > 0)
         {
             throw new ArgumentException(string.Join("; ", errorList));
         }
     }
-
-    private static void TryCollectComplexErrors(AttributeCode code, IReadOnlyDictionary<string, object> value, IReadOnlyAttributeSchema schema, List<string> errors)
-    {
-        if (!schema.AttributeDefinitions.TryGetValue(code, out var definition))
-        {
-            errors.Add($"Attribute '{code}' is not defined in the schema.");
-            return;
-        }
-
-        if (definition.AttributeType is not ComplexAttributeType complexType)
-        {
-            errors.Add($"Attribute '{code}' is not a complex type.");
-            return;
-        }
-
-        CollectComplexValueErrors(code, value, complexType, errors);
-    }
-
-    private static void TryCollectListErrors(AttributeCode code, IReadOnlyList<object> value, IReadOnlyAttributeSchema schema, List<string> errors)
-    {
-        if (!schema.AttributeDefinitions.TryGetValue(code, out var definition))
-        {
-            errors.Add($"Attribute '{code}' is not defined in the schema.");
-            return;
-        }
-
-        if (definition.AttributeType is not ListAttributeType listType)
-        {
-            errors.Add($"Attribute '{code}' is not a list type.");
-            return;
-        }
-
-        CollectListValueErrors(code, value, listType, errors);
-    }
-
-    private static void CollectComplexValueErrors(AttributeCode code, IReadOnlyDictionary<string, object> value, ComplexAttributeType complexType, List<string> errors)
-    {
-        foreach (var (key, propValue) in value)
-        {
-            if (!complexType.TryGetProperty(key, out _, out var prop))
-            {
-                errors.Add($"Property '{key}' is not defined in complex attribute '{code}'.");
-                continue;
-            }
-
-            var expectedType = GetExpectedTypeName(prop.Type);
-
-            if (propValue is null)
-            {
-                errors.Add($"Property '{key}' in attribute '{code}' expects type '{expectedType}' but got 'null'.");
-                continue;
-            }
-
-            if (!ValidateValueAgainstType(propValue, prop.Type))
-            {
-                var actualType = propValue.GetType().Name;
-                errors.Add($"Property '{key}' in attribute '{code}' expects type '{expectedType}' but got '{actualType}'.");
-            }
-        }
-    }
-
-    private static void CollectListValueErrors(AttributeCode code, IReadOnlyList<object> value, ListAttributeType listType, List<string> errors)
-    {
-        for (var i = 0; i < value.Count; i++)
-        {
-            var element = value[i];
-
-            if (listType.ElementType is ComplexAttributeType complexElementType)
-            {
-                if (element is null)
-                {
-                    errors.Add($"Element at index {i} in list attribute '{code}' expects type 'Complex' but got 'null'.");
-                }
-                else if (element is IReadOnlyDictionary<string, object> dict)
-                {
-                    var before = errors.Count;
-                    CollectComplexValueErrors(code, dict, complexElementType, errors);
-                    // Prefix element-level context to any errors added
-                    for (var j = before; j < errors.Count; j++)
-                    {
-                        errors[j] = $"Element at index {i}: {errors[j]}";
-                    }
-                }
-                else
-                {
-                    var actualType = element.GetType().Name;
-                    errors.Add($"Element at index {i} in list attribute '{code}' expects type 'Complex' but got '{actualType}'.");
-                }
-            }
-            else if (element is null)
-            {
-                var expectedType = GetExpectedTypeName(listType.ElementType);
-                errors.Add($"Element at index {i} in list attribute '{code}' expects type '{expectedType}' but got 'null'.");
-            }
-            else if (!ValidateValueAgainstType(element, listType.ElementType))
-            {
-                var expectedType = GetExpectedTypeName(listType.ElementType);
-                var actualType = element.GetType().Name;
-                errors.Add($"Element at index {i} in list attribute '{code}' expects type '{expectedType}' but got '{actualType}'.");
-            }
-        }
-    }
-
-    private static string GetExpectedTypeName(AttributeType type) =>
-        type switch
-        {
-            ScalarAttributeType scalar => scalar.DataType.ToString(),
-            ComplexAttributeType => "Complex",
-            ListAttributeType => "List",
-            _ => type.GetType().Name
-        };
-
-    private static bool ValidateValueAgainstType(object value, AttributeType type) =>
-        type switch
-        {
-            ScalarAttributeType scalar => ValidateScalarValue(value, scalar.DataType),
-            ComplexAttributeType complexType => value is IReadOnlyDictionary<string, object> dict && ValidateComplexValue(dict, complexType),
-            ListAttributeType listType => value is IReadOnlyList<object> list && list.All(el => ValidateValueAgainstType(el, listType.ElementType)),
-            _ => false
-        };
-
-    private static bool ValidateComplexValue(IReadOnlyDictionary<string, object> value, ComplexAttributeType complexType)
-    {
-        foreach (var (key, propValue) in value)
-        {
-            if (!complexType.TryGetProperty(key, out _, out var prop))
-            {
-                return false;
-            }
-
-            if (!ValidateValueAgainstType(propValue, prop.Type))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool ValidateScalarValue(object value, ScalarDataType dataType) =>
-        dataType switch
-        {
-            ScalarDataType.Boolean => value is bool,
-            ScalarDataType.Date => value is DateOnly,
-            ScalarDataType.DateTime => value is DateTimeOffset,
-            ScalarDataType.Decimal => value is decimal,
-            ScalarDataType.Integer => value is int,
-            ScalarDataType.String => value is string,
-            _ => false
-        };
-
-    private static bool AttributeTypeMatchesValue(AttributeDefinition definition, AttributeValue attribute) =>
-        definition.AttributeType switch
-        {
-            ScalarAttributeType scalar => scalar.DataType switch
-            {
-                ScalarDataType.Boolean => attribute is AttributeValue<bool>,
-                ScalarDataType.Date => attribute is AttributeValue<DateOnly>,
-                ScalarDataType.DateTime => attribute is AttributeValue<DateTimeOffset>,
-                ScalarDataType.Decimal => attribute is AttributeValue<decimal>,
-                ScalarDataType.Integer => attribute is AttributeValue<int>,
-                ScalarDataType.String => attribute is AttributeValue<string>,
-                _ => false
-            },
-            ComplexAttributeType => attribute is AttributeValue<IReadOnlyDictionary<string, object>>,
-            ListAttributeType => attribute is AttributeValue<IReadOnlyList<object>>,
-            _ => false
-        };
 }

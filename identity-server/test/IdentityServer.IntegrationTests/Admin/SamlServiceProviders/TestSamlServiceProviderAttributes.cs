@@ -18,11 +18,23 @@ internal static class TestSamlServiceProviderAttributes
     public static readonly TypedAttributeDefinition<int> Priority =
         new(AttributeCode.Create("priority"), new ScalarAttributeType(ScalarDataType.Integer));
 
+    public static readonly TypedAttributeDefinition<IReadOnlyDictionary<string, object>> Detail =
+        new(AttributeCode.Create("detail"), new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        }));
+
+    public static readonly TypedAttributeDefinition<IReadOnlyList<object>> Details =
+        new(AttributeCode.Create("details"), new ListAttributeType(new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        })));
+
     public static readonly SchemaConfiguration Schema = new()
     {
         SchemaId = SchemaId.Create("saml-service-provider"),
         DisplayName = "SAML Service Provider",
         Description = "Extended attributes for SAML service providers.",
-        AttributeDefinitions = [Environment, Priority]
+        AttributeDefinitions = [Environment, Priority, Detail, Details]
     };
 }

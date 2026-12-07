@@ -48,6 +48,14 @@ public static class DefaultSamlProviderSchema
     public static readonly TypedAttributeDefinition<string> SpEntityId =
         new(AttributeCode.Create("SpEntityId"), new ScalarAttributeType(ScalarDataType.String));
 
+    /// <summary>The absolute URI of the requested authentication context class.</summary>
+    public static readonly TypedAttributeDefinition<string> RequestedAuthnContextClassRef =
+        new(AttributeCode.Create("RequestedAuthnContextClassRef"), new ScalarAttributeType(ScalarDataType.String));
+
+    /// <summary>The name of the requested authentication context comparison.</summary>
+    public static readonly TypedAttributeDefinition<string> RequestedAuthnContextComparison =
+        new(AttributeCode.Create("RequestedAuthnContextComparison"), new ScalarAttributeType(ScalarDataType.String));
+
     /// <summary>
     /// Whether to allow unsolicited (IdP-initiated) authentication responses.
     /// Stored as <c>"true"</c> or <c>"false"</c>. Defaults to <c>false</c>.
@@ -81,7 +89,7 @@ public static class DefaultSamlProviderSchema
     /// <remarks>
     /// Defined as <c>string</c> (not the enum type) because <see cref="Models.SamlProvider"/> reads this
     /// value from the Properties dictionary by parsing the enum name, and
-    /// <see cref="EavPropertyMapper.ExtractStringProperties"/> must round-trip it as a string.
+    /// <see cref="EavPropertyMapper.ToProperties"/> must round-trip it as a string.
     /// </remarks>
     public static readonly TypedAttributeDefinition<string> AuthnRequestSigningBehavior =
         new(AttributeCode.Create("AuthnRequestSigningBehavior"), new ScalarAttributeType(ScalarDataType.String));
@@ -106,6 +114,8 @@ public static class DefaultSamlProviderSchema
                 NotQueryable(SpSigningCertificatePassword),
                 BindingType,
                 SpEntityId,
+                NotQueryable(RequestedAuthnContextClassRef),
+                RequestedAuthnContextComparison,
                 AllowUnsolicitedAuthnResponse,
                 WantAssertionsSigned,
                 OutboundSigningAlgorithm,

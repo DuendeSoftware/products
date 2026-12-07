@@ -11,7 +11,10 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using Duende.IdentityServer.Configuration;
+using Duende.IdentityServer.IntegrationTests.Common;
 using Duende.IdentityServer.Internal.Saml.Sp;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Duende.IdentityServer.IntegrationTests.Endpoints.Saml.DynamicProvider;
@@ -142,6 +145,114 @@ public class SamlDynamicProviderTests(ITestOutputHelper output)
             "a forged response that was rejected must not use up Alice's assertion, so her own sign-in still completes");
     }
 
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task when_a_response_expired_within_the_clock_skew_is_posted_twice_expect_the_second_post_not_to_sign_in()
+    {
+        await using var fixture = new SamlDynamicProviderFixture(output);
+        await fixture.InitializeAsync();
+        var acsUrl = $"{fixture.SpHost!.Uri()}/federation/saml-idp/Saml2/Acs";
+        var expiredWithinTheClockSkew = DateTime.UtcNow - TokenValidationParameters.DefaultClockSkew / 2;
+        var alicesIdpInitiatedResponse = SignedIdpInitiatedResponse(fixture, acsUrl,
+            issueInstant: expiredWithinTheClockSkew - new SamlOptions().DefaultAssertionLifetime,
+            notOnOrAfter: expiredWithinTheClockSkew);
+
+        using var aliceBrowser = fixture.SpHost.CreateClient(allowAutoRedirect: false);
+        (await PostToAcsAsync(aliceBrowser, acsUrl, alicesIdpInitiatedResponse)).Dispose();
+        var alicesSignIn = await aliceBrowser.GetAsync(SignedInUserPath, _ct);
+        alicesSignIn.StatusCode.ShouldBe(HttpStatusCode.OK,
+            "Alice's first post of a response still inside the clock skew signs her in is a precondition");
+
+        using var attackerBrowser = fixture.SpHost.CreateClient(allowAutoRedirect: false);
+        (await PostToAcsAsync(attackerBrowser, acsUrl, alicesIdpInitiatedResponse)).Dispose();
+
+        var attackersSignIn = await attackerBrowser.GetAsync(SignedInUserPath, _ct);
+        attackersSignIn.StatusCode.ShouldBe(HttpStatusCode.Unauthorized,
+            "a response Alice already used must not sign in a second browser while the service provider still accepts it "
+            + "(for example a copy of her POST from a proxy log, replayed after NotOnOrAfter but inside the clock skew)");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task when_a_response_valid_until_the_last_representable_time_is_posted_expect_sign_in()
+    {
+        await using var fixture = new SamlDynamicProviderFixture(output);
+        await fixture.InitializeAsync();
+        var acsUrl = $"{fixture.SpHost!.Uri()}/federation/saml-idp/Saml2/Acs";
+        var alicesNeverExpiringResponse = SignedIdpInitiatedResponse(fixture, acsUrl,
+            issueInstant: DateTime.UtcNow,
+            notOnOrAfter: DateTime.MaxValue);
+        using var aliceBrowser = fixture.SpHost.CreateClient(allowAutoRedirect: false);
+
+        (await PostToAcsAsync(aliceBrowser, acsUrl, alicesNeverExpiringResponse)).Dispose();
+
+        var alicesSignIn = await aliceBrowser.GetAsync(SignedInUserPath, _ct);
+        alicesSignIn.StatusCode.ShouldBe(HttpStatusCode.OK,
+            "a response the IdP signed as valid until the last time .NET can represent must sign Alice in "
+            + "(for example an IdP that writes 9999-12-31T23:59:59Z to mean the assertion does not expire)");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task when_a_response_used_on_one_server_node_is_posted_to_another_node_expect_no_sign_in()
+    {
+        var distributedCacheSharedByTheNodes = new FakeDistributedCache(TimeProvider.System);
+        await using var fixture = new SamlDynamicProviderFixture(output,
+            additionalSpServices: services => services.AddSingleton<IDistributedCache>(distributedCacheSharedByTheNodes));
+        await fixture.InitializeAsync();
+        var idpUri = fixture.IdpHost!.Uri();
+        var spEntityId = fixture.SpHost!.Uri();
+        await using var otherNode = new SamlDynamicProviderFixture(output,
+            additionalSpServices: services => services.AddSingleton<IDistributedCache>(distributedCacheSharedByTheNodes),
+            configureSamlProvider: provider =>
+            {
+                provider.IdpEntityId = $"{idpUri}/Saml2";
+                provider.SingleSignOnServiceUrl = $"{idpUri}/Saml2/SSO";
+                provider.SpEntityId = spEntityId;
+            });
+        await otherNode.InitializeAsync();
+
+        (await fixture.BrowserClient!.GetAsync($"{idpUri}/auto-login", _ct)).Dispose();
+        using var idpAutoPostForm = await fixture.BrowserClient.GetAsync($"{idpUri}/idp-initiated-sso?sp={Uri.EscapeDataString(spEntityId)}", _ct);
+        var (alicesIdpInitiatedResponse, _, acsUrl) = await SamlTestHelpers.ExtractSamlResponse(idpAutoPostForm, _ct);
+
+        using var alicesSignIn = await PostToAcsAsync(fixture.BrowserClient, acsUrl, alicesIdpInitiatedResponse);
+        alicesSignIn.RequestMessage!.RequestUri!.AbsolutePath.ShouldBe(SignedInUserPath,
+            "Alice signed in on the first node with the IdP's response is a precondition");
+
+        using var attackerBrowser = otherNode.SpHost!.CreateClient(allowAutoRedirect: false);
+        // A load balancer forwards the public host name to whichever node it picks.
+        attackerBrowser.DefaultRequestHeaders.Host = new Uri(spEntityId).Authority;
+
+        (await PostToAcsAsync(attackerBrowser, $"{otherNode.SpHost.Uri()}{new Uri(acsUrl).AbsolutePath}", alicesIdpInitiatedResponse)).Dispose();
+
+        var attackersSignIn = await attackerBrowser.GetAsync(SignedInUserPath, _ct);
+        attackersSignIn.StatusCode.ShouldBe(HttpStatusCode.Unauthorized,
+            "a response that already signed Alice in on one server node must not sign anyone in on another node of the same deployment (for example an attacker who copied it, behind a load balancer)");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task when_a_response_is_posted_while_the_cache_is_unavailable_expect_no_sign_in()
+    {
+        await using var fixture = new SamlDynamicProviderFixture(output,
+            additionalSpServices: services => services.AddSingleton<IDistributedCache, UnavailableDistributedCache>());
+        await fixture.InitializeAsync();
+        var acsUrl = $"{fixture.SpHost!.Uri()}/federation/saml-idp/Saml2/Acs";
+        var now = DateTime.UtcNow;
+        var alicesIdpInitiatedResponse = SignedIdpInitiatedResponse(fixture, acsUrl,
+            issueInstant: now,
+            notOnOrAfter: now + new SamlOptions().DefaultAssertionLifetime);
+        using var aliceBrowser = fixture.SpHost.CreateClient(allowAutoRedirect: false);
+
+        (await PostToAcsAsync(aliceBrowser, acsUrl, alicesIdpInitiatedResponse)).Dispose();
+
+        var alicesSignIn = await aliceBrowser.GetAsync(SignedInUserPath, _ct);
+        alicesSignIn.StatusCode.ShouldBe(HttpStatusCode.Unauthorized,
+            "a response must not sign anyone in when the service provider cannot check whether it was already used "
+            + "(for example while the Redis cache the nodes share is down)");
+    }
+
     private sealed record IdpResponse(string ResponseXml, string RelayState, string AcsUrl);
 
     private async Task<SamlDynamicProviderFixture> CreateFixtureAsync()
@@ -176,14 +287,67 @@ public class SamlDynamicProviderTests(ITestOutputHelper output)
     private static string AnsweringRequest(string idpResponseXml, string authnRequestId) =>
         new Regex("InResponseTo=\"[^\"]*\"").Replace(idpResponseXml, $"InResponseTo=\"{authnRequestId}\"", 1);
 
-    private async Task<HttpResponseMessage> PostToAcsAsync(HttpClient browser, string acsUrl, string responseXml, string relayState)
+    private static string SignedIdpInitiatedResponse(SamlDynamicProviderFixture fixture, string acsUrl, DateTime issueInstant, DateTime notOnOrAfter)
     {
-        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+        var idpEntityId = $"{fixture.IdpHost!.Uri()}/Saml2";
+        var response = XmlHelpers.XmlDocumentFromString($"""
+                <samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"
+                                ID="_{Guid.NewGuid():N}" Version="2.0" IssueInstant="{issueInstant:yyyy-MM-ddTHH:mm:ssZ}"
+                                Destination="{acsUrl}">
+                  <saml:Issuer>{idpEntityId}</saml:Issuer>
+                  <samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success" /></samlp:Status>
+                  <saml:Assertion ID="_{Guid.NewGuid():N}" Version="2.0" IssueInstant="{issueInstant:yyyy-MM-ddTHH:mm:ssZ}">
+                    <saml:Issuer>{idpEntityId}</saml:Issuer>
+                    <saml:Subject>
+                      <saml:NameID>alice</saml:NameID>
+                      <saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">
+                        <saml:SubjectConfirmationData Recipient="{acsUrl}" NotOnOrAfter="{notOnOrAfter:yyyy-MM-ddTHH:mm:ssZ}" />
+                      </saml:SubjectConfirmation>
+                    </saml:Subject>
+                    <saml:Conditions NotBefore="{issueInstant:yyyy-MM-ddTHH:mm:ssZ}" NotOnOrAfter="{notOnOrAfter:yyyy-MM-ddTHH:mm:ssZ}">
+                      <saml:AudienceRestriction><saml:Audience>{fixture.SpHost!.Uri()}</saml:Audience></saml:AudienceRestriction>
+                    </saml:Conditions>
+                    <saml:AuthnStatement AuthnInstant="{issueInstant:yyyy-MM-ddTHH:mm:ssZ}">
+                      <saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:Password</saml:AuthnContextClassRef></saml:AuthnContext>
+                    </saml:AuthnStatement>
+                  </saml:Assertion>
+                </samlp:Response>
+                """);
+        using var idpSigningCertificate = X509CertificateLoader.LoadPkcs12(Convert.FromBase64String(SamlFixture.StableSigningCert), null);
+        ((XmlElement)response.GetElementsByTagName("Assertion", "urn:oasis:names:tc:SAML:2.0:assertion")[0]!).Sign(idpSigningCertificate, false);
+        return response.OuterXml;
+    }
+
+    private async Task<HttpResponseMessage> PostToAcsAsync(HttpClient browser, string acsUrl, string responseXml, string? relayState = null)
+    {
+        var fields = new Dictionary<string, string> { ["SAMLResponse"] = SamlTestHelpers.ConvertToBase64Encoded(responseXml) };
+        if (relayState != null)
         {
-            ["SAMLResponse"] = SamlTestHelpers.ConvertToBase64Encoded(responseXml),
-            ["RelayState"] = relayState
-        });
+            fields["RelayState"] = relayState;
+        }
+        using var form = new FormUrlEncodedContent(fields);
 
         return await browser.PostAsync(acsUrl, form, _ct);
+    }
+
+    private sealed class UnavailableDistributedCache : IDistributedCache
+    {
+        private static InvalidOperationException Unavailable() => new("The distributed cache is unavailable.");
+
+        public byte[]? Get(string key) => throw Unavailable();
+
+        public Task<byte[]?> GetAsync(string key, Ct token = default) => throw Unavailable();
+
+        public void Set(string key, byte[] value, DistributedCacheEntryOptions options) => throw Unavailable();
+
+        public Task SetAsync(string key, byte[] value, DistributedCacheEntryOptions options, Ct token = default) => throw Unavailable();
+
+        public void Remove(string key) => throw Unavailable();
+
+        public Task RemoveAsync(string key, Ct token = default) => throw Unavailable();
+
+        public void Refresh(string key) => throw Unavailable();
+
+        public Task RefreshAsync(string key, Ct token = default) => throw Unavailable();
     }
 }

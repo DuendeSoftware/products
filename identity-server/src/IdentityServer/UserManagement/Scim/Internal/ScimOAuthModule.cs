@@ -78,6 +78,10 @@ internal sealed class ScimOAuthModule
             options.TokenValidationParameters.ValidateLifetime = true;
             options.TokenValidationParameters.RequireExpirationTime = true;
 
+            // Marks identities from a token this scheme validated, so a rejected SCIM request can tell
+            // them apart from a sign-in by another scheme (including one ForwardAuthenticate points to)
+            options.TokenValidationParameters.AuthenticationType = ScimConstants.AuthenticationScheme;
+
             // When SCIM validates in-process (ConfigurationManager is the local-issuer manager,
             // set by ScimLocalIssuerJwtBearerConfigureOptions, another Configure step that already ran)
             // an id_token from the same space can also match the issuer and signing keys. Its audience

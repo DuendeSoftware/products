@@ -3,6 +3,7 @@
 
 using System.Net;
 using Duende.IdentityServer.DataExtensions;
+using Duende.Spaces.Internal;
 using Duende.Storage.Internal;
 using Duende.Storage.Schema;
 using Duende.Storage.Sqlite;
@@ -10,6 +11,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 
 namespace Duende.Spaces;
 
@@ -183,14 +186,31 @@ public sealed class SpaceStoreExtendedPropertiesTests
         return acmeSpaceCreation.Id!;
     }
 
-    private async Task<WebApplication> StartNodeAsync(string databaseName, HybridCache? sharedCache, SchemaConfiguration spaceSchema)
+    private sealed class MutableSchemaStore(SchemaConfiguration initial) : ISchemaStore
+    {
+        private IReadOnlyAttributeSchema _schema = new InMemorySchemaStore([initial]).GetAsync(initial.SchemaId, default).Result;
+
+        public void Replace(SchemaConfiguration schema) =>
+            _schema = new InMemorySchemaStore([schema]).GetAsync(schema.SchemaId, default).Result;
+
+        public Task<IReadOnlyAttributeSchema> GetAsync(SchemaId schemaId, Ct ct) => Task.FromResult(_schema);
+    }
+
+    private async Task<WebApplication> StartNodeAsync(
+        string databaseName, HybridCache? sharedCache, SchemaConfiguration spaceSchema, FakeLogCollector? logs = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddIdentityServerBuilder().AddSpaces(_ => { });
         TestSpacesLicense.RegisterEntitled(builder.Services);
         builder.Services.AddStorageInternal(storage => storage.AddSqliteInMemory(databaseName));
-        builder.Services.AddSingleton<ISchemaStore>(new InMemorySchemaStore([spaceSchema]));
+        builder.Services.AddSingleton<MutableSchemaStore>(new MutableSchemaStore(spaceSchema));
+        builder.Services.AddSingleton<ISchemaStore>(sp => sp.GetRequiredService<MutableSchemaStore>());
+        if (logs is not null)
+        {
+            builder.Services.AddLogging(logging => logging.AddProvider(new FakeLoggerProvider(logs)));
+        }
+
         if (sharedCache is not null)
         {
             builder.Services.AddKeyedSingleton(SpacesServiceProviderKeys.SpacesCache, sharedCache);
@@ -204,5 +224,71 @@ public sealed class SpaceStoreExtendedPropertiesTests
 
         await node.StartAsync(_ct);
         return node;
+    }
+
+    private static List<FakeLogRecord> SkippedWarnings(FakeLogCollector logs) =>
+        [.. logs.GetSnapshot().Where(r => r.Level == LogLevel.Warning && r.Id.Name == "StoredAttributeValuesSkipped")];
+
+    [Fact]
+    public async Task when_a_drifted_space_is_resolved_twice_through_try_get_space_expect_one_warning_until_the_cache_entry_is_busted()
+    {
+        var logs = FakeLogCollector.Create(new FakeLogCollectorOptions());
+        await using var node = await StartNodeAsync(
+            databaseName: NewDatabaseName(),
+            sharedCache: null,
+            spaceSchema: SpaceSchema(seatsDataType: ScalarDataType.Integer),
+            logs: logs);
+        var acmeSpaceId = await CreateAcmeSpaceAsync(node);
+
+        // Drop the "seats" attribute from the schema after creation, so the stored value no longer
+        // complies and is skipped on every read through the shared reader.
+        node.Services.GetRequiredService<MutableSchemaStore>().Replace(SpaceSchema(seatsDataType: null));
+
+        var spaceStore = node.Services.GetRequiredService<ISpaceStore>();
+        await spaceStore.TryGetSpace(acmeSpaceId, _ct);
+        await spaceStore.TryGetSpace(acmeSpaceId, _ct);
+
+        SkippedWarnings(logs).Count.ShouldBe(1);
+
+        // Evict the cache entry directly: an admin write would also read the space through the admin
+        // path, which logs the same warning and would mask whether the lookup refilled the cache.
+        await node.Services.GetRequiredKeyedService<HybridCache>(SpacesServiceProviderKeys.SpacesCache)
+            .RemoveAsync(SpaceCacheKeys.ForSpaceId(acmeSpaceId), _ct);
+
+        SkippedWarnings(logs).Count.ShouldBe(1);
+
+        await spaceStore.TryGetSpace(acmeSpaceId, _ct);
+
+        SkippedWarnings(logs).Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task when_a_drifted_space_is_resolved_twice_through_try_get_space_by_pool_id_expect_one_warning_until_the_cache_entry_is_busted()
+    {
+        var logs = FakeLogCollector.Create(new FakeLogCollectorOptions());
+        await using var node = await StartNodeAsync(
+            databaseName: NewDatabaseName(),
+            sharedCache: null,
+            spaceSchema: SpaceSchema(seatsDataType: ScalarDataType.Integer),
+            logs: logs);
+        var acmeSpaceId = await CreateAcmeSpaceAsync(node);
+        var adminSpace = (await node.Services.GetRequiredService<ISpaceAdmin>().GetAsync(acmeSpaceId, _ct)).Item!;
+
+        node.Services.GetRequiredService<MutableSchemaStore>().Replace(SpaceSchema(seatsDataType: null));
+
+        var spaceStore = node.Services.GetRequiredService<ISpaceStore>();
+        await spaceStore.TryGetSpaceByPoolId(adminSpace.PoolId, _ct);
+        await spaceStore.TryGetSpaceByPoolId(adminSpace.PoolId, _ct);
+
+        SkippedWarnings(logs).Count.ShouldBe(1);
+
+        await node.Services.GetRequiredKeyedService<HybridCache>(SpacesServiceProviderKeys.SpacesCache)
+            .RemoveAsync(SpaceCacheKeys.ForPoolId(adminSpace.PoolId), _ct);
+
+        SkippedWarnings(logs).Count.ShouldBe(1);
+
+        await spaceStore.TryGetSpaceByPoolId(adminSpace.PoolId, _ct);
+
+        SkippedWarnings(logs).Count.ShouldBe(2);
     }
 }

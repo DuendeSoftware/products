@@ -280,7 +280,7 @@ public static class IdentityServerBuilderExtensionsCore
                 return jsonResolver;
             });
 
-            builder.Services.TryAddSingleton(sp =>
+            FallbackV2LicenseRegistration.AddOrReplaceFallback(builder.Services, sp =>
             {
                 var logger = sp.GetRequiredService<ILogger<V2LicenseAccessor>>();
                 var options = sp.GetRequiredService<IOptions<IdentityServerOptions>>().Value;
@@ -307,11 +307,16 @@ public static class IdentityServerBuilderExtensionsCore
 
             builder.Services.TryAddSingleton<LicenseValidator>();
             builder.Services.TryAddSingleton<IdentityServerLicenseValidator>();
-            builder.Services.AddSingleton<LicenseUsageTracker>();
+            // TryAdd: AddUserManagement/AddSpaces also register this (and may run before or after this method),
+            // so exactly one descriptor must exist regardless of registration order.
+            builder.Services.TryAddSingleton<LicenseUsageTracker>();
 
             builder.Services.AddSingleton<IDiagnosticEntry, AssemblyInfoDiagnosticEntry>();
             builder.Services.AddSingleton<IDiagnosticEntry, AuthSchemeInfoDiagnosticEntry>();
-            builder.Services.AddSingleton(new ServiceCollectionAccessor(builder.Services));
+            // TryAdd: AddUserManagement/AddSpaces also register these, and registration order between
+            // AddIdentityServer and those extensions is not guaranteed.
+            builder.Services.TryAddSingleton(new ServiceCollectionAccessor(builder.Services));
+            builder.Services.TryAddSingleton<ServiceRegistrationInspector>();
             builder.Services.AddSingleton<IDiagnosticEntry, RegisteredImplementationsDiagnosticEntry>();
             builder.Services.AddSingleton<IDiagnosticEntry, IdentityServerOptionsDiagnosticEntry>();
             builder.Services.AddSingleton<IDiagnosticEntry, DataProtectionDiagnosticEntry>();
@@ -323,11 +328,13 @@ public static class IdentityServerBuilderExtensionsCore
             builder.Services.AddSingleton<IDiagnosticEntry, ClientInfoDiagnosticEntry>();
             builder.Services.AddSingleton<ResourceLoadedTracker>();
             builder.Services.AddSingleton<IDiagnosticEntry, ResourceInfoDiagnosticEntry>();
+            builder.Services.AddSingleton<IDiagnosticEntry>(serviceProvider => new StorageDiagnosticEntry(serviceProvider));
             builder.Services.AddSingleton<DiagnosticSummary>();
             builder.Services.AddSingleton(serviceProvider => new DiagnosticDataService(
                 serviceProvider.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime,
                 serviceProvider.GetServices<IDiagnosticEntry>(),
-                serviceProvider.GetRequiredService<TimeProvider>()));
+                serviceProvider.GetRequiredService<TimeProvider>(),
+                serviceProvider.GetRequiredService<ILogger<DiagnosticDataService>>()));
             builder.Services.AddHostedService<DiagnosticHostedService>();
 
             return builder;

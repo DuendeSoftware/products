@@ -69,6 +69,8 @@ internal sealed class ConfigureSaml2OptionsFromServiceProvider : IConfigureNamed
         }
 
         options.SPOptions.WantAssertionsSigned = spOptions.WantAssertionsSigned;
+        options.SPOptions.RequestedAuthnContext = RequestedAuthnContextMapper.Map(
+            spOptions.RequestedAuthnContextClassRef, spOptions.RequestedAuthnContextComparison, _scheme);
 
         if (!string.IsNullOrWhiteSpace(spOptions.IdpInitiatedCallbackUrl))
         {

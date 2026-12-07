@@ -83,6 +83,11 @@ internal static partial class Log
     internal static partial void UserIsNotAuthenticated(this ILogger logger, LogLevel logLevel);
 
     [LoggerMessage(
+        EventName = nameof(UserIsNotActive),
+        Message = "User is not active")]
+    internal static partial void UserIsNotActive(this ILogger logger, LogLevel logLevel);
+
+    [LoggerMessage(
         EventName = nameof(ResourceResolutionFailed),
         Level = LogLevel.Error,
         Message = $"Resource resolution failed for service provider '{{{LogParameters.SpEntityId}}}': {{{LogParameters.Error}}}")]

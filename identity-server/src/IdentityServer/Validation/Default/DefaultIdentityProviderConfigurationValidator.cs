@@ -4,6 +4,7 @@
 
 using System.Security.Cryptography.X509Certificates;
 using Duende.IdentityServer.Configuration;
+using Duende.IdentityServer.Internal.Saml.Sp;
 using Duende.IdentityServer.Models;
 
 namespace Duende.IdentityServer.Validation;
@@ -100,6 +101,16 @@ public class DefaultIdentityProviderConfigurationValidator : IIdentityProviderCo
     /// </summary>
     protected virtual Task ValidateSamlProviderAsync(IdentityProviderConfigurationValidationContext<SamlProvider> context)
     {
+        var provider = context.IdentityProvider;
+        if (RequestedAuthnContextMapper.Validate(
+                provider.RequestedAuthnContextClassRef,
+                provider.RequestedAuthnContextComparison?.ToString(),
+                provider.Scheme) is { } error)
+        {
+            context.SetError(error);
+            return Task.CompletedTask;
+        }
+
         if (string.IsNullOrWhiteSpace(context.IdentityProvider.IdpEntityId))
         {
             context.SetError("IdpEntityId is missing.");

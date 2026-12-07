@@ -5,10 +5,12 @@ using System.Net;
 using Duende.IdentityServer.Internal.Saml.Sp.Commands;
 using Duende.IdentityServer.Internal.Saml.Sp.Metadata;
 using Duende.IdentityServer.Licensing;
+using Duende.IdentityServer.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Extensions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace Duende.IdentityServer.Internal.Saml.Sp.AspNetCore
@@ -137,6 +139,7 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.AspNetCore
                     options.SPOptions.ModulePath.Length).TrimStart('/');
 
                 var requestData = context.ToHttpRequestData(options.CookieManager, dataProtector.Unprotect);
+                requestData.ReplayCache = context.RequestServices.GetRequiredService<IReplayCache>();
                 var command = CommandFactory.GetCommand(commandName);
                 if (command is LogoutCommand)
                 {
@@ -145,7 +148,7 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.AspNetCore
                     requestData.SchemeName = _schemeName;
                 }
 
-                var commandResult = command.Run(requestData, options, _timeProvider);
+                var commandResult = await command.RunAsync(requestData, options, _timeProvider, context.RequestAborted);
 
                 await commandResult.Apply(
                     context, dataProtector, options.CookieManager, options.SignInScheme, options.SignOutScheme, emitSameSiteNone, _schemeName, requestData.RelayState, options.SPOptions.MaxRelayStateLength);

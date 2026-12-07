@@ -52,6 +52,47 @@ public sealed class ScimReplaceUserEndpointTests(ITestOutputHelper output, WebSe
     }
 
     [Fact]
+    public async Task Replace_user_with_a_null_sub_attribute_and_a_null_list_element_succeeds_and_leaves_them_absent()
+    {
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterScimUserSchemaAsync();
+        var (createResponse, createBody) = await Fixture.Client.CreateUserAsync(
+            "erin",
+            new
+            {
+                name = new { givenName = "Erin", familyName = "Original" },
+                emails = new[] { new { value = "erin@old.example.com", type = "home" } }
+            });
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimHttpClient.GetUserId(createBody);
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["schemas"] = new[] { ScimHttpClient.UserSchemaUrn },
+            ["userName"] = "erin",
+            ["name"] = new Dictionary<string, object?> { ["givenName"] = "Erin", ["familyName"] = null },
+            ["emails"] = new object?[]
+            {
+                new Dictionary<string, object?> { ["value"] = "erin@example.com", ["type"] = null },
+                null
+            }
+        };
+
+        using var response = await Fixture.Client.PutAsync(
+            $"{ScimHttpClient.UsersRoute}/{id}", ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("name").TryGetProperty("familyName", out _).ShouldBeFalse();
+        var emails = body.RootElement.GetProperty("emails").EnumerateArray().ToList();
+        emails.ShouldHaveSingleItem().TryGetProperty("type", out _).ShouldBeFalse();
+
+        using var getResponse = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+        using var stored = await JsonDocument.ParseAsync(await getResponse.Content.ReadAsStreamAsync());
+        stored.RootElement.GetProperty("name").TryGetProperty("familyName", out _).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task Replace_user_returns_200_with_updated_resource()
     {
         await Fixture.InitializeAsync();

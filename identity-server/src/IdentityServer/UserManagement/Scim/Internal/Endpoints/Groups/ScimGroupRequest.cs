@@ -22,6 +22,9 @@ internal sealed record ScimGroupRequest
 
     [JsonPropertyName(ScimConstants.Attributes.Members)]
     public IReadOnlyList<ScimGroupMemberRequest>? Members { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalAttributes { get; init; }
 }
 
 /// <summary>Represents a member entry in a SCIM Group create/replace request.</summary>
@@ -30,4 +33,7 @@ internal sealed record ScimGroupMemberRequest
     /// <summary>The subject ID (value) of the member to add.</summary>
     [JsonPropertyName(ScimConstants.Attributes.Value)]
     public string? Value { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalAttributes { get; init; }
 }

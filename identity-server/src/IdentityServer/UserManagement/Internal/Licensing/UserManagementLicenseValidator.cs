@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using Duende.IdentityServer.Licensing.V2;
 using Duende.Private.Licencing.V2;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -19,37 +20,86 @@ namespace Duende.UserManagement.Internal.Licensing;
 /// </remarks>
 internal sealed class UserManagementLicenseValidator(
     LicenseValidator validator,
+    LicenseUsageTracker usageTracker,
     IServiceScopeFactory scopeFactory,
     TimeProvider timeProvider,
     ILogger<UserManagementLicenseValidator> logger) : IDisposable, IAsyncDisposable
 {
-    internal bool ValidateProfiles() => validator.ValidateFeature(SkuIds.UM_002);
+    internal bool ValidateProfiles()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_002);
+        return validator.ValidateFeature(SkuIds.UM_002);
+    }
 
-    internal bool ValidateRolesAndGroups() => validator.ValidateFeature(SkuIds.UM_003);
+    internal bool ValidateRolesAndGroups()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_003);
+        return validator.ValidateFeature(SkuIds.UM_003);
+    }
 
-    internal bool ValidateOtp() => validator.ValidateFeature(SkuIds.UM_004);
+    internal bool ValidateOtp()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_004);
+        return validator.ValidateFeature(SkuIds.UM_004);
+    }
 
-    internal bool ValidateTotp() => validator.ValidateFeature(SkuIds.UM_005);
+    internal bool ValidateTotp()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_005);
+        return validator.ValidateFeature(SkuIds.UM_005);
+    }
 
-    internal bool ValidatePasskey() => validator.ValidateFeature(SkuIds.UM_006);
+    internal bool ValidatePasskey()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_006);
+        return validator.ValidateFeature(SkuIds.UM_006);
+    }
 
-    internal bool ValidateRecoveryCode() => validator.ValidateFeature(SkuIds.UM_007);
+    internal bool ValidateRecoveryCode()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_007);
+        return validator.ValidateFeature(SkuIds.UM_007);
+    }
 
-    internal bool ValidatePassword() => validator.ValidateFeature(SkuIds.UM_008);
+    internal bool ValidatePassword()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_008);
+        return validator.ValidateFeature(SkuIds.UM_008);
+    }
 
     // TODO: UM-009 (Account Lockout) - deferred. Injection point is DefaultAuthenticationAttemptPolicy.EvaluateAsync
     //       but the relationship with UM-016 (Per-space Policies) needs clarification.
     internal bool ValidateAccountLockout() => validator.ValidateFeature(SkuIds.UM_009);
 
-    internal bool ValidateExternalIdpLinking() => validator.ValidateFeature(SkuIds.UM_010);
+    internal bool ValidateExternalIdpLinking()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_010);
+        return validator.ValidateFeature(SkuIds.UM_010);
+    }
 
-    internal bool ValidateSelfService() => validator.ValidateFeature(SkuIds.UM_011);
+    internal bool ValidateSelfService()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_011);
+        return validator.ValidateFeature(SkuIds.UM_011);
+    }
 
-    internal bool ValidateAdministration() => validator.ValidateFeature(SkuIds.UM_012);
+    internal bool ValidateAdministration()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_012);
+        return validator.ValidateFeature(SkuIds.UM_012);
+    }
 
-    internal bool ValidateRegistration() => validator.ValidateFeature(SkuIds.UM_013);
+    internal bool ValidateRegistration()
+    {
+        usageTracker.FeatureUsed(SkuIds.UM_013);
+        return validator.ValidateFeature(SkuIds.UM_013);
+    }
 
-    internal bool ValidateInboundScim() => validator.ValidateFeature(SkuIds.PLT_013);
+    internal bool ValidateInboundScim()
+    {
+        usageTracker.FeatureUsed(SkuIds.PLT_013);
+        return validator.ValidateFeature(SkuIds.PLT_013);
+    }
 
     // TODO: UM-014 (User Events) - deferred. We need to establish when this needs to be included.
     internal bool ValidateUserEvents() => validator.ValidateFeature(SkuIds.UM_014);
@@ -155,6 +205,7 @@ internal sealed class UserManagementLicenseValidator(
             count = await scope.ServiceProvider.GetRequiredService<IUserCountProvider>()
                 .GetUserCountAsync(ct);
 
+            usageTracker.RecordUserCount(count);
             validator.ValidateQuantized(SkuIds.UM_001, (int)Math.Min(count, int.MaxValue));
         }
 #pragma warning disable CA1031 // Licence enforcement is soft; a failed count must never fail user operations.

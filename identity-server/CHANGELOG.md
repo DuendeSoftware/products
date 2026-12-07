@@ -28,6 +28,13 @@
   - User POST and PUT return 400 `invalidValue` when a top-level attribute name has whitespace. Previously such a name was trimmed, so a padded `password` was stored as a plaintext profile attribute when the profile schema defined one; padded reserved names such as `groups` were ignored.
 
 ## Enhancements
+- The diagnostic summary now reports User Management, Spaces and Storage usage when those products are configured, and is resilient to a failing section (#4118)
+  - A `UserManagement` section lists the licensed features used, the last known user count, the effective authentication/SCIM configuration, and any replaced service, when `AddUserManagement` is called.
+  - A `Spaces` section lists whether Spaces is used, the last known active space count, the effective `SpacesOptions`, and a replaced `ISpaceStore`, when `AddSpaces` is called.
+  - A `Storage` section lists each configured Duende Storage instance's id, engine, engine version and data categories, when a storage instance is configured.
+  - The existing `LicenseUsageSummary` section gains `FeatureSkusUsed` and `EntitledSkuIds` arrays alongside its existing name-only arrays, and now also includes User Management and Spaces feature names in `FeaturesUsed`.
+  - None of the sections report user or space identifiers, e-mail addresses, profile values, SMTP settings, SCIM OAuth settings, connection strings, or exception messages. A section that fails to write is logged and skipped; the rest of the summary is still written, and the failed section's type name is listed under `FailedDiagnosticEntries`.
+  - `RegisteredImplementationsDiagnosticEntry` no longer reports the built-in `UserManagementProfileService` as a replaced `IProfileService`.
 - SCIM Users and Groups list/`.search` endpoints support RFC 9865 cursor pagination, alongside index pagination (#4712)
   - A cursor-mode `count` of zero, or negative (RFC 9865 §2 treats a negative count as 0), returns `totalResults` for the filter with no resources, instead of the `invalidCount` error used previously — the one case where a cursor response carries a total.
   - Index-mode `count` for Users is now clamped to the lower of `ScimOptions.MaxResults` and 200, matching Groups; previously Users ignored `MaxResults` and used a hard 200.

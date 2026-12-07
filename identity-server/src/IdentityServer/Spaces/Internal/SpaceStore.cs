@@ -97,7 +97,15 @@ internal sealed class SpaceStore(
         var cacheKey = SpaceCacheKeys.ForSpaceId(spaceId);
 
         var dso = await cache.GetOrCreateAsync(cacheKey, (spaceId, spaceRepository), static async (state, token) =>
-            await state.spaceRepository.GetDsoByIdAsync(state.spaceId, token), CacheEntryOptions, cancellationToken: ct);
+        {
+            var space = await state.spaceRepository.GetDsoByIdAsync(state.spaceId, token);
+            if (space is not null)
+            {
+                await state.spaceRepository.ReportStoredAttributesAsync(space, token);
+            }
+
+            return space;
+        }, CacheEntryOptions, cancellationToken: ct);
 
         if (dso is not { Enabled: true })
         {
@@ -115,7 +123,15 @@ internal sealed class SpaceStore(
         var cacheKey = SpaceCacheKeys.ForPoolId(poolId);
 
         var dso = await cache.GetOrCreateAsync(cacheKey, (poolId, spaceRepository), static async (state, token) =>
-            await state.spaceRepository.GetDsoByPoolIdAsync(state.poolId, token), CacheEntryOptions, cancellationToken: ct);
+        {
+            var space = await state.spaceRepository.GetDsoByPoolIdAsync(state.poolId, token);
+            if (space is not null)
+            {
+                await state.spaceRepository.ReportStoredAttributesAsync(space, token);
+            }
+
+            return space;
+        }, CacheEntryOptions, cancellationToken: ct);
 
         if (dso is not { Enabled: true })
         {

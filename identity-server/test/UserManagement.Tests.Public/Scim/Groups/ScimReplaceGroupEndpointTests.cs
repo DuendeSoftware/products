@@ -186,6 +186,42 @@ public sealed class ScimReplaceGroupEndpointTests(ITestOutputHelper output, WebS
         (await userRepository.GetCountAsync(ct)).ShouldBe(3, "each member has exactly one user record");
     }
 
+    [Theory]
+    [InlineData("\"bogus\":\"y\"", false)]
+    [InlineData("\"bogus\":null", false)]
+    [InlineData("\"bogus\":\"y\"", true)]
+    [InlineData("\"bogus\":null", true)]
+    public async Task Replace_group_with_an_attribute_or_member_sub_attribute_not_in_the_schema_returns_400_invalidValue_and_leaves_group_unchanged(
+        string extraJson, bool inMember)
+    {
+        await Fixture.InitializeAsync();
+
+        var existingMemberId = await Fixture.CreateUserAsync("replace-unknown-existing-member");
+        var newMemberId = await Fixture.CreateUserAsync("replace-unknown-new-member");
+        var (createResponse, createBody) = await Fixture.GroupClient.CreateGroupAsync(
+            "ReplaceUnknownAttr", [existingMemberId]);
+        createResponse.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var id = ScimGroupHttpClient.GetGroupId(createBody);
+
+        var json = inMember
+            ? $$"""{"schemas":["{{ScimGroupHttpClient.GroupSchemaUrn}}"],"displayName":"ReplaceUnknownAttrRenamed","members":[{"value":"{{newMemberId}}",{{extraJson}}}]}"""
+            : $$"""{"schemas":["{{ScimGroupHttpClient.GroupSchemaUrn}}"],"displayName":"ReplaceUnknownAttrRenamed","members":[{"value":"{{newMemberId}}"}],{{extraJson}}}""";
+        var response = await Fixture.GroupClient.PutAsync(
+            $"{ScimGroupHttpClient.GroupsRoute}/{id}",
+            new StringContent(json, System.Text.Encoding.UTF8, ScimGroupHttpClient.ScimContentType));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        body.RootElement.GetProperty("scimType").GetString().ShouldBe("invalidValue");
+
+        var getResponse = await Fixture.GroupClient.GetAsync($"{ScimGroupHttpClient.GroupsRoute}/{id}");
+        using var stored = await JsonDocument.ParseAsync(await getResponse.Content.ReadAsStreamAsync());
+        stored.RootElement.GetProperty("displayName").GetString().ShouldBe("ReplaceUnknownAttr");
+        var members = stored.RootElement.GetProperty("members").EnumerateArray().ToList();
+        members.Count.ShouldBe(1);
+        members[0].GetProperty("value").GetString().ShouldBe(existingMemberId);
+    }
+
     public async ValueTask DisposeAsync()
     {
         await Fixture.DisposeAsync();

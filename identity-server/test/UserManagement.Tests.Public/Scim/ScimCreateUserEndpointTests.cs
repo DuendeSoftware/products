@@ -368,6 +368,72 @@ public sealed class ScimCreateUserEndpointTests(ITestOutputHelper output, WebSer
     }
 
     [Fact]
+    public async Task Create_user_with_a_null_sub_attribute_and_a_null_list_element_succeeds_and_leaves_them_absent()
+    {
+        await Fixture.InitializeAsync();
+        await Fixture.RegisterScimUserSchemaAsync();
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["schemas"] = new[] { ScimHttpClient.UserSchemaUrn },
+            ["userName"] = "dana",
+            ["name"] = new Dictionary<string, object?> { ["givenName"] = "Dana", ["familyName"] = null },
+            ["emails"] = new object?[]
+            {
+                new Dictionary<string, object?> { ["value"] = "dana@example.com", ["type"] = null },
+                null
+            }
+        };
+
+        using var response = await Fixture.Client.PostAsync(ScimHttpClient.UsersRoute, ScimHttpClient.ScimJsonContent(payload));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Created);
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        var name = body.RootElement.GetProperty("name");
+        name.GetProperty("givenName").GetString().ShouldBe("Dana");
+        name.TryGetProperty("familyName", out _).ShouldBeFalse();
+        var emails = body.RootElement.GetProperty("emails").EnumerateArray().ToList();
+        emails.ShouldHaveSingleItem();
+        emails[0].GetProperty("value").GetString().ShouldBe("dana@example.com");
+        emails[0].TryGetProperty("type", out _).ShouldBeFalse();
+
+        var id = body.RootElement.GetProperty("id").GetString()!;
+        using var getResponse = await Fixture.Client.GetAsync($"{ScimHttpClient.UsersRoute}/{id}");
+        getResponse.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var getBody = await JsonDocument.ParseAsync(await getResponse.Content.ReadAsStreamAsync());
+        getBody.RootElement.GetProperty("name").TryGetProperty("familyName", out _).ShouldBeFalse();
+        getBody.RootElement.GetProperty("emails").EnumerateArray().ShouldHaveSingleItem()
+            .TryGetProperty("type", out _).ShouldBeFalse();
+
+        var stored = await Fixture.ReadStoredProfileAttributesAsync(UserSubjectId.Create(id));
+        foreach (var (_, value) in stored)
+        {
+            AssertNoJsonNull(value);
+        }
+    }
+
+    private static void AssertNoJsonNull(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Null:
+                throw new InvalidOperationException("A stored attribute value contained a JSON null.");
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    AssertNoJsonNull(property.Value);
+                }
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    AssertNoJsonNull(item);
+                }
+                break;
+        }
+    }
+
+    [Fact]
     public async Task Create_user_with_full_rfc7643_schema()
     {
         await Fixture.InitializeAsync();

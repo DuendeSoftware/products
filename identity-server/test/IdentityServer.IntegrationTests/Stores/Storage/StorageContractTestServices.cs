@@ -25,10 +25,16 @@ internal static class StorageContractTestServices
     /// <param name="dbName">The name of the shared-cache in-memory SQLite database.</param>
     /// <param name="addStorage">Selects the IdentityServer data to store, e.g. <c>b => b.AddConfigurationStorage()</c>.</param>
     /// <param name="configureServices">Optional test-specific service overrides.</param>
+    /// <param name="schemas">
+    /// Data extension schemas to register (<c>AddInMemoryDataExtensionSchemas</c>). Defaults to none: a
+    /// runtime store's <c>Properties</c> only exposes attributes a schema defines (Decision 13), so a test
+    /// that seeds <c>Properties</c> and expects them back must register a schema that defines those codes.
+    /// </param>
     public static async Task<ServiceProvider> CreateAsync(
         string dbName,
         Action<IIdentityServerBuilder> addStorage,
-        Action<IServiceCollection>? configureServices = null)
+        Action<IServiceCollection>? configureServices = null,
+        IReadOnlyList<Duende.IdentityServer.DataExtensions.SchemaConfiguration>? schemas = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -37,6 +43,7 @@ internal static class StorageContractTestServices
             .AddStorage(storage => storage.AddSqlite(opt =>
                 opt.ConnectionString = $"Data Source={dbName};Mode=Memory;Cache=Shared"));
         addStorage(builder);
+        builder.AddInMemoryDataExtensionSchemas(schemas ?? []);
 
         configureServices?.Invoke(services);
 

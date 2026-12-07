@@ -703,6 +703,84 @@ public sealed class UserImportTests : IAsyncLifetime
             addDataProtection: true,
             dbId: dbId);
 
+    private static async Task<(AttributeCode StringCode, AttributeCode DetailCode, AttributeCode DetailsCode)> AddRejectionCaseDefinitionsAsync(ISchemaAdmin schemaAdmin, Ct ct)
+    {
+        var stringCode = AttributeCode.Create("handle");
+        var detailCode = AttributeCode.Create("rejection_detail");
+        var detailsCode = AttributeCode.Create("rejection_details");
+        var detailType = new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        });
+        await AddDefinitionAsync(schemaAdmin, new AttributeDefinition { Code = stringCode, AttributeType = new ScalarAttributeType(ScalarDataType.String) }, ct);
+        await AddDefinitionAsync(schemaAdmin, new AttributeDefinition { Code = detailCode, AttributeType = detailType }, ct);
+        await AddDefinitionAsync(schemaAdmin, new AttributeDefinition { Code = detailsCode, AttributeType = new ListAttributeType(detailType) }, ct);
+        return (stringCode, detailCode, detailsCode);
+    }
+
+    public static IEnumerable<object[]> Rejection_cases()
+    {
+        var stringCode = AttributeCode.Create("handle");
+        var detailCode = AttributeCode.Create("rejection_detail");
+        var detailsCode = AttributeCode.Create("rejection_details");
+        yield return ["unknown nested property", AttributeValue.Load(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["bogus"] = "x" })];
+        yield return ["wrongly typed nested value", AttributeValue.Load(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = "abc" })];
+        yield return ["wrongly typed list element", AttributeValue.Load(detailsCode, (IReadOnlyList<object>)new List<object> { new Dictionary<string, object> { ["age"] = "abc" } })];
+        yield return ["nested null", AttributeValue.Load(detailCode, (IReadOnlyDictionary<string, object>)new Dictionary<string, object> { ["age"] = null! })];
+        yield return ["list-element null", AttributeValue.Load(detailsCode, (IReadOnlyList<object>)new List<object> { null! })];
+        yield return ["null inside a list element's dictionary", AttributeValue.Load(detailsCode, (IReadOnlyList<object>)new List<object> { new Dictionary<string, object> { ["age"] = null! } })];
+        yield return ["top-level string holding null", AttributeValue.Load<string>(stringCode, null!)];
+    }
+
+    [Theory]
+    [MemberData(nameof(Rejection_cases))]
+    public async Task Single_import_of_a_non_compliant_value_built_through_load_fails_the_record_and_stores_nothing(string name, AttributeValue value)
+    {
+        await AddRejectionCaseDefinitionsAsync(_schemaAdmin, _ct);
+        var schema = await _profileAdmin.GetSchemaAsync(_ct);
+        var attributes = new AttributeValueCollection(schema);
+        attributes.Set(value);
+        var subjectId = UserSubjectId.New();
+
+        var batch = await _import.ImportAsync(
+            [new UserImportRecord { SubjectId = subjectId, ProfileAttributes = attributes.Validate() }],
+            _ct);
+
+        var result = batch.Results.ShouldHaveSingleItem();
+        result.Status.ShouldBe(UserImportStatus.Failed, name);
+        result.Error.ShouldNotBeNull(name);
+        (await _profileAdmin.GetAsync(subjectId, _ct)).Found.ShouldBeFalse(name);
+    }
+
+    [Theory]
+    [MemberData(nameof(Rejection_cases))]
+    public async Task Merge_import_of_a_non_compliant_value_built_through_load_fails_the_record_and_leaves_the_profile_unchanged(string name, AttributeValue value)
+    {
+        await using var sp = await CreateProviderWithResolver(
+            new LambdaConflictResolver(c => Task.FromResult<UserImportConflictResolution>(new UserImportConflictResolution.Overwrite(c.Record.SubjectId))));
+        var import = sp.GetRequiredService<IUserImporter>();
+        var schemaAdmin = sp.GetRequiredService<ISchemaAdmin>();
+        var profileAdmin = sp.GetRequiredService<IUserProfileAdmin>();
+        var (stringCode, _, _) = await AddRejectionCaseDefinitionsAsync(schemaAdmin, _ct);
+        var schema = await profileAdmin.GetSchemaAsync(_ct);
+        var original = new AttributeValueCollection(schema);
+        original.Set(stringCode, "original-handle");
+        var subjectId = UserSubjectId.New();
+        _ = await import.ImportAsync([new UserImportRecord { SubjectId = subjectId, ProfileAttributes = original.Validate() }], _ct);
+
+        var changed = new AttributeValueCollection(schema);
+        changed.Set(stringCode, "original-handle");
+        changed.Set(value);
+
+        var batch = await import.ImportAsync(
+            [new UserImportRecord { SubjectId = subjectId, ProfileAttributes = changed.Validate() }], _ct);
+
+        var result = batch.Results.ShouldHaveSingleItem();
+        result.Status.ShouldBe(UserImportStatus.Failed, name);
+        result.Error.ShouldNotBeNull(name);
+        (await profileAdmin.GetAsync(subjectId, _ct)).Item.ShouldNotBeNull(name).Attributes[stringCode].UntypedValue.ShouldBe("original-handle", name);
+    }
+
     private sealed class FakePasswordHashAlgorithm : IPasswordHashAlgorithm
     {
         public const string Id = "fake-import-test-algo";

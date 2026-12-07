@@ -14,6 +14,18 @@ internal static class TestIdentityProviderAttributes
     public static readonly TypedAttributeDefinition<string> TenantId =
         new(AttributeCode.Create("tenant_id"), new ScalarAttributeType(ScalarDataType.String));
 
+    public static readonly TypedAttributeDefinition<IReadOnlyDictionary<string, object>> Detail =
+        new(AttributeCode.Create("detail"), new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        }));
+
+    public static readonly TypedAttributeDefinition<IReadOnlyList<object>> Details =
+        new(AttributeCode.Create("details"), new ListAttributeType(new ComplexAttributeType(new Dictionary<AttributeCode, ComplexAttributeProperty>
+        {
+            [AttributeCode.Create("age")] = ComplexAttributeProperty.Of(ScalarDataType.Integer)
+        })));
+
     public static readonly SchemaConfiguration Schema = new()
     {
         SchemaId = SchemaId.OidcIdentityProvider,
@@ -22,7 +34,9 @@ internal static class TestIdentityProviderAttributes
         AttributeDefinitions =
         [
             ..DefaultOidcProviderSchema.CreateSchema().AttributeDefinitions,
-            TenantId
+            TenantId,
+            Detail,
+            Details
         ]
     };
 }

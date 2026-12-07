@@ -21,7 +21,8 @@ internal sealed class IdentityProviderAdmin(
     ISchemaStore schemaStore,
     IIdentityProviderConfigurationValidator validator,
     IIdentityProviderFactory identityProviderFactory,
-    ILogger<IdentityProviderAdmin> logger) : IIdentityProviderAdmin
+    ILogger<IdentityProviderAdmin> logger,
+    AttributeValueReader attributeValueReader) : IIdentityProviderAdmin
 {
     public async Task<SaveResult<IdentityProviderId>> CreateAsync(CreateIdentityProvider provider, Ct ct)
     {
@@ -34,9 +35,9 @@ internal sealed class IdentityProviderAdmin(
         }
 
         var extendedPropertiesError = await ValidateExtendedPropertiesAsync(provider.Type, provider.ExtendedProperties, ct);
-        if (extendedPropertiesError is not null)
+        if (extendedPropertiesError.Error is not null)
         {
-            return SaveResult.Failure<IdentityProviderId>(extendedPropertiesError);
+            return SaveResult.Failure<IdentityProviderId>(extendedPropertiesError.Error);
         }
 
         var validationError = await RunValidatorAsync(provider.Scheme, provider.DisplayName, provider.Enabled, provider.Type, provider.ExtendedProperties, ct);
@@ -46,7 +47,7 @@ internal sealed class IdentityProviderAdmin(
         }
 
         var id = Duende.Storage.UuidV7.New();
-        var dso = MapToDso(id.Value, provider.Scheme, provider.DisplayName, provider.Enabled, provider.Type, provider.ExtendedProperties);
+        var dso = MapToDso(id.Value, provider.Scheme, provider.DisplayName, provider.Enabled, provider.Type, provider.ExtendedProperties, extendedPropertiesError.Schema);
 
         var result = await repository.CreateAsync(id, dso, ct);
 
@@ -129,9 +130,9 @@ internal sealed class IdentityProviderAdmin(
         }
 
         var extendedPropertiesError = await ValidateExtendedPropertiesAsync(provider.Type, provider.ExtendedProperties, ct);
-        if (extendedPropertiesError is not null)
+        if (extendedPropertiesError.Error is not null)
         {
-            return SaveResult.Failure<IdentityProviderId>(extendedPropertiesError);
+            return SaveResult.Failure<IdentityProviderId>(extendedPropertiesError.Error);
         }
 
         var validationError = await RunValidatorAsync(provider.Scheme, provider.DisplayName, provider.Enabled, provider.Type, provider.ExtendedProperties, ct);
@@ -140,7 +141,7 @@ internal sealed class IdentityProviderAdmin(
             return SaveResult.Failure<IdentityProviderId>(validationError);
         }
 
-        var dso = MapToDso(idValue, provider.Scheme, provider.DisplayName, provider.Enabled, provider.Type, provider.ExtendedProperties);
+        var dso = MapToDso(idValue, provider.Scheme, provider.DisplayName, provider.Enabled, provider.Type, provider.ExtendedProperties, extendedPropertiesError.Schema);
         var result = await repository.UpdateAsync(Duende.Storage.UuidV7.From(idValue), dso, expectedVersion.Value, ct);
 
         return result.Kind switch
@@ -205,27 +206,27 @@ internal sealed class IdentityProviderAdmin(
         return type;
     }
 
-    private async Task<StorageError?> ValidateExtendedPropertiesAsync(string type, AttributeValueCollection extendedProperties, Ct ct)
+    private async Task<(StorageError? Error, IReadOnlyAttributeSchema? Schema)> ValidateExtendedPropertiesAsync(string type, AttributeValueCollection extendedProperties, Ct ct)
     {
-        if (extendedProperties.Count == 0)
-        {
-            return null;
-        }
-
         var schemaId = SchemaId.BuildIdentityProviderId(type);
         var schema = await schemaStore.GetAsync(schemaId, ct);
 
+        if (extendedProperties.Count == 0 && !schema.AttributeDefinitions.Values.Any(d => d.IsRequired))
+        {
+            return (null, schema);
+        }
+
         if (!extendedProperties.TryValidateAgainst(schema, out var errors))
         {
-            return StorageError.ValidationFailed(string.Join("; ", errors));
+            return (StorageError.ValidationFailed(string.Join("; ", errors)), schema);
         }
 
         if (ExtendedAttributeStorage.ValidateIndexable(schemaId, schema, extendedProperties) is { } indexError)
         {
-            return indexError;
+            return (indexError, schema);
         }
 
-        return null;
+        return (null, schema);
     }
 
     private static StorageError? ValidateStructure(string scheme, string type)
@@ -247,6 +248,15 @@ internal sealed class IdentityProviderAdmin(
     {
         var baseProvider = MapToIsProvider(scheme, displayName, enabled, type, extendedProperties);
         var typedProvider = identityProviderFactory.Create(baseProvider) ?? baseProvider;
+
+        if (typedProvider is SamlProvider samlProvider &&
+            samlProvider.Properties.TryGetValue("RequestedAuthnContextComparison", out var rawComparison) &&
+            Duende.IdentityServer.Internal.Saml.Sp.RequestedAuthnContextMapper.ValidateComparison(rawComparison, scheme) is { } comparisonError)
+        {
+            logger.ConfigurationValidationFailed(LogLevel.Warning, scheme, comparisonError);
+            return StorageError.ValidationFailed(comparisonError);
+        }
+
         var context = new IdentityProviderConfigurationValidationContext(typedProvider);
         await validator.ValidateAsync(context, ct);
 
@@ -266,11 +276,10 @@ internal sealed class IdentityProviderAdmin(
             Scheme = scheme,
             DisplayName = displayName,
             Enabled = enabled,
-            Properties = EavPropertyMapper.ExtractStringProperties(
-                EavMapper.ToDsoList(extendedProperties))
+            Properties = EavPropertyMapper.ToProperties(extendedProperties)
         };
 
-    private static IdentityProviderDso.V1 MapToDso(Guid id, string scheme, string? displayName, bool enabled, string type, AttributeValueCollection extendedProperties) =>
+    private static IdentityProviderDso.V1 MapToDso(Guid id, string scheme, string? displayName, bool enabled, string type, AttributeValueCollection extendedProperties, IReadOnlyAttributeSchema? schema) =>
         new()
         {
             Id = id,
@@ -278,17 +287,17 @@ internal sealed class IdentityProviderAdmin(
             DisplayName = displayName,
             Enabled = enabled,
             Type = type,
-            ExtendedAttributeValues = EavMapper.ToDsoList(extendedProperties)
+            ExtendedAttributeValues = EavMapper.ToDsoList(schema, extendedProperties)
         };
 
-    private static IdentityProviderConfiguration MapToConfiguration(IdentityProviderDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
+    private IdentityProviderConfiguration MapToConfiguration(IdentityProviderDso.V1 dso, IReadOnlyAttributeSchema? schema, EntityTimestamps timestamps) =>
         new()
         {
             Scheme = dso.Scheme,
             DisplayName = dso.DisplayName,
             Enabled = dso.Enabled,
             Type = dso.Type,
-            ExtendedProperties = EavMapper.ToAttributeValues(dso.ExtendedAttributeValues ?? [], schema).ToList(),
+            ExtendedProperties = attributeValueReader.Read(dso.ExtendedAttributeValues, schema, StoredAttributeOwner.ForIdentityProvider(dso)).Values.ToList(),
             Created = timestamps.Created,
             LastUpdated = timestamps.LastUpdated
         };

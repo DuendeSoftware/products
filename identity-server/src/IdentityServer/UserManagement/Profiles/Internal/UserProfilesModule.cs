@@ -38,6 +38,7 @@ internal sealed class UserProfilesModule : IDuendeModule
 
         // 4. Register misc services
         services.TryAddSingleton<TimeProvider>(_ => TimeProvider.System);
+        services.TryAddSingleton<Duende.IdentityServer.DataExtensions.Internal.Storage.AttributeValueReader>();
 
         // 5. Register repositories
         _ = services.AddScoped<UserProfileRepository>();

@@ -205,6 +205,10 @@ internal sealed record ScimSchemaAttribute
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? CaseExact { get; init; }
 
+    [JsonPropertyName("canonicalValues")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? CanonicalValues { get; init; }
+
     [JsonPropertyName(ScimConstants.Attributes.Mutability)]
     public string Mutability { get; init; } = "readWrite";
 

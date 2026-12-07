@@ -68,6 +68,10 @@ internal sealed class SamlConfigureOptions : ConfigureAuthenticationOptions<Saml
             ?? _issuerNameService.GetCurrentAsync(default).GetAwaiter().GetResult();
 
         options.SPOptions.EntityId = new EntityId(entityId);
+        options.SPOptions.RequestedAuthnContext = RequestedAuthnContextMapper.Map(
+            publicOptions?.RequestedAuthnContextClassRef ?? provider.RequestedAuthnContextClassRef,
+            publicOptions?.RequestedAuthnContextComparison ?? provider.RequestedAuthnContextComparison,
+            provider.Scheme);
 
         // Configure the signing algorithm: customer override > provider config
         var outboundSigningAlgorithm = publicOptions?.OutboundSigningAlgorithm

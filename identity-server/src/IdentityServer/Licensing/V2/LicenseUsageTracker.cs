@@ -9,17 +9,29 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Duende.IdentityServer.Licensing.V2;
 
-internal class LicenseUsageTracker(V2License license)
+internal class LicenseUsageTracker(V2License? license, TimeProvider timeProvider)
 {
     /// <summary>
     /// Creates an unconfigured tracker for testing purposes.
     /// </summary>
     internal static LicenseUsageTracker CreateForTests() =>
-        new(new V2LicenseAccessor(static () => null, NullLogger<V2LicenseAccessor>.Instance).Current);
+        new(new V2LicenseAccessor(static () => null, NullLogger<V2LicenseAccessor>.Instance).Current, TimeProvider.System);
+
+    /// <summary>
+    /// Creates a tracker with no <see cref="V2License"/> available for optional dependency
+    /// injection, used where only a <c>LicenseValidator</c> (which hides its own license) is
+    /// registered. Entitled SKU ids report as empty in that case.
+    /// </summary>
+    public LicenseUsageTracker(TimeProvider timeProvider)
+        : this(null, timeProvider)
+    {
+    }
 
     private readonly ConcurrentHashSet<string> _featuresUsed = new();
     private readonly ConcurrentHashSet<string> _clientsUsed = new();
     private readonly ConcurrentHashSet<string> _issuersUsed = new();
+    private CountSnapshot? _userCount;
+    private CountSnapshot? _activeSpaceCount;
 
     public void DPoPUsed() => _featuresUsed.Add(SkuIds.PTC_006);
 
@@ -55,14 +67,62 @@ internal class LicenseUsageTracker(V2License license)
 
     public void IssuerUsed(string issuer) => _issuersUsed.Add(issuer);
 
+    /// <summary>
+    /// Records that the feature identified by <paramref name="skuId"/> was used. Never throws and is
+    /// allocation-free once the SKU has already been recorded.
+    /// </summary>
+    public void FeatureUsed(string skuId) => _featuresUsed.Add(skuId);
+
+    /// <summary>
+    /// The raw SKU ids of every feature recorded with <see cref="FeatureUsed"/> (and the other
+    /// feature-specific <c>*Used</c> methods on this tracker).
+    /// </summary>
+    public IReadOnlyCollection<string> FeatureSkusUsed => _featuresUsed.Values;
+
+    /// <summary>
+    /// Records the last known user count.
+    /// </summary>
+    public void RecordUserCount(long count) =>
+        Volatile.Write(ref _userCount, new CountSnapshot(count, timeProvider.GetUtcNow()));
+
+    /// <summary>
+    /// Records the last known active space count.
+    /// </summary>
+    public void RecordActiveSpaceCount(long count) =>
+        Volatile.Write(ref _activeSpaceCount, new CountSnapshot(count, timeProvider.GetUtcNow()));
+
+    /// <summary>
+    /// The last recorded user count, or <see langword="null"/> before the first count.
+    /// </summary>
+    public CountSnapshot? UserCount => Volatile.Read(ref _userCount);
+
+    /// <summary>
+    /// The last recorded active space count, or <see langword="null"/> before the first count.
+    /// </summary>
+    public CountSnapshot? ActiveSpaceCount => Volatile.Read(ref _activeSpaceCount);
+
+    /// <summary>
+    /// The raw SKU ids entitled by the configured license, used alongside <see cref="FeatureSkusUsed"/>
+    /// by the license usage diagnostic section. Does not change <see cref="LicenseUsageSummary"/>, which
+    /// keeps reporting entitled SKU names only.
+    /// </summary>
+    public IReadOnlyCollection<string> EntitledSkuIds => license is { IsConfigured: true }
+        ? license.Entitlements.Select(e => e.SkuId).ToList().AsReadOnly()
+        : (IReadOnlyCollection<string>)[];
+
     public LicenseUsageSummary GetSummary()
     {
-        var entitledSkus = license.IsConfigured
+        var entitledSkus = license is { IsConfigured: true }
             ? license.Entitlements.Select(e => Skus.Get(e.SkuId)?.Name).OfType<string>().ToList().AsReadOnly()
             : (IReadOnlyCollection<string>)[];
         var featuresUsed = _featuresUsed.Values.Select(f => Skus.Get(f)?.Name).OfType<string>().ToList().AsReadOnly();
         return new LicenseUsageSummary(entitledSkus, _clientsUsed.Values, _issuersUsed.Values, featuresUsed);
     }
+
+    /// <summary>
+    /// An immutable count with the time it was recorded.
+    /// </summary>
+    public sealed record CountSnapshot(long Count, DateTimeOffset CountedAt);
 
     private class ConcurrentHashSet<T> where T : notnull
     {

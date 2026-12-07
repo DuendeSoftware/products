@@ -179,10 +179,10 @@ internal static class AttributeSearchFields
         // A lookup value may arrive as a different (but convertible) CLR type than the attribute's schema
         // type, e.g. an int 1 looked up against a Decimal attribute stored as 1.00m: convert first, so the
         // lookup is formatted the same canonical way as the stored key and finds it. A value that already
-        // is the attribute's schema CLR type is used as-is: round-tripping it through EavMapper.ConvertScalar's
+        // is the attribute's schema CLR type is used as-is: round-tripping it through EavMapper.CoerceLookupScalar's
         // string conversion would lose a DateTimeOffset's sub-second precision (its default ToString format
         // has only whole seconds).
-        var converted = IsSchemaClrType(value, scalarType.DataType) ? value : EavMapper.ConvertScalar(value, scalarType.DataType);
+        var converted = IsSchemaClrType(value, scalarType.DataType) ? value : EavMapper.CoerceLookupScalar(value, scalarType.DataType);
         if (converted is null)
         {
             return null;

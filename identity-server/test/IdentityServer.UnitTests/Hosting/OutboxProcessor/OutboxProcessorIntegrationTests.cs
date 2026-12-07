@@ -23,6 +23,7 @@ using Duende.Storage.Sqlite;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using UnitTests.Common;
 using UnitTests.Endpoints.EndSession;
 
@@ -198,6 +199,7 @@ public class OutboxProcessorIntegrationTests
         services.AddSingleton(_options);
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<Duende.IdentityServer.DataExtensions.ISchemaStore>(new Duende.IdentityServer.DataExtensions.InMemorySchemaStore([]));
+        services.TryAddSingleton<Duende.IdentityServer.DataExtensions.Internal.Storage.AttributeValueReader>();
         services.AddScoped<ClientRepository>();
         services.AddScoped<Duende.IdentityServer.Stores.Storage.ApiScopes.ApiScopeRepository>();
         services.AddScoped<Duende.IdentityServer.Stores.Storage.IdentityResources.IdentityResourceRepository>();
