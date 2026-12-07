@@ -11,6 +11,7 @@ using Duende.IdentityServer.Internal.Saml.Sp.Configuration;
 using Duende.IdentityServer.Internal.Saml.Sp.Exceptions;
 using Duende.IdentityServer.Internal.Saml.Sp.Helpers;
 using Duende.IdentityServer.Internal.Saml.Sp.Metadata;
+using Duende.IdentityServer.Services;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.IdentityModel.Tokens.Saml2;
 
@@ -548,10 +549,10 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Protocol
         /// <param name="relayData">Relay data stored when creating AuthnRequest, to be passed on to
         /// GetIdentityProvider notification.</param>
         /// <param name="assertionConsumerServiceUrl">The assertion consumer service url the response was delivered to.</param>
+        /// <param name="replayCache">Where the IDs of assertions already used are recorded.</param>
+        /// <param name="ct">The cancellation token.</param>
         /// <returns>ClaimsIdentities</returns>
-        // Method might throw expections so make it a method and not a property.
-        [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Design", "CA1024:UsePropertiesWhereAppropriate")]
-        public IEnumerable<ClaimsIdentity> GetClaims(IOptions options, IDictionary<string, string> relayData, Uri assertionConsumerServiceUrl)
+        public async Task<IEnumerable<ClaimsIdentity>> GetClaimsAsync(IOptions options, IDictionary<string, string> relayData, Uri assertionConsumerServiceUrl, IReplayCache replayCache, Ct ct)
         {
             if (createClaimsException != null)
             {
@@ -563,7 +564,7 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Protocol
                 try
                 {
                     var idp = options.Notifications.GetIdentityProvider(Issuer, relayData, options);
-                    claimsIdentities = CreateClaims(options, idp, assertionConsumerServiceUrl).ToList();
+                    claimsIdentities = await CreateClaimsAsync(options, idp, assertionConsumerServiceUrl, replayCache, ct);
 
                     // Validate InResponseTo now, to be able to include generated claims in notification.
                     ValidateInResponseTo(options, claimsIdentities);
@@ -578,7 +579,7 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Protocol
             return claimsIdentities;
         }
 
-        private IEnumerable<ClaimsIdentity> CreateClaims(IOptions options, IdentityProvider idp, Uri assertionConsumerServiceUrl)
+        private async Task<List<ClaimsIdentity>> CreateClaimsAsync(IOptions options, IdentityProvider idp, Uri assertionConsumerServiceUrl, IReplayCache replayCache, Ct ct)
         {
             Validate(options, idp);
 
@@ -591,8 +592,6 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Protocol
 
             TokenValidationParameters validationParameters = options.SPOptions.TokenValidationParametersTemplate.Clone();
             validationParameters.ValidAudience = options.SPOptions.EntityId.Id;
-            validationParameters.TokenReplayCache = options.SPOptions.TokenReplayCache;
-            validationParameters.ValidateTokenReplay = true;
             validationParameters.ValidIssuer = idp.EntityId.Id;
             validationParameters.ValidateIssuer = true;
 
@@ -604,22 +603,21 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Protocol
             validationParameters.PropertyBag[Saml2PSecurityTokenHandler.ExpectedInResponseToKey] = ExpectedInResponseTo?.Value;
 
             var handler = options.SPOptions.Saml2PSecurityTokenHandler;
+            var identities = new List<ClaimsIdentity>();
 
             foreach (XmlElement assertionNode in GetAllAssertionElementNodes(options))
             {
-                var principal = handler.ValidateToken(assertionNode.OuterXml, validationParameters, out SecurityToken baseToken);
-                var token = (Saml2SecurityToken)baseToken;
+                var (principal, token) = await handler.ValidateTokenAsync(assertionNode.OuterXml, validationParameters, replayCache, ct);
                 options.SPOptions.Logger.WriteVerbose("Extracted SAML assertion " + token.Id);
 
                 sessionNotOnOrAfter = DateTimeHelper.EarliestTime(sessionNotOnOrAfter,
                     token.Assertion.Statements.OfType<Saml2AuthenticationStatement>()
                         .SingleOrDefault()?.SessionNotOnOrAfter);
 
-                foreach (var identity in principal.Identities)
-                {
-                    yield return identity;
-                }
+                identities.AddRange(principal.Identities);
             }
+
+            return identities;
         }
 
         /// <summary>

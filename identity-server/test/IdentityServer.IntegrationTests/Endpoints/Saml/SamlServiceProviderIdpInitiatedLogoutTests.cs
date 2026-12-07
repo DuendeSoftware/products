@@ -56,6 +56,24 @@ public sealed class SamlServiceProviderIdpInitiatedLogoutTests(ITestOutputHelper
         (await HasSessionAsync(staticSpHost, spBrowser)).ShouldBeFalse("the IdP signed a LogoutRequest for Alice and her SessionIndex, so the session the static SP created for her must end");
     }
 
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task when_a_page_sends_the_browser_to_the_logout_endpoint_without_a_saml_message_expect_the_session_to_stay()
+    {
+        await using var idpHost = await CreateIdpHostAsync();
+        await using var staticSpHost = await CreateStaticSpHostAsync(idpHost.Uri());
+        using var spBrowser = BrowserWithoutRedirects(new CookieContainer());
+        await SignInThroughIdpAsync(idpHost, staticSpHost, spBrowser);
+        var logoutEndpointWithoutSamlMessage = $"{staticSpHost.Uri()}/Saml2/Logout";
+
+        var responseWithoutSamlMessage = await spBrowser.GetAsync(logoutEndpointWithoutSamlMessage, _ct);
+
+        responseWithoutSamlMessage.StatusCode.ShouldBe(HttpStatusCode.BadRequest, "the Logout endpoint only acts on SAML messages, so a request without one is refused instead of starting a logout at the IdP");
+
+        var hasSession = await HasSessionAsync(staticSpHost, spBrowser);
+        hasSession.ShouldBeTrue("a request to the Logout endpoint that carries no SAML message proves nothing about who sent it (for example a link or an image on another site), so it must not end Alice's session");
+    }
+
     private sealed record SamlSignIn(string NameId, string SessionIndex);
 
     private async Task<KestrelTestHost> CreateIdpHostAsync() =>

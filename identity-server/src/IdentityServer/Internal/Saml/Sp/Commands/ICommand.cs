@@ -15,7 +15,8 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
         /// data can be read from.</param>
         /// <param name="options">The options to use when performing the command.</param>
         /// <param name="timeProvider">The time provider to use for time-based operations.</param>
+        /// <param name="ct">The cancellation token.</param>
         /// <returns>The results of the command, as a DTO.</returns>
-        CommandResult Run(HttpRequestData request, IOptions options, TimeProvider timeProvider);
+        Task<CommandResult> RunAsync(HttpRequestData request, IOptions options, TimeProvider timeProvider, Ct ct);
     }
 }

@@ -26,8 +26,9 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
         /// <param name="request">Request data, with the session user if there is a session.</param>
         /// <param name="options">Options</param>
         /// <param name="timeProvider">The time provider.</param>
+        /// <param name="ct">The cancellation token.</param>
         /// <returns>CommandResult</returns>
-        public CommandResult Run(HttpRequestData request, IOptions options, TimeProvider timeProvider)
+        public Task<CommandResult> RunAsync(HttpRequestData request, IOptions options, TimeProvider timeProvider, Ct ct)
         {
             if (request == null)
             {
@@ -48,7 +49,7 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
                 }
             }
 
-            return Run(request, returnUrl, options);
+            return Task.FromResult(Run(request, returnUrl, options));
         }
 
         /// <summary>
@@ -105,7 +106,8 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
             }
             else
             {
-                commandResult = InitiateLogout(request, returnUrl, options, true);
+                options.SPOptions.Logger.WriteInformation("Received a request to the logout endpoint without a SAML message; the session is not ended.");
+                commandResult = new CommandResult { HttpStatusCode = HttpStatusCode.BadRequest };
             }
             options.Notifications.LogoutCommandResultCreated(commandResult);
             return commandResult;

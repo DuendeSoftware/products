@@ -44,7 +44,8 @@ internal sealed class SamlDynamicProviderFixture(
     ITestOutputHelper output,
     Action<IServiceCollection>? additionalSpServices = null,
     Action<SamlProvider>? configureSamlProvider = null,
-    X509Certificate2? spIdentityServerSigningCertificate = null) : IAsyncLifetime
+    X509Certificate2? spIdentityServerSigningCertificate = null,
+    Action<IServiceCollection>? additionalIdpServices = null) : IAsyncLifetime
 {
     private readonly Ct _ct = TestContext.Current.CancellationToken;
 
@@ -157,6 +158,8 @@ internal sealed class SamlDynamicProviderFixture(
                             dbOptions.UseSqlite(_idpSqliteConnection);
                     })
                     .AddSaml();
+
+                additionalIdpServices?.Invoke(services);
             },
             app =>
             {

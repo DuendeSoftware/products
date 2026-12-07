@@ -10,6 +10,7 @@ using Duende.IdentityServer.Internal.Saml.Sp.Exceptions;
 using Duende.IdentityServer.Internal.Saml.Sp.Helpers;
 using Duende.IdentityServer.Internal.Saml.Sp.Metadata;
 using Duende.IdentityServer.Internal.Saml.Sp.Protocol;
+using Duende.IdentityServer.Services;
 
 namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
 {
@@ -26,8 +27,9 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
         /// <param name="request">Request data.</param>
         /// <param name="options">Options</param>
         /// <param name="timeProvider">The time provider.</param>
+        /// <param name="ct">The cancellation token.</param>
         /// <returns>CommandResult</returns>
-        public CommandResult Run(HttpRequestData request, IOptions options, TimeProvider timeProvider)
+        public async Task<CommandResult> RunAsync(HttpRequestData request, IOptions options, TimeProvider timeProvider, Ct ct)
         {
             if (request == null)
             {
@@ -56,7 +58,7 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
 
                     var urls = new Saml2Urls(request, options);
 
-                    var result = ProcessResponse(options, samlResponse, request.StoredRequestState, idpContext, unbindResult.RelayState, urls.AssertionConsumerServiceUrl);
+                    var result = await ProcessResponseAsync(options, samlResponse, request.StoredRequestState, idpContext, unbindResult.RelayState, urls.AssertionConsumerServiceUrl, request.ReplayCache, ct);
 
                     if (request.StoredRequestState != null)
                     {
@@ -125,17 +127,19 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Naming", "CA2204:Literals should be spelled correctly", MessageId = "returnUrl")]
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Naming", "CA2204:Literals should be spelled correctly", MessageId = "SpOptions")]
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Naming", "CA2204:Literals should be spelled correctly", MessageId = "ReturnUrl")]
-        private static CommandResult ProcessResponse(
+        private static async Task<CommandResult> ProcessResponseAsync(
             IOptions options,
             Saml2Response samlResponse,
             StoredRequestState storedRequestState,
             IdentityProvider identityProvider,
             string relayState,
-            Uri assertionConsumerServiceUrl)
+            Uri assertionConsumerServiceUrl,
+            IReplayCache replayCache,
+            Ct ct)
         {
             ValidateIssuer(storedRequestState?.Idp, samlResponse);
 
-            var principal = new ClaimsPrincipal(samlResponse.GetClaims(options, storedRequestState?.RelayData, assertionConsumerServiceUrl));
+            var principal = new ClaimsPrincipal(await samlResponse.GetClaimsAsync(options, storedRequestState?.RelayData, assertionConsumerServiceUrl, replayCache, ct));
 
             if (options.SPOptions.IdpInitiatedCallbackUrl == null)
             {

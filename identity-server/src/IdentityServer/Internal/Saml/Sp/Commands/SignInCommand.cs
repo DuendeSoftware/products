@@ -20,8 +20,9 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
         /// <param name="request">Request data.</param>
         /// <param name="options">Options</param>
         /// <param name="timeProvider">The time provider.</param>
+        /// <param name="ct">The cancellation token.</param>
         /// <returns>CommandResult</returns>
-        public CommandResult Run(HttpRequestData request, IOptions options, TimeProvider timeProvider)
+        public Task<CommandResult> RunAsync(HttpRequestData request, IOptions options, TimeProvider timeProvider, Ct ct)
         {
             if (request == null)
             {
@@ -47,7 +48,7 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
                 result.ClearCookieName = StoredRequestState.CookieNameBase + request.RelayState;
             }
 
-            return result;
+            return Task.FromResult(result);
         }
 
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Naming", "CA2204:Literals should be spelled correctly", MessageId = "SignIn")]

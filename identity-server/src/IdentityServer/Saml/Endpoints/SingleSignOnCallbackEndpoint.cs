@@ -17,9 +17,11 @@ using Duende.IdentityServer.Saml.Validation;
 using Duende.IdentityServer.Services;
 using Duende.IdentityServer.Stores;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 // Alias needed to disambiguate from Duende.IdentityServer.Saml.Models namespace
 using InteractionError = Duende.IdentityServer.Models.InteractionError;
+using IsActiveContext = Duende.IdentityServer.Models.IsActiveContext;
 
 namespace Duende.IdentityServer.Saml.Endpoints;
 
@@ -31,12 +33,14 @@ namespace Duende.IdentityServer.Saml.Endpoints;
 internal sealed class SingleSignOnCallbackEndpoint(
     ISamlSigninStateStore stateStore,
     IUserSession userSession,
+    IProfileService profileService,
     ISamlServiceProviderStore serviceProviderStore,
     ISaml2SsoResponseGenerator responseGenerator,
     ISaml2IssuerNameService issuerNameService,
     IServerUrls serverUrls,
     IEventService events,
-    IOptions<IdentityServerOptions> identityServerOptions) : IEndpointHandler
+    IOptions<IdentityServerOptions> identityServerOptions,
+    ILogger<SingleSignOnCallbackEndpoint> logger) : IEndpointHandler
 {
     private readonly IdentityServerOptions _options = identityServerOptions.Value;
     private readonly SamlEndpointOptions _endpoints = identityServerOptions.Value.Saml.Endpoints;
@@ -125,6 +129,14 @@ internal sealed class SingleSignOnCallbackEndpoint(
                 Error = "Assertion consumer service URL is no longer registered for this service provider",
                 SpEntityId = state.ServiceProviderEntityId
             };
+        }
+
+        var isActiveCtx = new IsActiveContext(user, sp, IdentityServerConstants.ProfileIsActiveCallers.SamlSsoEndpoint);
+        await profileService.IsActiveAsync(isActiveCtx, ct);
+        if (!isActiveCtx.IsActive)
+        {
+            logger.ShowingLoginUserNotActive(LogLevel.Information);
+            return RedirectToLogin(context);
         }
 
         // State is intentionally not deleted here. The TTL (configured on the store)

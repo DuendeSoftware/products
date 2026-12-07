@@ -17,8 +17,9 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
         /// <param name="request">Request data.</param>
         /// <param name="options">Options</param>
         /// <param name="timeProvider">The time provider.</param>
+        /// <param name="ct">The cancellation token.</param>
         /// <returns>CommandResult</returns>
-        public CommandResult Run(HttpRequestData request, IOptions options, TimeProvider timeProvider)
+        public Task<CommandResult> RunAsync(HttpRequestData request, IOptions options, TimeProvider timeProvider, Ct ct)
         {
             if (options == null)
             {
@@ -46,7 +47,7 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
 
             options.SPOptions.Logger.WriteInformation("Created metadata");
 
-            return result;
+            return Task.FromResult(result);
         }
 
         private object CreateFileName(string id)

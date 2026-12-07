@@ -28,6 +28,7 @@ public sealed class DefaultIdpInitiatedSsoService(
     ISamlServiceProviderStore serviceProviderStore,
     ISamlResourceResolver resourceResolver,
     IUserSession userSession,
+    IProfileService profileService,
     ISaml2SsoResponseGenerator responseGenerator,
     ISaml2IssuerNameService issuerNameService,
     IOptions<IdentityServerOptions> identityServerOptions,
@@ -116,6 +117,14 @@ public sealed class DefaultIdpInitiatedSsoService(
         {
             logger.UserIsNotAuthenticated(LogLevel.Debug);
             return IdpInitiatedSsoResult.Failure("User is not authenticated", spEntityId);
+        }
+
+        var isActiveCtx = new IsActiveContext(user, sp, IdentityServerConstants.ProfileIsActiveCallers.SamlSsoEndpoint);
+        await profileService.IsActiveAsync(isActiveCtx, ct);
+        if (!isActiveCtx.IsActive)
+        {
+            logger.UserIsNotActive(LogLevel.Debug);
+            return IdpInitiatedSsoResult.Failure("User is not active", spEntityId);
         }
 
         var sid = await userSession.GetSessionIdAsync(ct);

@@ -17,13 +17,14 @@ namespace Duende.IdentityServer.Internal.Saml.Sp.Commands
         /// <param name="request">Request data.</param>
         /// <param name="options">Options</param>
         /// <param name="timeProvider">The time provider.</param>
+        /// <param name="ct">The cancellation token.</param>
         /// <returns>CommandResult</returns>
-        public CommandResult Run(HttpRequestData request, IOptions options, TimeProvider timeProvider)
+        public Task<CommandResult> RunAsync(HttpRequestData request, IOptions options, TimeProvider timeProvider, Ct ct)
         {
-            return new CommandResult()
+            return Task.FromResult(new CommandResult()
             {
                 HttpStatusCode = HttpStatusCode.NotFound
-            };
+            });
         }
     }
 }

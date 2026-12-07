@@ -10,6 +10,8 @@ using Duende.IdentityModel;
 using Duende.IdentityServer.IntegrationTests.Common;
 using Duende.IdentityServer.Models;
 using Duende.IdentityServer.Saml;
+using Duende.IdentityServer.Test;
+using Microsoft.Extensions.DependencyInjection;
 using static Duende.IdentityServer.IntegrationTests.Endpoints.Saml.SamlTestHelpers;
 
 namespace Duende.IdentityServer.IntegrationTests.Endpoints.Saml;
@@ -459,6 +461,36 @@ public class SamlSigninCallbackEndpointTests
         result.StatusCode.ShouldBe(HttpStatusCode.OK);
         var html = await result.Content.ReadAsStringAsync(_ct);
         html.ShouldContain("SAMLResponse");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task when_the_user_is_deactivated_between_sign_in_and_the_callback_expect_a_redirect_to_login_instead_of_an_assertion()
+    {
+        var signedInUser = new TestUser { SubjectId = "user-id", Username = "user", IsActive = true };
+        Fixture.ServiceProviders.Add(Build.SamlServiceProvider());
+        Fixture.ConfigureServices += services => services.AddIdentityServerBuilder().AddProfileService<TestUserProfileService>();
+        await Fixture.InitializeAsync();
+        Fixture.Pipeline.Users.Add(signedInUser);
+
+        var stateId = await InitiateFlowAndExtractStateId();
+        Fixture.UserToSignIn =
+            new ClaimsPrincipal(new ClaimsIdentity([new Claim(JwtClaimTypes.Subject, signedInUser.SubjectId)], "Test"));
+
+        var signInResponse = await Fixture.NonRedirectingClient.GetAsync("/__signin", _ct);
+        signInResponse.StatusCode.ShouldBe(HttpStatusCode.NoContent, "the user signing in at the login page is a precondition");
+
+        signedInUser.IsActive = false;
+
+        var callbackResponse = await Fixture.NonRedirectingClient.GetAsync($"{Fixture.SignInCallbackUrl}?samlStateId={stateId}", _ct);
+
+        callbackResponse.StatusCode.ShouldBe(HttpStatusCode.Found,
+            "the callback must not issue a SAML assertion for a user the profile service reports as inactive (for example a user an administrator disabled while the login page was open)");
+        var loginRedirectLocation = callbackResponse.Headers.Location;
+        loginRedirectLocation.ShouldNotBeNull("the inactive-user login redirect must include a Location header");
+        var loginRedirect = new Uri(new Uri(IdentityServerPipeline.BaseUrl), loginRedirectLocation);
+        loginRedirect.AbsolutePath.ShouldBe(Fixture.LoginUrl.ToString(),
+            "an inactive user is sent back to the login page, as the first SAML SSO request does");
     }
 
     private async Task<string> InitiateForceAuthnFlowAndExtractStateId()

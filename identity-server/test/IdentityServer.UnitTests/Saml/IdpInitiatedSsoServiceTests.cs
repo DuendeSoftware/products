@@ -293,6 +293,7 @@ public sealed class IdpInitiatedSsoServiceTests
                 new InMemoryResourcesStore([new IdentityResource("openid", ["sub"])], null, null),
                 NullLogger<DefaultSamlResourceResolver>.Instance),
             userSession,
+            new MockProfileService(),
             responseGenerator,
             new StubSaml2IssuerNameService(IdpEntityId),
             Options.Create(idServerOptions),
