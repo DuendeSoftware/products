@@ -5,9 +5,7 @@
 
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text.Json;
 using Duende.IdentityModel;
 using Duende.IdentityModel.Client;
 using Duende.IdentityServer.Admin;
@@ -99,14 +97,16 @@ public sealed class ApiResourceAdminProtocolTests(WebServerFixture webApp)
         introspectionResponse.IsActive.ShouldBeTrue("the X509 thumbprint secret created via the admin API should authenticate the introspection request");
     }
 
-    [Fact]
-    public async Task jwk_secret_created_via_admin_authenticates_introspection_with_private_key_jwt()
+    [Theory]
+    [InlineData("RS256")]
+    [InlineData("ML-DSA-87")]
+    public async Task jwk_secret_created_via_admin_authenticates_introspection_with_private_key_jwt(string algorithm)
     {
         await using var fixture = new ApiResourceAdminAuthenticationFixture(webApp);
+        fixture.ConfigureIdentityServerOptions = options => options.SupportedClientAssertionSigningAlgorithms = [algorithm];
         await fixture.InitializeAsync();
 
-        using var rsaKey = RSA.Create(2048);
-        var publicJwkJson = CreatePublicJwkJson(rsaKey);
+        var (signingCredentials, publicKey) = ClientSigningKey.Create(algorithm);
 
         var scopeName = $"scope_{Guid.NewGuid():N}";
         var apiScopeAdmin = fixture.GetRequiredService<IApiScopeAdmin>();
@@ -125,7 +125,7 @@ public sealed class ApiResourceAdminProtocolTests(WebServerFixture webApp)
 
         var secretResult = await fixture.ApiResourceAdmin.CreateSecretAsync(
             createResult.Id!,
-            new CreateApiResourceSecret { PlaintextValue = publicJwkJson, Type = IdentityServerConstants.SecretTypes.JsonWebKey },
+            new CreateApiResourceSecret { PlaintextValue = publicKey.Value, Type = IdentityServerConstants.SecretTypes.JsonWebKey },
             _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecretAsync failed: {secretResult}");
 
@@ -154,7 +154,7 @@ public sealed class ApiResourceAdminProtocolTests(WebServerFixture webApp)
         tokenResponse.AccessToken.ShouldNotBeNullOrEmpty();
 
         var issuer = fixture.BaseAddress.ToString().TrimEnd('/');
-        var clientAssertion = CreateClientAssertion(resourceName, issuer, rsaKey);
+        var clientAssertion = CreateClientAssertion(resourceName, issuer, signingCredentials);
 
         var introspectionResponse = await fixture.HttpClient.IntrospectTokenAsync(new TokenIntrospectionRequest
         {
@@ -249,27 +249,6 @@ public sealed class ApiResourceAdminProtocolTests(WebServerFixture webApp)
         introspectionResponse.IsError.ShouldBeFalse($"Introspection failed: {introspectionResponse.Error}");
         introspectionResponse.IsActive.ShouldBeTrue("the X509 base64 secret created via the admin API should authenticate the introspection request");
     }
-
-    private static string CreatePublicJwkJson(RSA rsaKey)
-    {
-        using var publicRsa = RSA.Create();
-        publicRsa.ImportParameters(rsaKey.ExportParameters(false));
-        var rsaSecurityKey = new RsaSecurityKey(publicRsa)
-        {
-            KeyId = Guid.NewGuid().ToString("N")
-        };
-        var publicJwk = JsonWebKeyConverter.ConvertFromRSASecurityKey(rsaSecurityKey);
-        publicJwk.D.ShouldBeNullOrEmpty();
-        publicJwk.P.ShouldBeNullOrEmpty();
-        publicJwk.Q.ShouldBeNullOrEmpty();
-        publicJwk.DP.ShouldBeNullOrEmpty();
-        publicJwk.DQ.ShouldBeNullOrEmpty();
-        publicJwk.QI.ShouldBeNullOrEmpty();
-        return JsonSerializer.Serialize(publicJwk);
-    }
-
-    private static string CreateClientAssertion(string clientId, string audience, RSA rsaKey) =>
-        CreateClientAssertion(clientId, audience, new SigningCredentials(new RsaSecurityKey(rsaKey), SecurityAlgorithms.RsaSha256));
 
     private static string CreateClientAssertion(string clientId, string audience, SigningCredentials signingCredentials)
     {

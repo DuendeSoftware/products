@@ -20,4 +20,6 @@ public class JsonWebKey
     public string x { get; set; }
     public string y { get; set; }
     public string crv { get; set; }
+
+    public string pub { get; set; }
 }

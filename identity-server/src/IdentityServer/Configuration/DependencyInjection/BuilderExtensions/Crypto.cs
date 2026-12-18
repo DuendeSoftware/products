@@ -24,7 +24,7 @@ public static class IdentityServerBuilderExtensionsCrypto
         /// <summary>
         /// Registers the provided <see cref="SigningCredentials"/> as the active signing key used by IdentityServer
         /// to sign tokens. The key must be asymmetric and use a supported signing algorithm (RS256, RS384, RS512,
-        /// PS256, PS384, PS512, ES256, ES384, or ES512). The key is also registered as a validation key and
+        /// PS256, PS384, PS512, ES256, ES384, ES512, ML-DSA-44, ML-DSA-65, or ML-DSA-87). The key is also registered as a validation key and
         /// will appear in the JWKS discovery document.
         /// </summary>
         /// <param name="credential">The <see cref="SigningCredentials"/> containing the asymmetric key and algorithm to use for token signing.</param>

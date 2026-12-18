@@ -21,7 +21,8 @@ public class DiscoveryEndpointTests_token_endpoint_auth_signing_alg_values_suppo
         pipeline.Options.SupportedClientAssertionSigningAlgorithms =
         [
             SecurityAlgorithms.RsaSsaPssSha256,
-            SecurityAlgorithms.EcdsaSha256
+            SecurityAlgorithms.EcdsaSha256,
+            SecurityAlgorithms.MlDsa65
         ];
 
         var disco = await pipeline.BackChannelClient
@@ -30,9 +31,10 @@ public class DiscoveryEndpointTests_token_endpoint_auth_signing_alg_values_suppo
 
         var algorithmsSupported = disco.TokenEndpointAuthenticationSigningAlgorithmsSupported;
 
-        algorithmsSupported.Count().ShouldBe(2);
+        algorithmsSupported.Count().ShouldBe(3);
         algorithmsSupported.ShouldContain(SecurityAlgorithms.RsaSsaPssSha256);
         algorithmsSupported.ShouldContain(SecurityAlgorithms.EcdsaSha256);
+        algorithmsSupported.ShouldContain(SecurityAlgorithms.MlDsa65);
     }
 
     [Fact]

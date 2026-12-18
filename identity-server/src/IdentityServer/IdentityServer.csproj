@@ -17,7 +17,10 @@
     <PackageReference Include="Duende.Storage" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
+    <!-- Pins a patched version of a transitive dependency of Microsoft.IdentityModel.Tokens (GHSA-jhxf-6qff-p2jg). Remove once it depends on Microsoft.Bcl.Cryptography 10.0.16 or later. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Microsoft.Extensions.Caching.Hybrid" />
+    <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" />
     <PackageReference Include="Microsoft.IdentityModel.Tokens.Saml" />
     <PackageReference Include="Microsoft.IdentityModel.Xml" />
   </ItemGroup>

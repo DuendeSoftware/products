@@ -32,6 +32,12 @@ internal static partial class Log
     internal static partial void ExceptionInvokingBackChannelLogoutForUrlUrl(this ILogger logger, System.Exception exception, object url);
 
     [LoggerMessage(
+        LogLevel.Error,
+        EventName = nameof(FailedToCreateBackChannelLogoutToken),
+        Message = "Failed to create the back-channel logout token for client {ClientId}; this client is not notified")]
+    internal static partial void FailedToCreateBackChannelLogoutToken(this ILogger logger, System.Exception exception, string clientId);
+
+    [LoggerMessage(
         LogLevel.Debug,
         EventName = nameof(GettingPendingLoginRequestsForUser),
         Message = "Getting pending login requests for user")]

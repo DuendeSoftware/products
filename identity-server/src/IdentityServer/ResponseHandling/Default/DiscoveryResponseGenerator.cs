@@ -553,6 +553,18 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
                 };
                 webKeys.Add(ecdsaJsonWebKey);
             }
+            else if (key.Key is MlDsaSecurityKey mlDsaKey)
+            {
+                var mlDsaJsonWebKey = new Models.JsonWebKey
+                {
+                    kty = "AKP",
+                    use = "sig",
+                    kid = mlDsaKey.KeyId,
+                    alg = key.SigningAlgorithm,
+                    pub = Base64Url.EncodeToString(mlDsaKey.MLDsa.ExportMLDsaPublicKey())
+                };
+                webKeys.Add(mlDsaJsonWebKey);
+            }
             else if (key.Key is JsonWebKey jsonWebKey)
             {
                 var webKey = new Models.JsonWebKey
@@ -567,7 +579,8 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
                     alg = jsonWebKey.Alg,
                     crv = jsonWebKey.Crv,
                     x = jsonWebKey.X,
-                    y = jsonWebKey.Y
+                    y = jsonWebKey.Y,
+                    pub = jsonWebKey.Pub
                 };
 
                 webKeys.Add(webKey);

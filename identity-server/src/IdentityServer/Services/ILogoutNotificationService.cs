@@ -67,4 +67,12 @@ public class BackChannelLogoutRequest
     /// Indicates why the user's session ended.
     /// </summary>
     public LogoutNotificationReason? LogoutReason { get; set; }
+
+    /// <summary>
+    /// The algorithms the logout token may be signed with, normally the client's
+    /// <see cref="Client.AllowedIdentityTokenSigningAlgorithms"/>. When empty, the default signing key is used.
+    /// A custom <see cref="ILogoutNotificationService"/> should set it from the client's
+    /// <see cref="Client.AllowedIdentityTokenSigningAlgorithms"/>; otherwise the client's logout token is signed with the default key.
+    /// </summary>
+    public ICollection<string> AllowedSigningAlgorithms { get; set; } = [];
 }

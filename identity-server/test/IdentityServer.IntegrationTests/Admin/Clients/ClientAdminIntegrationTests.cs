@@ -133,10 +133,13 @@ public sealed class ClientAdminIntegrationTests(WebServerFixture webApp)
         response.AccessToken.ShouldNotBeNullOrWhiteSpace();
     }
 
-    [Fact]
-    public async Task jwk_secret_added_to_client_can_authenticate_with_private_key_jwt()
+    [Theory]
+    [InlineData("RS256")]
+    [InlineData("ML-DSA-87")]
+    public async Task jwk_secret_added_to_client_can_authenticate_with_private_key_jwt(string algorithm)
     {
         await using var fixture = new StorageBasedIdentityServerFixture(webApp);
+        fixture.ConfigureIdentityServerOptions = options => options.SupportedClientAssertionSigningAlgorithms = [algorithm];
         await fixture.InitializeAsync();
 
         var clientId = $"jwt_jwk_add_{Guid.NewGuid():N}";
@@ -160,24 +163,18 @@ public sealed class ClientAdminIntegrationTests(WebServerFixture webApp)
             _ct);
         createResult.IsSuccess.ShouldBeTrue($"CreateAsync failed: {createResult}");
 
-        using var rsa = RSA.Create(2048);
-        using var publicRsa = RSA.Create();
-        publicRsa.ImportParameters(rsa.ExportParameters(false));
-        var rsaSecurityKey = new RsaSecurityKey(publicRsa) { KeyId = Guid.NewGuid().ToString("N") };
-        var jwk = JsonWebKeyConverter.ConvertFromRSASecurityKey(rsaSecurityKey);
-        var jwkJson = JsonSerializer.Serialize(jwk);
+        var (signingCredentials, publicKey) = ClientSigningKey.Create(algorithm);
 
         var secretResult = await fixture.ClientAdmin.CreateSecretAsync(
             createResult.Id!,
             new CreateClientSecret
             {
-                PlaintextValue = jwkJson,
+                PlaintextValue = publicKey.Value,
                 Type = IdentityServerConstants.SecretTypes.JsonWebKey
             },
             _ct);
         secretResult.IsSuccess.ShouldBeTrue($"CreateSecretAsync failed: {secretResult}");
 
-        var signingCredentials = new SigningCredentials(new RsaSecurityKey(rsa), SecurityAlgorithms.RsaSha256);
         var assertion = CreateClientAssertion(clientId, fixture.BaseAddress.ToString().TrimEnd('/'), signingCredentials);
 
         var response = await fixture.HttpClient.RequestClientCredentialsTokenAsync(

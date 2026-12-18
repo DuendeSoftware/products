@@ -65,6 +65,11 @@ public sealed class IdentityServerNode : IAsyncDisposable
             })
             .AddSigningCredential(context.SigningKey, SecurityAlgorithms.RsaSha256);
 
+        if (context.MlDsaSigningKey is not null)
+        {
+            identityServer.AddSigningCredential(context.MlDsaSigningKey, context.MlDsaSigningAlgorithm!);
+        }
+
         if (context.Users == UserStore.TestUsers)
         {
             identityServer.AddTestUsers(context.NodeStores.Users);

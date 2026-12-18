@@ -269,6 +269,8 @@ public class DefaultDPoPProofValidator : IDPoPProofValidator
     {
         Microsoft.IdentityModel.Tokens.JsonWebAlgorithmsKeyTypes.RSA => new Microsoft.IdentityModel.Tokens.JsonWebKey { Kty = jwk.Kty, N = jwk.N, E = jwk.E },
         Microsoft.IdentityModel.Tokens.JsonWebAlgorithmsKeyTypes.EllipticCurve => new Microsoft.IdentityModel.Tokens.JsonWebKey { Kty = jwk.Kty, Crv = jwk.Crv, X = jwk.X, Y = jwk.Y },
+        Microsoft.IdentityModel.Tokens.JsonWebAlgorithmsKeyTypes.Akp when jwk.CanComputeJwkThumbprint() =>
+            new Microsoft.IdentityModel.Tokens.JsonWebKey { Kty = jwk.Kty, Alg = jwk.Alg, Pub = jwk.Pub },
         _ => null
     };
 

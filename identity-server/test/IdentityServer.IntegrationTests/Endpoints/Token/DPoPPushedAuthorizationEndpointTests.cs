@@ -47,7 +47,7 @@ public class DPoPPushedAuthorizationEndpointTests : DPoPEndpointTestBase
     [Trait("Category", Category)]
     public async Task dpop_proof_token_too_long_should_fail()
     {
-        Payload.Add("foo", new string('x', 3000));
+        Payload.Add("foo", new string('x', 8300));
         var request = CreatePushedAuthorizationRequest();
         var response = await Pipeline.BackChannelClient.PushAuthorizationAsync(request);
         response.IsError.ShouldBeTrue();

@@ -53,7 +53,7 @@ public interface IIdentityServerTools
 
     /// <summary>
     /// Issues a JWT with a specific lifetime, issuer, token type, and set of
-    /// claims.
+    /// claims, signed with a key for one of the given algorithms.
     /// </summary>
     /// <param name="lifetime">The lifetime, in seconds, which will determine
     /// the exp claim of the token.</param>
@@ -63,10 +63,14 @@ public interface IIdentityServerTools
     /// "id_token", set in the typ claim.</param>
     /// <param name="claims">A collection of additional claims to include in the
     /// token.</param>
+    /// <param name="allowedSigningAlgorithms">The algorithms the token may be
+    /// signed with. When empty, the default signing key is used.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>A JWT with the specified lifetime, issuer, token type, and
     /// additional claims.</returns>
-    Task<string> IssueJwtAsync(int lifetime, string issuer, string tokenType, IEnumerable<Claim> claims, Ct ct);
+    /// <exception cref="InvalidOperationException">The list is not empty and no
+    /// signing key has one of its algorithms.</exception>
+    Task<string> IssueJwtAsync(int lifetime, string issuer, string tokenType, IEnumerable<Claim> claims, ICollection<string> allowedSigningAlgorithms, Ct ct);
 
     /// <summary>
     /// Issues a JWT access token for a particular client.
@@ -128,11 +132,11 @@ public class IdentityServerTools : IIdentityServerTools
     public virtual Task<string> IssueJwtAsync(int lifetime, string issuer, IEnumerable<Claim> claims, Ct ct)
     {
         var tokenType = OidcConstants.TokenTypes.AccessToken;
-        return IssueJwtAsync(lifetime, issuer, tokenType, claims, ct);
+        return IssueJwtAsync(lifetime, issuer, tokenType, claims, [], ct);
     }
 
     /// <inheritdoc/>
-    public virtual async Task<string> IssueJwtAsync(int lifetime, string issuer, string tokenType, IEnumerable<Claim> claims, Ct ct)
+    public virtual async Task<string> IssueJwtAsync(int lifetime, string issuer, string tokenType, IEnumerable<Claim> claims, ICollection<string> allowedSigningAlgorithms, Ct ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
         ArgumentException.ThrowIfNullOrWhiteSpace(tokenType);
@@ -143,7 +147,7 @@ public class IdentityServerTools : IIdentityServerTools
             CreationTime = _timeProvider.GetUtcNow().UtcDateTime,
             Issuer = issuer,
             Lifetime = lifetime,
-
+            AllowedSigningAlgorithms = allowedSigningAlgorithms,
             Claims = new HashSet<Claim>(claims, new ClaimComparer())
         };
 

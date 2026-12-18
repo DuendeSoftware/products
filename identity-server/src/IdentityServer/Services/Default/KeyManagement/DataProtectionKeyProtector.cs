@@ -80,6 +80,11 @@ public class DataProtectionKeyProtector : ISigningKeyProtector
             return KeySerializer.Deserialize<EcKeyContainer>(data);
         }
 
+        if (CryptoHelper.IsMlDsaAlgorithm(key.Algorithm))
+        {
+            return KeySerializer.Deserialize<MlDsaKeyContainer>(data);
+        }
+
         throw new Exception($"Invalid Algorithm: {key.Algorithm} for kid: {key.Id}");
     }
 }

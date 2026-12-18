@@ -184,7 +184,8 @@ public sealed class IdTokenHintValidationTests
                 new Claim(JwtClaimTypes.Audience, "rp"),
                 new Claim(JwtClaimTypes.Subject, "bob"),
             },
-            _ct);
+            allowedSigningAlgorithms: [],
+            ct: _ct);
 
         await EndSessionAsync(expiredIdToken);
 
@@ -243,7 +244,8 @@ public sealed class IdTokenHintValidationTests
                 new Claim(JwtClaimTypes.Subject, "bob"),
                 new Claim(JwtClaimTypes.Events, "{\"http://schemas.openid.net/event/backchannel-logout\":{}}", IdentityServerConstants.ClaimValueTypes.Json),
             },
-            _ct);
+            allowedSigningAlgorithms: [],
+            ct: _ct);
         logoutToken.ShouldNotBeNullOrEmpty();
 
         await EndSessionAsync(logoutToken);
@@ -288,7 +290,8 @@ public sealed class IdTokenHintValidationTests
             {
                 new Claim(JwtClaimTypes.Audience, "rp"),
             },
-            _ct);
+            allowedSigningAlgorithms: [],
+            ct: _ct);
         idTokenWithoutSubject.ShouldNotBeNullOrEmpty();
 
         await EndSessionAsync(idTokenWithoutSubject);

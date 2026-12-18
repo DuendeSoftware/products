@@ -272,6 +272,10 @@ internal static class Factory
             LicenseUsageTracker.CreateForTests(),
             new ClientLoadedTracker(),
             new ResourceLoadedTracker(),
+            new DefaultKeyMaterialService(
+                new IValidationKeysStore[] { },
+                new ISigningCredentialStore[] { new InMemorySigningCredentialsStore(TestCert.LoadSigningCredentials()) },
+                new NopAutomaticKeyManagerKeyStore()),
             TestLogger.Create<AuthorizeRequestValidator>());
     }
 

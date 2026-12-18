@@ -9,7 +9,9 @@
   <ItemGroup>
     <PackageReference Include="Duende.AccessTokenManagement.OpenIdConnect" Version="4.1.0" />
     <PackageReference Include="Duende.IdentityModel" Version="8.0.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.14" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.16" />
+    <!-- Pins a patched version of a transitive dependency of Microsoft.IdentityModel.Tokens (GHSA-jhxf-6qff-p2jg). Remove once it depends on Microsoft.Bcl.Cryptography 10.0.16 or later. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
 </Project>

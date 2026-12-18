@@ -24,6 +24,7 @@ internal sealed class IdentityServerTopology : IIdentityServer, IAsyncDisposable
     private readonly UserStore _users;
     private readonly bool _spacesOn;
     private readonly RSA _signingRsa = RSA.Create(2048);
+    private MlDsaSecurityKey? _mlDsaSigningKey;
     private IReadOnlyList<IdentityServerNode>? _nodes;
     private TestLoadBalancer? _loadBalancer;
 
@@ -115,6 +116,11 @@ internal sealed class IdentityServerTopology : IIdentityServer, IAsyncDisposable
             signingKey = new RsaSecurityKey(_signingRsa) { KeyId = $"{Name}-signing-key" };
         }
 
+        if (Builder.MlDsaSigningAlgorithm is { } mlDsaAlgorithm)
+        {
+            _mlDsaSigningKey = new MlDsaSecurityKey(MLDsa.GenerateKey(ToMlDsaAlgorithm(mlDsaAlgorithm))) { KeyId = $"{Name}-ml-dsa-signing-key" };
+        }
+
         SharedDataProtection dataProtection;
         using (log.Measure("data protection key ring"))
         {
@@ -125,7 +131,7 @@ internal sealed class IdentityServerTopology : IIdentityServer, IAsyncDisposable
         _nodes = nodes;
         for (var i = 0; i < NodeCount; i++)
         {
-            var context = new NodeContext(clock, signingKey, dataProtection, Users, Users.Nodes[i], StoreProvider, i, virtualHosts, Builder.LoginPage, _users, _spacesOn, log);
+            var context = new NodeContext(clock, signingKey, _mlDsaSigningKey, Builder.MlDsaSigningAlgorithm, dataProtection, Users, Users.Nodes[i], StoreProvider, i, virtualHosts, Builder.LoginPage, _users, _spacesOn, log);
             nodes.Add(await IdentityServerNode.StartAsync($"{Name}-node-{i + 1}", context, cancellationToken));
         }
 
@@ -164,7 +170,16 @@ internal sealed class IdentityServerTopology : IIdentityServer, IAsyncDisposable
 
         await StoreProvider.DisposeAsync();
         _signingRsa.Dispose();
+        _mlDsaSigningKey?.Dispose();
     }
+
+    private static MLDsaAlgorithm ToMlDsaAlgorithm(string algorithm) => algorithm switch
+    {
+        SecurityAlgorithms.MlDsa44 => MLDsaAlgorithm.MLDsa44,
+        SecurityAlgorithms.MlDsa65 => MLDsaAlgorithm.MLDsa65,
+        SecurityAlgorithms.MlDsa87 => MLDsaAlgorithm.MLDsa87,
+        _ => throw new ArgumentOutOfRangeException(nameof(algorithm), algorithm, "not an ML-DSA algorithm"),
+    };
 
     private InvalidOperationException NotStarted() =>
         new($"IdentityServer '{Name}' has not started yet. Use this after TestEnvironment.StartAsync completes.");
@@ -174,6 +189,8 @@ internal sealed class IdentityServerTopology : IIdentityServer, IAsyncDisposable
 internal sealed record NodeContext(
     TestClock Clock,
     SecurityKey SigningKey,
+    MlDsaSecurityKey? MlDsaSigningKey,
+    string? MlDsaSigningAlgorithm,
     SharedDataProtection DataProtection,
     InMemoryTopologyStores TopologyStores,
     NodeStores NodeStores,

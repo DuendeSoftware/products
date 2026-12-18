@@ -12,6 +12,8 @@
     <PackageReference Include="Aspire.Hosting.SqlServer" />
     <!-- Pins a patched version of a transitive dependency of the Aspire packages (GHSA-qhrr-8q5h-9q3h). -->
     <PackageReference Include="MessagePack" />
+    <!-- Pins a patched version of a transitive dependency of the Aspire packages (Aspire.Hosting.SqlServer) (GHSA-jhxf-6qff-p2jg). Remove once they depend on Microsoft.Bcl.Cryptography 10.0.16 or later. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
   </ItemGroup>
 

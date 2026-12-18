@@ -21,6 +21,8 @@ public sealed class IdentityServerTopologyBuilder
 
     internal Action<WebApplication>? LoginPage { get; private set; }
 
+    internal string? MlDsaSigningAlgorithm { get; private set; }
+
     /// <summary>Users the server knows from the start, because one of its pages needs them.</summary>
     internal List<TestUser> InitialUsers { get; } = [];
 
@@ -43,6 +45,12 @@ public sealed class IdentityServerTopologyBuilder
         ArgumentNullException.ThrowIfNull(user);
         InitialUsers.Add(user);
         return SetLoginPage(nameof(WithAutoSignIn), app => LoginPages.MapAutoSignIn(app, user));
+    }
+
+    public IdentityServerTopologyBuilder WithMlDsaSigningKey(string algorithm)
+    {
+        MlDsaSigningAlgorithm = algorithm ?? throw new ArgumentNullException(nameof(algorithm));
+        return this;
     }
 
     private IdentityServerTopologyBuilder SetLoginPage(string name, Action<WebApplication> map)

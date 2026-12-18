@@ -194,7 +194,10 @@ public class AuthorizeResponseGenerator : IAuthorizeResponseGenerator
                 }
 
                 var algorithm = credential.Algorithm;
-                stateHash = CryptoHelper.CreateHashClaimValue(request.State, algorithm);
+                if (CryptoHelper.CanCreateHashClaimValue(algorithm))
+                {
+                    stateHash = CryptoHelper.CreateHashClaimValue(request.State, algorithm);
+                }
             }
 
             var tokenRequest = new TokenCreationRequest
@@ -243,7 +246,10 @@ public class AuthorizeResponseGenerator : IAuthorizeResponseGenerator
             }
 
             var algorithm = credential.Algorithm;
-            stateHash = CryptoHelper.CreateHashClaimValue(request.State, algorithm);
+            if (CryptoHelper.CanCreateHashClaimValue(algorithm))
+            {
+                stateHash = CryptoHelper.CreateHashClaimValue(request.State, algorithm);
+            }
         }
 
         var code = new AuthorizationCode

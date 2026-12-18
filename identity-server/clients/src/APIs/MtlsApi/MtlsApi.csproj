@@ -13,6 +13,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <!-- Pins a patched version of a transitive dependency of Microsoft.IdentityModel.Tokens (GHSA-jhxf-6qff-p2jg). Remove once it depends on Microsoft.Bcl.Cryptography 10.0.16 or later. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Serilog.AspNetCore" />
   </ItemGroup>
 

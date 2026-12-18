@@ -38,8 +38,8 @@ public class KeyManagementOptions
     /// <remarks>
     /// Defaults to <c>RS256</c> without an X.509 certificate wrapper when no algorithms are
     /// specified. Supported algorithm names are <c>RS256</c>, <c>RS384</c>, <c>RS512</c>,
-    /// <c>PS256</c>, <c>PS384</c>, <c>PS512</c>, <c>ES256</c>, <c>ES384</c>, and <c>ES512</c>.
-    /// X.509 certificate wrapping is not supported for EC keys.
+    /// <c>PS256</c>, <c>PS384</c>, <c>PS512</c>, <c>ES256</c>, <c>ES384</c>, <c>ES512</c>, <c>ML-DSA-44</c>,
+    /// <c>ML-DSA-65</c>, and <c>ML-DSA-87</c>. X.509 certificate wrapping is not supported for EC or ML-DSA keys.
     /// </remarks>
     public ICollection<SigningAlgorithmOptions> SigningAlgorithms { get; set; } = new List<SigningAlgorithmOptions>();
 
@@ -175,11 +175,11 @@ public class KeyManagementOptions
             throw new Exception($"Invalid signing algorithm(s): '{values}'.");
         }
 
-        var invalidEcKeys = SigningAlgorithms.Where(x => x.IsEcKey && x.UseX509Certificate).ToArray();
-        if (invalidEcKeys.Length > 0)
+        var keysWithUnsupportedCertificateWrapping = SigningAlgorithms.Where(x => (x.IsEcKey || x.IsMlDsaKey) && x.UseX509Certificate).ToArray();
+        if (keysWithUnsupportedCertificateWrapping.Length > 0)
         {
-            var values = invalidEcKeys.Select(x => x.Name).Aggregate((x, y) => $"{x}, {y}");
-            throw new Exception($"UseX509Certificate not currently supported for EC keys. Signing algorithm(s): '{values}'.");
+            var values = keysWithUnsupportedCertificateWrapping.Select(x => x.Name).Aggregate((x, y) => $"{x}, {y}");
+            throw new Exception($"UseX509Certificate not currently supported for EC or ML-DSA keys. Signing algorithm(s): '{values}'.");
         }
 
         if (InitializationDuration < TimeSpan.Zero)
@@ -261,7 +261,8 @@ public class SigningAlgorithmOptions
     /// </summary>
     /// <remarks>
     /// Supported values are <c>RS256</c>, <c>RS384</c>, <c>RS512</c>, <c>PS256</c>,
-    /// <c>PS384</c>, <c>PS512</c>, <c>ES256</c>, <c>ES384</c>, and <c>ES512</c>.
+    /// <c>PS384</c>, <c>PS512</c>, <c>ES256</c>, <c>ES384</c>, <c>ES512</c>, <c>ML-DSA-44</c>,
+    /// <c>ML-DSA-65</c>, and <c>ML-DSA-87</c>.
     /// </remarks>
     public required string Name { get; set; }
 
@@ -270,11 +271,12 @@ public class SigningAlgorithmOptions
     /// </summary>
     /// <remarks>
     /// Defaults to <c>false</c>. X.509 certificate wrapping is not supported for EC keys
-    /// (<c>ES256</c>, <c>ES384</c>, <c>ES512</c>). Note that IdentityServer does not validate
+    /// (<c>ES256</c>, <c>ES384</c>, <c>ES512</c>) or ML-DSA keys (<c>ML-DSA-44</c>, <c>ML-DSA-65</c>, <c>ML-DSA-87</c>). Note that IdentityServer does not validate
     /// the expiration date of X.509 certificates; expired certificates must be replaced manually.
     /// </remarks>
     public bool UseX509Certificate { get; set; }
 
     internal bool IsRsaKey => Name.StartsWith('R') || Name.StartsWith('P');
     internal bool IsEcKey => Name.StartsWith('E');
+    internal bool IsMlDsaKey => CryptoHelper.IsMlDsaAlgorithm(Name);
 }

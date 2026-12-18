@@ -175,14 +175,16 @@ public class InputLengthRestrictions
     public int UserCode { get; set; } = Default;
 
     /// <summary>
-    /// Gets or sets the maximum allowed length for the <c>id_token_hint</c> parameter. Defaults to 4000.
+    /// Gets or sets the maximum allowed length for the <c>id_token_hint</c> parameter. Defaults to 8000,
+    /// which fits an ID token signed with ML-DSA-87 (about 6,500 characters).
     /// </summary>
-    public int IdTokenHint { get; set; } = 4000;
+    public int IdTokenHint { get; set; } = 8000;
 
     /// <summary>
-    /// Gets or sets the maximum allowed length for the CIBA <c>login_hint_token</c> parameter. Defaults to 4000.
+    /// Gets or sets the maximum allowed length for the CIBA <c>login_hint_token</c> parameter. Defaults to 8000,
+    /// which fits a token signed with ML-DSA-87 (about 6,500 characters).
     /// </summary>
-    public int LoginHintToken { get; set; } = 4000;
+    public int LoginHintToken { get; set; } = 8000;
 
     /// <summary>
     /// Gets or sets the maximum allowed length for the CIBA <c>auth_req_id</c> parameter. Defaults to 100.
@@ -196,7 +198,8 @@ public class InputLengthRestrictions
     public int DPoPKeyThumbprint { get; set; } = Default;
 
     /// <summary>
-    /// Gets or sets the maximum allowed length for DPoP proof token strings. Defaults to 4000.
+    /// Gets or sets the maximum allowed length for DPoP proof token strings. Defaults to 12000,
+    /// which fits a proof signed with ML-DSA-87 (about 11,100 characters).
     /// </summary>
-    public int DPoPProofToken { get; set; } = 4000;
+    public int DPoPProofToken { get; set; } = 12000;
 }

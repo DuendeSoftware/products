@@ -5,6 +5,8 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
 using Duende.IdentityModel;
 using Duende.IdentityModel.Client;
 using Duende.IdentityServer.Configuration;
@@ -95,12 +97,25 @@ public class DPoPTokenEndpointTests : DPoPEndpointTestBase
     [Trait("Category", Category)]
     public async Task dpop_proof_token_too_long_should_fail()
     {
-        Payload.Add("foo", new string('x', 3000));
+        Payload.Add("foo", new string('x', 8300));
         var request = CreateClientCredentialsTokenRequest();
 
         var response = await Pipeline.BackChannelClient.RequestClientCredentialsTokenAsync(request);
 
         response.IsError.ShouldBeTrue();
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task dpop_proof_token_longer_than_configured_limit_should_fail()
+    {
+        Pipeline.Options.InputLengthRestrictions.DPoPProofToken = 4000;
+        Payload.Add("foo", new string('x', 3000));
+        var request = CreateClientCredentialsTokenRequest();
+
+        var response = await Pipeline.BackChannelClient.RequestClientCredentialsTokenAsync(request, TestContext.Current.CancellationToken);
+
+        response.Error.ShouldBe(OidcConstants.TokenErrors.InvalidDPoPProof, "an operator's own DPoP proof limit wins over the default");
     }
 
     [Fact]
@@ -262,6 +277,28 @@ public class DPoPTokenEndpointTests : DPoPEndpointTestBase
 
     [Fact]
     [Trait("Category", Category)]
+    public async Task public_client_should_not_be_able_to_use_different_ml_dsa_key_for_refresh_token_request()
+    {
+        Pipeline.Options.DPoP.SupportedDPoPSigningAlgorithms.Add("ML-DSA-65");
+        var clientKey = CreateNewMlDsaKey("ML-DSA-65");
+        var codeRequest = await CreateAuthCodeTokenRequestAsync(clientId: "client2", omitDPoPProofAtTokenEndpoint: true);
+        codeRequest.Headers.Add("DPoP", CreateDPoPProofToken("ML-DSA-65", clientKey));
+        var codeResponse = await Pipeline.BackChannelClient.RequestAuthorizationCodeTokenAsync(codeRequest, TestContext.Current.CancellationToken);
+
+        codeResponse.ShouldHaveDPoPThumbprint(JKT);
+
+        var otherKey = CreateNewMlDsaKey("ML-DSA-65");
+        var rtRequest = CreateRefreshTokenRequest(codeResponse, clientId: "client2", omitDPoPProof: true);
+        rtRequest.Headers.Add("DPoP", CreateDPoPProofToken("ML-DSA-65", otherKey));
+
+        var rtResponse = await Pipeline.BackChannelClient.RequestRefreshTokenAsync(rtRequest, TestContext.Current.CancellationToken);
+
+        rtResponse.Error.ShouldBe(OidcConstants.TokenErrors.InvalidDPoPProof);
+        rtResponse.ErrorDescription.ShouldBe("The DPoP proof token in the refresh token request does not match the original used.", "a public client's refresh token is bound to the ML-DSA key of its first proof, so a valid proof from another ML-DSA key can't refresh it");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
     public async Task public_client_should_not_be_able_to_refresh_with_proof_signed_by_x5c_key_instead_of_bound_key()
     {
         CreateNewRSAKey();
@@ -347,6 +384,22 @@ public class DPoPTokenEndpointTests : DPoPEndpointTestBase
         var codeRequest = await CreateAuthCodeTokenRequestAsync(dpopJkt: JKT);
 
         var codeResponse = await Pipeline.BackChannelClient.RequestAuthorizationCodeTokenAsync(codeRequest);
+        codeResponse.ShouldHaveDPoPThumbprint(JKT);
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task dpop_proof_at_par_should_bind_the_code_to_its_key(string alg, KeyType keyType)
+    {
+        Pipeline.Options.DPoP.SupportedDPoPSigningAlgorithms.Add(alg);
+        var signingKey = CreateNewKey(alg, keyType);
+        var parProofToken = CreateDPoPProofToken(alg, signingKey, htu: IdentityServerPipeline.ParEndpoint);
+        var codeRequest = await CreateAuthCodeTokenRequestAsync(omitDPoPProofAtTokenEndpoint: true, dpopProof: parProofToken, parMode: ParMode.DpopHeader);
+        codeRequest.Headers.Add("DPoP", CreateDPoPProofToken(alg, signingKey));
+
+        var codeResponse = await Pipeline.BackChannelClient.RequestAuthorizationCodeTokenAsync(codeRequest, TestContext.Current.CancellationToken);
+
         codeResponse.ShouldHaveDPoPThumbprint(JKT);
     }
 
@@ -485,31 +538,33 @@ public class DPoPTokenEndpointTests : DPoPEndpointTestBase
         }
     }
 
-    public enum KeyType { RSA, EC }
+    public enum KeyType { RSA, EC, MlDsa }
+
+    public static TheoryData<string, KeyType> SupportedSigningAlgorithms => new()
+    {
+        { "RS256", KeyType.RSA },
+        { "RS384", KeyType.RSA },
+        { "RS512", KeyType.RSA },
+        { "PS256", KeyType.RSA },
+        { "PS384", KeyType.RSA },
+        { "PS512", KeyType.RSA },
+        { "ES256", KeyType.EC },
+        { "ES384", KeyType.EC },
+        { "ES512", KeyType.EC },
+        { "ML-DSA-44", KeyType.MlDsa },
+        { "ML-DSA-65", KeyType.MlDsa },
+        { "ML-DSA-87", KeyType.MlDsa },
+    };
 
     [Theory]
-    [InlineData("RS256", KeyType.RSA)]
-    [InlineData("RS384", KeyType.RSA)]
-    [InlineData("RS512", KeyType.RSA)]
-    [InlineData("PS256", KeyType.RSA)]
-    [InlineData("PS384", KeyType.RSA)]
-    [InlineData("PS512", KeyType.RSA)]
-    [InlineData("ES256", KeyType.EC)]
-    [InlineData("ES384", KeyType.EC)]
-    [InlineData("ES512", KeyType.EC)]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
     [Trait("Category", Category)]
     public async Task all_supported_signing_algorithms_should_work(string alg, KeyType keyType)
     {
-        if (keyType == KeyType.RSA)
-        {
-            CreateNewRSAKey();
-        }
-        else
-        {
-            CreateNewECKey();
-        }
+        Pipeline.Options.DPoP.SupportedDPoPSigningAlgorithms.Add(alg);
+        var signingKey = CreateNewKey(alg, keyType);
 
-        var proofToken = CreateDPoPProofToken(alg);
+        var proofToken = CreateDPoPProofToken(alg, signingKey);
         var request = CreateClientCredentialsTokenRequest(proofToken);
 
         var response = await Pipeline.BackChannelClient.RequestClientCredentialsTokenAsync(request);
@@ -518,6 +573,105 @@ public class DPoPTokenEndpointTests : DPoPEndpointTestBase
         response.TokenType.ShouldBe("DPoP");
         var jkt = GetJKTFromAccessToken(response);
         jkt.ShouldBe(JKT);
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task altered_dpop_proof_should_fail(string alg, KeyType keyType)
+    {
+        Pipeline.Options.DPoP.SupportedDPoPSigningAlgorithms.Add(alg);
+        var signingKey = CreateNewKey(alg, keyType);
+        var proofToken = CreateDPoPProofToken(alg, signingKey);
+
+        var signatureStart = proofToken.LastIndexOf('.') + 1;
+        var alteredProofToken = proofToken[..signatureStart] + (proofToken[signatureStart] == 'A' ? 'B' : 'A') + proofToken[(signatureStart + 1)..];
+        var request = CreateClientCredentialsTokenRequest(alteredProofToken);
+
+        var response = await Pipeline.BackChannelClient.RequestClientCredentialsTokenAsync(request, TestContext.Current.CancellationToken);
+
+        response.Error.ShouldBe(OidcConstants.TokenErrors.InvalidDPoPProof);
+        response.ErrorDescription.ShouldBe("Invalid signature on DPoP token.", "a proof whose signature doesn't match its content is refused");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task ml_dsa_proof_should_fail_with_default_algorithms()
+    {
+        var signingKey = CreateNewMlDsaKey("ML-DSA-65");
+        var request = CreateClientCredentialsTokenRequest(CreateDPoPProofToken("ML-DSA-65", signingKey));
+
+        var response = await Pipeline.BackChannelClient.RequestClientCredentialsTokenAsync(request, TestContext.Current.CancellationToken);
+
+        response.Error.ShouldBe(OidcConstants.TokenErrors.InvalidDPoPProof);
+        response.ErrorDescription.ShouldBe("Invalid 'alg' value.", "the default DPoP algorithms don't include ML-DSA, so a host accepts ML-DSA proofs only when the operator lists the algorithm");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task akp_jwk_with_private_key_should_fail()
+    {
+        Pipeline.Options.DPoP.SupportedDPoPSigningAlgorithms.Add("ML-DSA-65");
+        var signingKey = CreateNewMlDsaKey("ML-DSA-65");
+
+        var jwkWithPrivateSeed = JsonSerializer.Deserialize<Dictionary<string, string>>(PublicJWK);
+        jwkWithPrivateSeed["priv"] = Base64UrlEncoder.Encode(signingKey.MLDsa.ExportMLDsaPrivateSeed());
+        CreateHeaderValuesFromPublicKey(JsonSerializer.Serialize(jwkWithPrivateSeed));
+        var request = CreateClientCredentialsTokenRequest(CreateDPoPProofToken("ML-DSA-65", signingKey));
+
+        var response = await Pipeline.BackChannelClient.RequestClientCredentialsTokenAsync(request, TestContext.Current.CancellationToken);
+
+        response.Error.ShouldBe(OidcConstants.TokenErrors.InvalidDPoPProof);
+        response.ErrorDescription.ShouldBe("'jwk' value contains a private key.", "a proof's jwk must never carry the client's private key");
+    }
+
+    [Theory]
+    [InlineData("RS256", KeyType.RSA, "ML-DSA-65")]
+    [InlineData("ML-DSA-65", KeyType.MlDsa, "RS256")]
+    [InlineData("ML-DSA-44", KeyType.MlDsa, "ML-DSA-65")]
+    [Trait("Category", Category)]
+    public async Task dpop_proof_whose_alg_does_not_fit_its_jwk_should_fail(string keyAlg, KeyType keyType, string proofAlg)
+    {
+        Pipeline.Options.DPoP.SupportedDPoPSigningAlgorithms.Add("ML-DSA-44");
+        Pipeline.Options.DPoP.SupportedDPoPSigningAlgorithms.Add("ML-DSA-65");
+        var signingKey = CreateNewKey(keyAlg, keyType);
+
+        var header = Base64UrlEncoder.Encode(JsonSerializer.Serialize(new Dictionary<string, object>(Header) { ["alg"] = proofAlg }));
+        var payload = Base64UrlEncoder.Encode(JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["jti"] = CryptoRandom.CreateUniqueId(),
+            ["htm"] = "POST",
+            ["htu"] = IdentityServerPipeline.TokenEndpoint,
+            ["iat"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+        }));
+        var signatureByTheJwkKey = signingKey.CryptoProviderFactory.CreateForSigning(signingKey, keyAlg).Sign(Encoding.ASCII.GetBytes(header + "." + payload));
+        var proofWhoseAlgDoesNotFitItsJwk = header + "." + payload + "." + Base64UrlEncoder.Encode(signatureByTheJwkKey);
+        var request = CreateClientCredentialsTokenRequest(proofWhoseAlgDoesNotFitItsJwk);
+
+        var response = await Pipeline.BackChannelClient.RequestClientCredentialsTokenAsync(request, TestContext.Current.CancellationToken);
+
+        response.Error.ShouldBe(OidcConstants.TokenErrors.InvalidDPoPProof);
+        response.ErrorDescription.ShouldBe("Invalid signature on DPoP token.", "a key verifies only proofs made with the algorithm it belongs to, so a proof whose alg names another algorithm or ML-DSA strength than its jwk is refused");
+    }
+
+    [Theory]
+    [InlineData("alg")]
+    [InlineData("pub")]
+    [Trait("Category", Category)]
+    public async Task akp_jwk_without_alg_or_pub_should_fail(string missingMember)
+    {
+        Pipeline.Options.DPoP.SupportedDPoPSigningAlgorithms.Add("ML-DSA-65");
+        var signingKey = CreateNewMlDsaKey("ML-DSA-65");
+
+        var jwkWithoutMember = JsonSerializer.Deserialize<Dictionary<string, string>>(PublicJWK);
+        jwkWithoutMember.Remove(missingMember);
+        CreateHeaderValuesFromPublicKey(JsonSerializer.Serialize(jwkWithoutMember));
+        var request = CreateClientCredentialsTokenRequest(CreateDPoPProofToken("ML-DSA-65", signingKey));
+
+        var response = await Pipeline.BackChannelClient.RequestClientCredentialsTokenAsync(request, TestContext.Current.CancellationToken);
+
+        response.Error.ShouldBe(OidcConstants.TokenErrors.InvalidDPoPProof);
+        response.ErrorDescription.ShouldBe("Invalid 'jwk' value.", "an AKP jwk without alg or pub names no key that a token can be bound to");
     }
 
     [Fact]
@@ -567,6 +721,21 @@ public class DPoPTokenEndpointTests : DPoPEndpointTestBase
         var json = await response.Content.ReadAsStringAsync();
         json.ShouldContain("access_token");
         json.ShouldContain("\"token_type\":\"DPoP\"");
+    }
+
+    private SecurityKey CreateNewKey(string alg, KeyType keyType)
+    {
+        switch (keyType)
+        {
+            case KeyType.RSA:
+                CreateNewRSAKey();
+                return new Microsoft.IdentityModel.Tokens.JsonWebKey(PrivateJWK);
+            case KeyType.EC:
+                CreateNewECKey();
+                return new Microsoft.IdentityModel.Tokens.JsonWebKey(PrivateJWK);
+            default:
+                return CreateNewMlDsaKey(alg);
+        }
     }
 }
 

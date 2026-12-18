@@ -34,6 +34,7 @@ internal class AuthorizeRequestValidator : IAuthorizeRequestValidator
     private readonly LicenseUsageTracker _licenseUsage;
     private readonly ClientLoadedTracker _clientLoadedTracker;
     private readonly ResourceLoadedTracker _resourceLoadedTracker;
+    private readonly IKeyMaterialService _keyMaterialService;
     private readonly ILogger<AuthorizeRequestValidator> _logger;
 
     private readonly ResponseTypeEqualityComparer
@@ -53,6 +54,7 @@ internal class AuthorizeRequestValidator : IAuthorizeRequestValidator
         LicenseUsageTracker licenseUsage,
         ClientLoadedTracker clientLoadedTracker,
         ResourceLoadedTracker resourceLoadedTracker,
+        IKeyMaterialService keyMaterialService,
         ILogger<AuthorizeRequestValidator> logger)
     {
         _options = options;
@@ -67,6 +69,7 @@ internal class AuthorizeRequestValidator : IAuthorizeRequestValidator
         _licenseUsage = licenseUsage;
         _clientLoadedTracker = clientLoadedTracker;
         _resourceLoadedTracker = resourceLoadedTracker;
+        _keyMaterialService = keyMaterialService;
         _logger = logger;
     }
 
@@ -82,6 +85,7 @@ internal class AuthorizeRequestValidator : IAuthorizeRequestValidator
         LicenseUsageTracker licenseUsage,
         ClientLoadedTracker clientLoadedTracker,
         ResourceLoadedTracker resourceLoadedTracker,
+        IKeyMaterialService keyMaterialService,
         ILogger<AuthorizeRequestValidator> logger)
         : this(
             options,
@@ -96,6 +100,7 @@ internal class AuthorizeRequestValidator : IAuthorizeRequestValidator
             licenseUsage,
             clientLoadedTracker,
             resourceLoadedTracker,
+            keyMaterialService,
             logger)
     {
     }
@@ -167,6 +172,12 @@ internal class AuthorizeRequestValidator : IAuthorizeRequestValidator
         if (mandatoryResult.IsError)
         {
             return mandatoryResult;
+        }
+
+        var identityTokenSigningResult = await ValidateIdentityTokenSigningAlgorithmsAsync(request, ct);
+        if (identityTokenSigningResult.IsError)
+        {
+            return identityTokenSigningResult;
         }
 
         // scope, scope restrictions and plausibility, and resource indicators
@@ -508,6 +519,32 @@ internal class AuthorizeRequestValidator : IAuthorizeRequestValidator
         }
 
         request.CodeChallengeMethod = codeChallengeMethod;
+
+        return Valid(request);
+    }
+
+    private async Task<AuthorizeRequestValidationResult> ValidateIdentityTokenSigningAlgorithmsAsync(ValidatedAuthorizeRequest request, Ct ct)
+    {
+        // OpenID Connect Core (sections 3.2.2.10 and 3.3.2.11) requires at_hash in an ID token issued from the
+        // authorize endpoint with an access token, and c_hash with a code. A client that names no algorithm is
+        // signed with the default key, so that key is checked instead.
+        var responseTypes = request.ResponseType.FromSpaceSeparatedString().ToArray();
+        var issuesIdentityToken = responseTypes.Contains(OidcConstants.ResponseTypes.IdToken);
+        var issuesCodeOrAccessToken = responseTypes.Contains(OidcConstants.ResponseTypes.Code) || responseTypes.Contains(OidcConstants.ResponseTypes.Token);
+        if (!issuesIdentityToken || !issuesCodeOrAccessToken)
+        {
+            return Valid(request);
+        }
+
+        var signingAlgorithms = request.Client.AllowedIdentityTokenSigningAlgorithms;
+        var canCreateHashClaims = signingAlgorithms.Count > 0
+            ? signingAlgorithms.All(CryptoHelper.CanCreateHashClaimValue)
+            : CryptoHelper.CanCreateHashClaimValue((await _keyMaterialService.GetSigningCredentialsAsync(signingAlgorithms, ct)).Algorithm);
+        if (!canCreateHashClaims)
+        {
+            LogInformation("This client's ID tokens can be signed with an algorithm that can't produce the at_hash or c_hash this response type requires", request);
+            return Invalid(request, OidcConstants.AuthorizeErrors.UnsupportedResponseType, "This client's ID tokens can be signed with an algorithm that can't produce the c_hash or at_hash this response type requires; use the code flow");
+        }
 
         return Valid(request);
     }

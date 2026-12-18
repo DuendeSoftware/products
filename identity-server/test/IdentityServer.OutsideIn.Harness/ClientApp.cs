@@ -65,10 +65,18 @@ public sealed class ClientAppBuilder
 
     internal bool HasUserInfoEndpoint { get; private set; }
 
+    internal string? IdentityTokenSigningAlgorithm { get; private set; }
+
     /// <summary>The issuer the app signs users in with. Required.</summary>
     public ClientAppBuilder UseAuthority(IIssuer issuer)
     {
         Authority = issuer ?? throw new ArgumentNullException(nameof(issuer));
+        return this;
+    }
+
+    public ClientAppBuilder RequireIdentityTokenSigningAlgorithm(string algorithm)
+    {
+        IdentityTokenSigningAlgorithm = algorithm ?? throw new ArgumentNullException(nameof(algorithm));
         return this;
     }
 
@@ -153,6 +161,10 @@ internal sealed class ClientApp : IWebApp, IAsyncDisposable
                 options.MapInboundClaims = false;
                 options.SaveTokens = false;
                 options.TokenValidationParameters.NameClaimType = JwtClaimTypes.Name;
+                if (_builder.IdentityTokenSigningAlgorithm is { } identityTokenSigningAlgorithm)
+                {
+                    options.TokenValidationParameters.ValidAlgorithms = [identityTokenSigningAlgorithm];
+                }
                 HarnessOidcClient.Apply(options, Name, clock, virtualHosts);
             });
         builder.Services.AddAuthorization();

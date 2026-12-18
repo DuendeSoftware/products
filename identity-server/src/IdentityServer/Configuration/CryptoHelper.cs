@@ -43,6 +43,21 @@ public static class CryptoHelper
         KeyId = CryptoRandom.CreateUniqueId(16, CryptoRandom.OutputFormat.Hex)
     };
 
+#pragma warning disable CA2000 // The key doesn't dispose the MLDsa it wraps; like the RSA and ECDSA keys above, it is left to the garbage collector
+    internal static MlDsaSecurityKey CreateMlDsaSecurityKey(string signingAlgorithm) => new(MLDsa.GenerateKey(GetMlDsaAlgorithm(signingAlgorithm)))
+#pragma warning restore CA2000
+    {
+        KeyId = CryptoRandom.CreateUniqueId(16, CryptoRandom.OutputFormat.Hex)
+    };
+
+    internal static MLDsaAlgorithm GetMlDsaAlgorithm(string signingAlgorithm) => signingAlgorithm switch
+    {
+        SecurityAlgorithms.MlDsa44 => MLDsaAlgorithm.MLDsa44,
+        SecurityAlgorithms.MlDsa65 => MLDsaAlgorithm.MLDsa65,
+        SecurityAlgorithms.MlDsa87 => MLDsaAlgorithm.MLDsa87,
+        _ => throw new InvalidOperationException($"Invalid signing algorithm: {signingAlgorithm}")
+    };
+
     /// <summary>
     /// Creates an RSA security key.
     /// </summary>
@@ -58,6 +73,9 @@ public static class CryptoHelper
 
         return key;
     }
+
+    internal static bool IsMlDsaAlgorithm(string? signingAlgorithm) =>
+        signingAlgorithm is SecurityAlgorithms.MlDsa44 or SecurityAlgorithms.MlDsa65 or SecurityAlgorithms.MlDsa87;
 
     /// <summary>
     /// Creates the hash for the various hash claims (e.g. c_hash, at_hash or s_hash).
@@ -85,29 +103,44 @@ public static class CryptoHelper
     /// <param name="signingAlgorithm"></param>
     /// <returns></returns>
     /// <exception cref="InvalidOperationException"></exception>
-    public static (Func<byte[], byte[]> hashFunction, int hashLength) GetHashFunctionForSigningAlgorithm(string signingAlgorithm)
+    public static (Func<byte[], byte[]> hashFunction, int hashLength) GetHashFunctionForSigningAlgorithm(string signingAlgorithm) =>
+        TryGetHashFunctionForSigningAlgorithm(signingAlgorithm, out var hash)
+            ? hash
+            : throw new InvalidOperationException($"Invalid signing algorithm: {signingAlgorithm}");
+
+    internal static bool CanCreateHashClaimValue(string tokenSigningAlgorithm) =>
+        TryGetHashFunctionForSigningAlgorithm(tokenSigningAlgorithm, out _);
+
+    private static bool TryGetHashFunctionForSigningAlgorithm(string signingAlgorithm, out (Func<byte[], byte[]> hashFunction, int hashLength) hash)
     {
+        hash = default;
         if (signingAlgorithm.Length < 3)
         {
-            throw new InvalidOperationException($"Invalid signing algorithm: {signingAlgorithm}");
+            return false;
         }
 
         var algorithm = signingAlgorithm.AsSpan().Trim()[^3..];
 
-        if (int.TryParse(algorithm, out var hashLength))
+        if (!int.TryParse(algorithm, out var hashLength))
         {
-            Func<byte[], byte[]> hashFunction = hashLength switch
-            {
-                256 => SHA256.HashData,
-                384 => SHA384.HashData,
-                512 => SHA512.HashData,
-                _ => throw new InvalidOperationException($"Invalid signing algorithm: {signingAlgorithm}"),
-            };
-
-            return (hashFunction, hashLength);
+            return false;
         }
 
-        throw new InvalidOperationException($"Invalid signing algorithm: {signingAlgorithm}");
+        Func<byte[], byte[]>? hashFunction = hashLength switch
+        {
+            256 => SHA256.HashData,
+            384 => SHA384.HashData,
+            512 => SHA512.HashData,
+            _ => null,
+        };
+
+        if (hashFunction == null)
+        {
+            return false;
+        }
+
+        hash = (hashFunction, hashLength);
+        return true;
     }
 
     /// <summary>

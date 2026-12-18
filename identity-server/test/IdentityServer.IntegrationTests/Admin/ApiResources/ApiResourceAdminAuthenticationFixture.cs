@@ -5,6 +5,7 @@
 
 using System.Security.Cryptography.X509Certificates;
 using Duende.IdentityServer.Admin;
+using Duende.IdentityServer.Configuration;
 using Duende.IdentityServer.IntegrationTests.Common;
 using Duende.IdentityServer.IntegrationTests.TestFramework;
 using Duende.IdentityServer.IntegrationTests.TestFramework.TestIsolation;
@@ -46,6 +47,8 @@ public sealed class ApiResourceAdminAuthenticationFixture : IAsyncLifetime
     /// </summary>
     public IResourceStore ResourceStore => _adminScope!.ServiceProvider.GetRequiredService<IResourceStore>();
 
+    public Action<IdentityServerOptions> ConfigureIdentityServerOptions = _ => { };
+
     public async ValueTask InitializeAsync()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -69,6 +72,7 @@ public sealed class ApiResourceAdminAuthenticationFixture : IAsyncLifetime
                         options.EmitStaticAudienceClaim = true;
                         options.KeyManagement.Enabled = false;
                         options.MutualTls.Enabled = true;
+                        ConfigureIdentityServerOptions(options);
                     })
                     .AddStorage(storage =>
                         storage.AddSqlite(opt =>

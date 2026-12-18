@@ -5,6 +5,8 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Duende.IdentityModel;
 using Duende.IdentityModel.Client;
@@ -225,6 +227,23 @@ public abstract class DPoPEndpointTestBase
         });
 
         CreateHeaderValuesFromPublicKey();
+    }
+
+    protected MlDsaSecurityKey CreateNewMlDsaKey(string algorithm)
+    {
+        var key = CryptoHelper.CreateMlDsaSecurityKey(algorithm);
+        var pub = Base64UrlEncoder.Encode(key.MLDsa.ExportMLDsaPublicKey());
+        // The RFC 7638 thumbprint over the members RFC 9964 section 6 names, built here rather than by the library under test
+        JKT = Base64UrlEncoder.Encode(SHA256.HashData(Encoding.UTF8.GetBytes($$"""{"alg":"{{algorithm}}","kty":"AKP","pub":"{{pub}}"}""")));
+        PublicJWK = JsonSerializer.Serialize(new
+        {
+            kty = "AKP",
+            alg = algorithm,
+            pub
+        });
+
+        CreateHeaderValuesFromPublicKey();
+        return key;
     }
 
     protected void CreateHeaderValuesFromPublicKey(string publicJwk = null)

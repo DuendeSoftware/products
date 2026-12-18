@@ -8,6 +8,8 @@ using Duende.IdentityServer.Configuration;
 using Duende.IdentityServer.Licensing.V2;
 using Duende.IdentityServer.Licensing.V2.Diagnostics;
 using Duende.IdentityServer.Models;
+using Duende.IdentityServer.Services;
+using Duende.IdentityServer.Services.KeyManagement;
 using Duende.IdentityServer.Stores;
 using Duende.IdentityServer.Validation;
 using UnitTests.Common;
@@ -56,6 +58,10 @@ public class Authorize_ProtocolValidation_Resources
             LicenseUsageTracker.CreateForTests(),
             new ClientLoadedTracker(),
             new ResourceLoadedTracker(),
+            new DefaultKeyMaterialService(
+                new IValidationKeysStore[] { },
+                new ISigningCredentialStore[] { new InMemorySigningCredentialsStore(TestCert.LoadSigningCredentials()) },
+                new NopAutomaticKeyManagerKeyStore()),
             TestLogger.Create<AuthorizeRequestValidator>());
 
     [Fact]

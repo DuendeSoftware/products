@@ -31,6 +31,14 @@ public abstract class CibaTestsBase
     private TestUser _user;
     private Client _cibaClient;
 
+    public static TheoryData<string> SupportedSigningAlgorithms =>
+    [
+        "RS256", "RS384", "RS512",
+        "PS256", "PS384", "PS512",
+        "ES256", "ES384", "ES512",
+        "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"
+    ];
+
     protected CibaTestsBase()
     {
         _mockPipeline.OnPostConfigureServices += services =>
@@ -117,7 +125,7 @@ public abstract class CibaTestsBase
         _mockCibaUserValidator.Result.Subject = new ClaimsPrincipal(ci);
     }
 
-    private string CreateRequestObject(IDictionary<string, string> values)
+    private string CreateRequestObject(IDictionary<string, string> values, SigningCredentials signingCredentials = null)
     {
         var claims = new List<Claim>();
 
@@ -148,7 +156,7 @@ public abstract class CibaTestsBase
             claims,
             now,
             now.AddMinutes(1),
-            new SigningCredentials(new Microsoft.IdentityModel.Tokens.JsonWebKey(rsaKey), "RS256")
+            signingCredentials ?? new SigningCredentials(new Microsoft.IdentityModel.Tokens.JsonWebKey(rsaKey), "RS256")
         );
 
         var tokenHandler = new JwtSecurityTokenHandler();
@@ -354,6 +362,79 @@ public abstract class CibaTestsBase
         values.ContainsKey("auth_req_id").ShouldBeTrue();
         values.ContainsKey("expires_in").ShouldBeTrue();
         values.ContainsKey("interval").ShouldBeTrue();
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task request_object_signed_with_each_supported_algorithm_should_return_valid_result(string algorithm)
+    {
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Add(algorithm);
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _cibaClient.ClientSecrets.Add(clientPublicKey);
+        var req = new Dictionary<string, string>
+        {
+            { "jti", Guid.NewGuid().ToString("n") },
+            { "scope", "openid profile scope1 offline_access" },
+            { "login_hint", "this means bob" },
+            { "binding_message", Guid.NewGuid().ToString("n") },
+        };
+        var body = new Dictionary<string, string>
+        {
+            { "client_id", "client1" },
+            { "client_secret", "secret" },
+            { "request", CreateRequestObject(req, clientSigningCredentials) },
+        };
+
+        SetValidatedUser();
+
+        var response = await _mockPipeline.BackChannelClient.PostAsync(
+            IdentityServerPipeline.BackchannelAuthenticationEndpoint,
+            new FormUrlEncodedContent(body),
+            _ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, $"a CIBA request object signed with {algorithm} by a key the client registered is accepted when the operator lists {algorithm}");
+
+        var json = await response.Content.ReadAsStringAsync(_ct);
+        var values = JsonSerializer.Deserialize<Dictionary<string, object>>(json);
+        values.ContainsKey("auth_req_id").ShouldBeTrue("the client gets an auth_req_id to poll the token endpoint with");
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task request_object_signed_with_unlisted_algorithm_should_return_error(string algorithm)
+    {
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Remove(algorithm);
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _cibaClient.ClientSecrets.Add(clientPublicKey);
+        var req = new Dictionary<string, string>
+        {
+            { "jti", Guid.NewGuid().ToString("n") },
+            { "scope", "openid profile scope1 offline_access" },
+            { "login_hint", "this means bob" },
+            { "binding_message", Guid.NewGuid().ToString("n") },
+        };
+        var body = new Dictionary<string, string>
+        {
+            { "client_id", "client1" },
+            { "client_secret", "secret" },
+            { "request", CreateRequestObject(req, clientSigningCredentials) },
+        };
+
+        SetValidatedUser();
+
+        var response = await _mockPipeline.BackChannelClient.PostAsync(
+            IdentityServerPipeline.BackchannelAuthenticationEndpoint,
+            new FormUrlEncodedContent(body),
+            _ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, $"a CIBA request object signed with {algorithm} is refused when the operator doesn't list {algorithm}");
+
+        var json = await response.Content.ReadAsStringAsync(_ct);
+        var values = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json);
+        values["error"].GetString().ShouldBe("invalid_request_object", "the client learns its request object was refused");
+        values["error_description"].GetString().ShouldBe("Invalid JWT request", "the refusal comes from verifying the request object, not from another CIBA parameter");
     }
 
     [Fact]
@@ -1429,7 +1510,7 @@ public abstract class CibaTestsBase
             { "client_id", "client1" },
             { "client_secret", "secret" },
             { "scope", "openid profile scope1 offline_access" },
-            { "login_hint_token", "this means bob" + new string('x', 4000) },
+            { "login_hint_token", "this means bob" + new string('x', 8000) },
             { "binding_message", bindingMessage },
         };
 
@@ -1458,7 +1539,7 @@ public abstract class CibaTestsBase
             { "client_id", "client1" },
             { "client_secret", "secret" },
             { "scope", "openid profile scope1 offline_access" },
-            { "id_token_hint", "this means bob" + new string('x', 4000) },
+            { "id_token_hint", "this means bob" + new string('x', 8000) },
             { "binding_message", bindingMessage },
         };
 
@@ -1565,6 +1646,31 @@ public abstract class CibaTestsBase
 
         _mockCibaUserNotificationService.LoginRequest.Subject.HasClaim("sub", _user.SubjectId).ShouldBeTrue();
         _mockCibaUserValidator.UserValidatorContext.LoginHintToken.ShouldBe("xoxo");
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task when_a_ciba_client_sends_a_6500_character_login_hint_token_with_default_limits_expect_it_accepted()
+    {
+        const int MlDsa87TokenLength = 6500;
+        var loginHintToken = new string('a', MlDsa87TokenLength);
+        var body = new Dictionary<string, string>
+        {
+            { "client_id", "client1" },
+            { "client_secret", "secret" },
+            { "scope", "openid profile scope1 offline_access" },
+            { "login_hint_token", loginHintToken },
+            { "binding_message", Guid.NewGuid().ToString("n") },
+        };
+        SetValidatedUser();
+
+        var response = await _mockPipeline.BackChannelClient.PostAsync(
+            IdentityServerPipeline.BackchannelAuthenticationEndpoint,
+            new FormUrlEncodedContent(body), _ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, "a login_hint_token as long as an ML-DSA-87 signed token fits the default length limit");
+
+        _mockCibaUserValidator.UserValidatorContext.LoginHintToken.ShouldBe(loginHintToken, "the whole login_hint_token reaches the user validator");
     }
 
     [Fact]

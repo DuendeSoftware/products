@@ -47,6 +47,28 @@ public class LocalApiAuthenticationTests
         return JsonSerializer.Serialize(jsonWebKey);
     }
 
+    public static TheoryData<string> SupportedSigningAlgorithms =>
+    [
+        "RS256", "RS384", "RS512",
+        "PS256", "PS384", "PS512",
+        "ES256", "ES384", "ES512",
+        "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"
+    ];
+
+    private static string GenerateJwk(string algorithm)
+    {
+        var jsonWebKey = algorithm switch
+        {
+            ['R', ..] or ['P', ..] => JsonWebKeyConverter.ConvertFromRSASecurityKey(new RsaSecurityKey(RSA.Create(2048))),
+            "ES256" => JsonWebKeyConverter.ConvertFromECDsaSecurityKey(new ECDsaSecurityKey(ECDsa.Create(ECCurve.NamedCurves.nistP256))),
+            "ES384" => JsonWebKeyConverter.ConvertFromECDsaSecurityKey(new ECDsaSecurityKey(ECDsa.Create(ECCurve.NamedCurves.nistP384))),
+            "ES512" => JsonWebKeyConverter.ConvertFromECDsaSecurityKey(new ECDsaSecurityKey(ECDsa.Create(ECCurve.NamedCurves.nistP521))),
+            _ => JsonWebKeyConverter.ConvertFromMlDsaSecurityKey(CryptoHelper.CreateMlDsaSecurityKey(algorithm)),
+        };
+        jsonWebKey.Alg = algorithm;
+        return JsonSerializer.Serialize(jsonWebKey);
+    }
+
     public LocalApiAuthenticationTests()
     {
         _pipeline.Clients.AddRange(new Client[] {
@@ -136,7 +158,7 @@ public class LocalApiAuthenticationTests
         _pipeline.Initialize();
     }
 
-    private async Task<string> GetAccessTokenAsync(bool dpop = false, bool reference = false)
+    private async Task<string> GetAccessTokenAsync(bool dpop = false, bool reference = false, string jwkString = null)
     {
         var req = new ClientCredentialsTokenRequest
         {
@@ -148,7 +170,7 @@ public class LocalApiAuthenticationTests
 
         if (dpop)
         {
-            req.DPoPProofToken = CreateProofToken("POST", "https://server/connect/token");
+            req.DPoPProofToken = CreateProofToken("POST", "https://server/connect/token", jwkString: jwkString);
         }
 
         var result = await _pipeline.BackChannelClient.RequestClientCredentialsTokenAsync(req);
@@ -175,12 +197,12 @@ public class LocalApiAuthenticationTests
         object jwk;
         if (string.Equals(jsonWebKey.Kty, JsonWebAlgorithmsKeyTypes.EllipticCurve))
         {
-            jwk = new
+            jwk = new Dictionary<string, object>
             {
-                kty = jsonWebKey.Kty,
-                x = jsonWebKey.X,
-                y = jsonWebKey.Y,
-                crv = jsonWebKey.Crv
+                { "kty", jsonWebKey.Kty },
+                { "x", jsonWebKey.X },
+                { "y", jsonWebKey.Y },
+                { "crv", jsonWebKey.Crv }
             };
         }
         else if (string.Equals(jsonWebKey.Kty, JsonWebAlgorithmsKeyTypes.RSA))
@@ -190,6 +212,15 @@ public class LocalApiAuthenticationTests
                 { "kty", jsonWebKey.Kty },
                 { "e", jsonWebKey.E },
                 { "n", jsonWebKey.N }
+            };
+        }
+        else if (string.Equals(jsonWebKey.Kty, JsonWebAlgorithmsKeyTypes.Akp))
+        {
+            jwk = new Dictionary<string, object>
+            {
+                { "kty", jsonWebKey.Kty },
+                { "alg", jsonWebKey.Alg },
+                { "pub", jsonWebKey.Pub }
             };
         }
         else
@@ -363,6 +394,24 @@ public class LocalApiAuthenticationTests
         var response = await _pipeline.BackChannelClient.SendAsync(req);
 
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task dpop_token_should_validate_for_all_supported_signing_algorithms(string algorithm)
+    {
+        _pipeline.Options.DPoP.SupportedDPoPSigningAlgorithms.Add(algorithm);
+        var clientJwk = GenerateJwk(algorithm);
+        var accessToken = await GetAccessTokenAsync(dpop: true, jwkString: clientJwk);
+        var localApiRequest = new HttpRequestMessage(HttpMethod.Get, "https://server/api");
+        localApiRequest.Headers.Authorization = new AuthenticationHeaderValue("DPoP", accessToken);
+        localApiRequest.Headers.Add("DPoP", CreateProofToken("GET", "https://server/api", accessToken, jwkString: clientJwk));
+
+        var response = await _pipeline.BackChannelClient.SendAsync(localApiRequest, TestContext.Current.CancellationToken);
+
+        response.IsSuccessStatusCode.ShouldBeTrue("a token bound to the client's key is accepted with a proof signed by that key");
+        ApiWasCalled.ShouldBeTrue("the local API runs once the token and its proof are accepted");
     }
 
     [Fact]

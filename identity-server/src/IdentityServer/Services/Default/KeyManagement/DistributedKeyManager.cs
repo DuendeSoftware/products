@@ -319,6 +319,11 @@ internal sealed class DistributedKeyManager : IKeyManager
             container = //_options.KeyManagement.WrapKeysInX509Certificate ? //new X509KeyContainer(ec, alg, now, _options.KeyManagement.KeyRetirementAge, iss) :
                 new EcKeyContainer(ec, alg.Name, now);
         }
+        else if (alg.IsMlDsaKey)
+        {
+            using var mlDsaKey = CryptoHelper.CreateMlDsaSecurityKey(alg.Name);
+            container = new MlDsaKeyContainer(mlDsaKey, alg.Name, now);
+        }
         else
         {
             throw new Exception($"Invalid alg '{alg}'");

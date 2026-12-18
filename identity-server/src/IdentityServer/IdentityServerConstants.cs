@@ -115,7 +115,11 @@ public static class IdentityServerConstants
 
         SecurityAlgorithms.EcdsaSha256,
         SecurityAlgorithms.EcdsaSha384,
-        SecurityAlgorithms.EcdsaSha512
+        SecurityAlgorithms.EcdsaSha512,
+
+        SecurityAlgorithms.MlDsa44,
+        SecurityAlgorithms.MlDsa65,
+        SecurityAlgorithms.MlDsa87
     };
 
     public enum RsaSigningAlgorithm

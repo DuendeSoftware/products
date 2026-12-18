@@ -97,6 +97,8 @@ public class DefaultTokenService : ITokenService
         }
 
         var signingAlgorithm = credential.Algorithm;
+        // at_hash is optional at the token endpoint; the authorize request validator refuses response types that require it
+        var canCreateHashClaims = CryptoHelper.CanCreateHashClaimValue(signingAlgorithm);
 
         // host provided claims
         var claims = new List<Claim>();
@@ -108,7 +110,7 @@ public class DefaultTokenService : ITokenService
         }
 
         // add at_hash claim
-        if (request.AccessTokenToHash.IsPresent())
+        if (canCreateHashClaims && request.AccessTokenToHash.IsPresent())
         {
             claims.Add(new Claim(JwtClaimTypes.AccessTokenHash, CryptoHelper.CreateHashClaimValue(request.AccessTokenToHash, signingAlgorithm)));
         }

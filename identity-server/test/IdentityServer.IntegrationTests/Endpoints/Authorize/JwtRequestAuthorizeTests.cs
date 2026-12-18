@@ -22,6 +22,9 @@ namespace Duende.IdentityServer.IntegrationTests.Endpoints.Authorize;
 public class JwtRequestAuthorizeTests
 {
     private const string Category = "Authorize endpoint with JWT requests";
+    private const string RequestObjectState = "123state";
+
+    private readonly Ct _ct = TestContext.Current.CancellationToken;
 
     private readonly IdentityServerPipeline _mockPipeline = new IdentityServerPipeline();
     private readonly Client _client;
@@ -37,6 +40,14 @@ public class JwtRequestAuthorizeTests
         }
         """;
     private readonly RsaSecurityKey _rsaKey;
+
+    public static TheoryData<string> SupportedSigningAlgorithms =>
+    [
+        "RS256", "RS384", "RS512",
+        "PS256", "PS384", "PS512",
+        "ES256", "ES384", "ES512",
+        "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"
+    ];
 
     public JwtRequestAuthorizeTests()
     {
@@ -194,6 +205,16 @@ public class JwtRequestAuthorizeTests
 
         return handler.WriteToken(token);
     }
+
+    private Claim[] CreateRequestObjectClaims() =>
+    [
+        new Claim("client_id", _client.ClientId),
+        new Claim("response_type", "id_token"),
+        new Claim("scope", "openid profile"),
+        new Claim("state", RequestObjectState),
+        new Claim("nonce", "123nonce"),
+        new Claim("redirect_uri", "https://client/callback"),
+    ];
 
     [Fact]
     [Trait("Category", Category)]
@@ -407,6 +428,70 @@ public class JwtRequestAuthorizeTests
 
         _mockPipeline.LoginRequest.RequestObjectValues.Count().ShouldBe(11);
         _mockPipeline.LoginRequest.RequestObjectValues.Single(c => c.Type == "foo" && c.Value == "123foo").ShouldNotBeNull();
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task authorize_should_accept_request_object_signed_with_each_supported_algorithm_using_pushed_authorization(string algorithm)
+    {
+        _mockPipeline.Options.Endpoints.EnablePushedAuthorizationEndpoint = true;
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Add(algorithm);
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _client.ClientSecrets.Add(clientPublicKey);
+        var requestJwt = CreateRequestJwt(
+            issuer: _client.ClientId,
+            audience: IdentityServerPipeline.BaseUrl,
+            credential: clientSigningCredentials,
+            claims: CreateRequestObjectClaims());
+
+        var (parResponse, statusCode) = await _mockPipeline.PushAuthorizationRequestAsync(
+            new Dictionary<string, string>
+            {
+                { "client_id", _client.ClientId },
+                { "request", requestJwt }
+            });
+        statusCode.ShouldBe(HttpStatusCode.Created, $"pushing the {algorithm} request object is a precondition");
+
+        var url = _mockPipeline.CreateAuthorizeUrl(
+            clientId: _client.ClientId,
+            requestUri: parResponse.RootElement.GetProperty("request_uri").GetString());
+
+        _ = await _mockPipeline.BrowserClient.GetAsync(url, _ct);
+
+        _mockPipeline.LoginRequest.ShouldNotBeNull($"a {algorithm} request object pushed to PAR starts sign-in when its request_uri is redeemed and the operator lists {algorithm}");
+        var requestObjectState = _mockPipeline.LoginRequest.RequestObjectValues.Single(c => c.Type == "state").Value;
+        requestObjectState.ShouldBe(RequestObjectState, "the sign-in request carries the values of the pushed request object");
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task pushed_authorization_should_reject_request_object_signed_with_unlisted_algorithm(string algorithm)
+    {
+        _mockPipeline.Options.Endpoints.EnablePushedAuthorizationEndpoint = true;
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Remove(algorithm);
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _client.ClientSecrets.Add(clientPublicKey);
+        var requestJwt = CreateRequestJwt(
+            issuer: _client.ClientId,
+            audience: IdentityServerPipeline.BaseUrl,
+            credential: clientSigningCredentials,
+            claims: CreateRequestObjectClaims());
+
+        var (parResponse, statusCode) = await _mockPipeline.PushAuthorizationRequestAsync(
+            new Dictionary<string, string>
+            {
+                { "client_id", _client.ClientId },
+                { "request", requestJwt }
+            });
+
+        statusCode.ShouldBe(HttpStatusCode.BadRequest, $"PAR refuses a {algorithm} request object when the operator doesn't list {algorithm}");
+
+        var error = parResponse.RootElement.GetProperty("error").GetString();
+        var errorDescription = parResponse.RootElement.GetProperty("error_description").GetString();
+        error.ShouldBe("invalid_request_object", "the client learns its request object was refused");
+        errorDescription.ShouldBe("Invalid JWT request", "the refusal comes from verifying the request object, not from another pushed parameter");
     }
 
     [Fact]
@@ -932,6 +1017,159 @@ public class JwtRequestAuthorizeTests
         _mockPipeline.LoginRequest.ShouldBeNull();
     }
 
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task authorize_should_accept_request_object_signed_with_each_supported_algorithm(string algorithm)
+    {
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Add(algorithm);
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _client.ClientSecrets.Add(clientPublicKey);
+        var requestJwt = CreateRequestJwt(
+            issuer: _client.ClientId,
+            audience: IdentityServerPipeline.BaseUrl,
+            credential: clientSigningCredentials,
+            claims: CreateRequestObjectClaims());
+        var url = _mockPipeline.CreateAuthorizeUrl(
+            clientId: _client.ClientId,
+            responseType: "id_token",
+            extra: new
+            {
+                request = requestJwt
+            });
+
+        _ = await _mockPipeline.BrowserClient.GetAsync(url, _ct);
+
+        _mockPipeline.LoginRequest.ShouldNotBeNull($"a request object signed with {algorithm} by a key the client registered starts sign-in when the operator lists {algorithm}");
+        var requestObjectState = _mockPipeline.LoginRequest.RequestObjectValues.Single(c => c.Type == "state").Value;
+        requestObjectState.ShouldBe(RequestObjectState, "the sign-in request carries the values of the verified request object");
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task authorize_should_reject_request_object_signed_with_unlisted_algorithm(string algorithm)
+    {
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Remove(algorithm);
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _client.ClientSecrets.Add(clientPublicKey);
+        var requestJwt = CreateRequestJwt(
+            issuer: _client.ClientId,
+            audience: IdentityServerPipeline.BaseUrl,
+            credential: clientSigningCredentials,
+            claims: CreateRequestObjectClaims());
+        var url = _mockPipeline.CreateAuthorizeUrl(
+            clientId: _client.ClientId,
+            responseType: "id_token",
+            extra: new
+            {
+                request = requestJwt
+            });
+
+        _ = await _mockPipeline.BrowserClient.GetAsync(url, _ct);
+
+        _mockPipeline.ErrorMessage.Error.ShouldBe("invalid_request_object", $"a {algorithm} request object is refused when the operator doesn't list {algorithm}, so a server that hasn't opted in to ML-DSA keeps refusing it");
+        _mockPipeline.ErrorMessage.ErrorDescription.ShouldBe("Invalid JWT request", "the refusal comes from verifying the request object, not from another authorize parameter");
+        _mockPipeline.LoginRequest.ShouldBeNull("a refused request object never starts sign-in");
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task authorize_should_reject_request_object_with_altered_signature(string algorithm)
+    {
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Add(algorithm);
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _client.ClientSecrets.Add(clientPublicKey);
+        var requestJwt = CreateRequestJwt(
+            issuer: _client.ClientId,
+            audience: IdentityServerPipeline.BaseUrl,
+            credential: clientSigningCredentials,
+            claims: CreateRequestObjectClaims());
+
+        var signatureStart = requestJwt.LastIndexOf('.') + 1;
+        var alteredRequestJwt = requestJwt[..signatureStart] + (requestJwt[signatureStart] == 'A' ? 'B' : 'A') + requestJwt[(signatureStart + 1)..];
+        var url = _mockPipeline.CreateAuthorizeUrl(
+            clientId: _client.ClientId,
+            responseType: "id_token",
+            extra: new
+            {
+                request = alteredRequestJwt
+            });
+
+        _ = await _mockPipeline.BrowserClient.GetAsync(url, _ct);
+
+        _mockPipeline.ErrorMessage.Error.ShouldBe("invalid_request_object", $"a {algorithm} request object whose signature no longer matches its content is refused");
+        _mockPipeline.ErrorMessage.ErrorDescription.ShouldBe("Invalid JWT request", "the refusal comes from verifying the request object, not from another authorize parameter");
+        _mockPipeline.LoginRequest.ShouldBeNull("a refused request object never starts sign-in");
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task authorize_should_reject_request_object_signed_with_key_the_client_does_not_have(string algorithm)
+    {
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Add(algorithm);
+        var (_, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _client.ClientSecrets.Add(clientPublicKey);
+
+        var (unregisteredSigningCredentials, _) = ClientSigningKey.Create(algorithm);
+        var requestJwt = CreateRequestJwt(
+            issuer: _client.ClientId,
+            audience: IdentityServerPipeline.BaseUrl,
+            credential: unregisteredSigningCredentials,
+            claims: CreateRequestObjectClaims());
+        var url = _mockPipeline.CreateAuthorizeUrl(
+            clientId: _client.ClientId,
+            responseType: "id_token",
+            extra: new
+            {
+                request = requestJwt
+            });
+
+        _ = await _mockPipeline.BrowserClient.GetAsync(url, _ct);
+
+        _mockPipeline.ErrorMessage.Error.ShouldBe("invalid_request_object", $"a {algorithm} request object signed by a key the client never registered is refused");
+        _mockPipeline.ErrorMessage.ErrorDescription.ShouldBe("Invalid JWT request", "the refusal comes from verifying the request object, not from another authorize parameter");
+        _mockPipeline.LoginRequest.ShouldBeNull("a refused request object never starts sign-in");
+    }
+
+    [Theory]
+    [InlineData("alg")]
+    [InlineData("pub")]
+    [Trait("Category", Category)]
+    public async Task authorize_should_reject_ml_dsa_request_object_when_client_akp_key_is_invalid(string missingMember)
+    {
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Add("ML-DSA-65");
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create("ML-DSA-65");
+
+        var akpKeyWithoutMember = JsonSerializer.Deserialize<Dictionary<string, object>>(clientPublicKey.Value);
+        akpKeyWithoutMember.Remove(missingMember);
+        _client.ClientSecrets.Add(new Secret
+        {
+            Type = IdentityServerConstants.SecretTypes.JsonWebKey,
+            Value = JsonSerializer.Serialize(akpKeyWithoutMember)
+        });
+        var requestJwt = CreateRequestJwt(
+            issuer: _client.ClientId,
+            audience: IdentityServerPipeline.BaseUrl,
+            credential: clientSigningCredentials,
+            claims: CreateRequestObjectClaims());
+        var url = _mockPipeline.CreateAuthorizeUrl(
+            clientId: _client.ClientId,
+            responseType: "id_token",
+            extra: new
+            {
+                request = requestJwt
+            });
+
+        _ = await _mockPipeline.BrowserClient.GetAsync(url, _ct);
+
+        _mockPipeline.ErrorMessage.Error.ShouldBe("invalid_request_object", $"an AKP key without {missingMember} names no ML-DSA public key, so no request object verifies against it");
+        _mockPipeline.ErrorMessage.ErrorDescription.ShouldBe("Invalid JWT request", "the refusal comes from verifying the request object, not from another authorize parameter");
+        _mockPipeline.LoginRequest.ShouldBeNull("a refused request object never starts sign-in");
+    }
+
     [Fact]
     [Trait("Category", Category)]
     public async Task authorize_should_ignore_request_uri_when_feature_is_disabled()
@@ -1031,6 +1269,68 @@ public class JwtRequestAuthorizeTests
         _mockPipeline.LoginRequest.RequestObjectValues.Count().ShouldBe(13);
 
         _mockPipeline.JwtRequestMessageHandler.InvokeWasCalled.ShouldBeTrue();
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task authorize_should_accept_request_uri_signed_with_each_supported_algorithm(string algorithm)
+    {
+        _mockPipeline.Options.Endpoints.EnableJwtRequestUri = true;
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Add(algorithm);
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _client.ClientSecrets.Add(clientPublicKey);
+        var requestJwt = CreateRequestJwt(
+            issuer: _client.ClientId,
+            audience: IdentityServerPipeline.BaseUrl,
+            credential: clientSigningCredentials,
+            claims: CreateRequestObjectClaims());
+        _mockPipeline.JwtRequestMessageHandler.Response.Content = new StringContent(requestJwt);
+        var url = _mockPipeline.CreateAuthorizeUrl(
+            clientId: _client.ClientId,
+            responseType: "id_token",
+            extra: new
+            {
+                request_uri = "http://client_jwt"
+            });
+
+        _ = await _mockPipeline.BrowserClient.GetAsync(url, _ct);
+
+        _mockPipeline.JwtRequestMessageHandler.InvokeWasCalled.ShouldBeTrue("IdentityServer fetches the request object from the request_uri");
+        _mockPipeline.LoginRequest.ShouldNotBeNull($"a {algorithm} request object fetched from a request_uri starts sign-in when the operator lists {algorithm}");
+        var requestObjectState = _mockPipeline.LoginRequest.RequestObjectValues.Single(c => c.Type == "state").Value;
+        requestObjectState.ShouldBe(RequestObjectState, "the sign-in request carries the values of the fetched request object");
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedSigningAlgorithms))]
+    [Trait("Category", Category)]
+    public async Task authorize_should_reject_request_uri_signed_with_unlisted_algorithm(string algorithm)
+    {
+        _mockPipeline.Options.Endpoints.EnableJwtRequestUri = true;
+        _mockPipeline.Options.SupportedRequestObjectSigningAlgorithms.Remove(algorithm);
+        var (clientSigningCredentials, clientPublicKey) = ClientSigningKey.Create(algorithm);
+        _client.ClientSecrets.Add(clientPublicKey);
+        var requestJwt = CreateRequestJwt(
+            issuer: _client.ClientId,
+            audience: IdentityServerPipeline.BaseUrl,
+            credential: clientSigningCredentials,
+            claims: CreateRequestObjectClaims());
+        _mockPipeline.JwtRequestMessageHandler.Response.Content = new StringContent(requestJwt);
+        var url = _mockPipeline.CreateAuthorizeUrl(
+            clientId: _client.ClientId,
+            responseType: "id_token",
+            extra: new
+            {
+                request_uri = "http://client_jwt"
+            });
+
+        _ = await _mockPipeline.BrowserClient.GetAsync(url, _ct);
+
+        _mockPipeline.JwtRequestMessageHandler.InvokeWasCalled.ShouldBeTrue("IdentityServer fetches the request object from the request_uri");
+        _mockPipeline.ErrorMessage.Error.ShouldBe("invalid_request_object", $"a fetched {algorithm} request object is refused when the operator doesn't list {algorithm}");
+        _mockPipeline.ErrorMessage.ErrorDescription.ShouldBe("Invalid JWT request", "the refusal comes from verifying the request object, not from fetching it");
+        _mockPipeline.LoginRequest.ShouldBeNull("a refused request object never starts sign-in");
     }
 
     [Fact]

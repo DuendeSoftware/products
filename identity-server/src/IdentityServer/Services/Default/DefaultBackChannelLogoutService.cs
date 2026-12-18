@@ -103,8 +103,15 @@ public class DefaultBackChannelLogoutService : IBackChannelLogoutService
             // implementation doesn't make parallel use of a single DB context.
             // Since the signing key material should be cached, only the
             // first serial operation will call the db.
-            var payload = await CreateFormPostPayloadAsync(backChannelLogoutRequest, ct);
-            logoutRequestsWithPayload.Add((backChannelLogoutRequest, payload));
+            try
+            {
+                var payload = await CreateFormPostPayloadAsync(backChannelLogoutRequest, ct);
+                logoutRequestsWithPayload.Add((backChannelLogoutRequest, payload));
+            }
+            catch (InvalidOperationException ex)
+            {
+                Logger.FailedToCreateBackChannelLogoutToken(ex, backChannelLogoutRequest.ClientId);
+            }
         }
 
         var logoutRequests = logoutRequestsWithPayload.Select(request => PostLogoutJwt(request.Item1, request.Item2, ct)).ToArray();
@@ -153,11 +160,11 @@ public class DefaultBackChannelLogoutService : IBackChannelLogoutService
 
         if (request.Issuer != null)
         {
-            return await Tools.IssueJwtAsync(DefaultLogoutTokenLifetime, request.Issuer, IdentityServerConstants.TokenTypes.LogoutToken, claims, ct);
+            return await Tools.IssueJwtAsync(DefaultLogoutTokenLifetime, request.Issuer, IdentityServerConstants.TokenTypes.LogoutToken, claims, request.AllowedSigningAlgorithms, ct);
         }
 
         var issuer = await IssuerNameService.GetCurrentAsync(ct);
-        return await Tools.IssueJwtAsync(DefaultLogoutTokenLifetime, issuer, IdentityServerConstants.TokenTypes.LogoutToken, claims, ct);
+        return await Tools.IssueJwtAsync(DefaultLogoutTokenLifetime, issuer, IdentityServerConstants.TokenTypes.LogoutToken, claims, request.AllowedSigningAlgorithms, ct);
     }
 
     /// <summary>

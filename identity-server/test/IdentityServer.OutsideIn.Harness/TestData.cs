@@ -93,6 +93,13 @@ public static class ClientBuilderExtensions
         return client;
     }
 
+    public static Client WithIdentityTokenSigningAlgorithm(this Client client, string algorithm)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        client.AllowedIdentityTokenSigningAlgorithms.Add(algorithm);
+        return client;
+    }
+
     /// <summary>
     /// Allows <paramref name="clientApp" />'s <see cref="IWebApp.ManualCallbackUrl" /> as a redirect URI, for a scenario
     /// that redeems its own authorization code there (<see cref="TestBrowser.AuthorizeAsync" />) instead of through the

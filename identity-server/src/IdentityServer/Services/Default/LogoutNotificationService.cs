@@ -105,6 +105,7 @@ public class LogoutNotificationService : ILogoutNotificationService
                         SessionIdRequired = client.BackChannelLogoutSessionRequired,
                         Issuer = context.Issuer,
                         LogoutReason = context.LogoutReason,
+                        AllowedSigningAlgorithms = client.AllowedIdentityTokenSigningAlgorithms,
                     };
 
                     backChannelLogouts.Add(back);

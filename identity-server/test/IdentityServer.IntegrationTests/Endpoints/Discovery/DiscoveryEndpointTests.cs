@@ -1,6 +1,7 @@
 // Copyright (c) Duende Software. All rights reserved.
 // See LICENSE in the project root for license information.
 
+using System.Security.Cryptography;
 using System.Text.Json;
 using Duende.IdentityModel;
 using Duende.IdentityModel.Client;
@@ -21,6 +22,8 @@ namespace Duende.IdentityServer.IntegrationTests.Endpoints.Discovery;
 public class DiscoveryEndpointTests
 {
     private const string Category = "Discovery endpoint";
+
+    private readonly Ct _ct = TestContext.Current.CancellationToken;
 
     [Fact]
     [Trait("Category", Category)]
@@ -261,6 +264,34 @@ public class DiscoveryEndpointTests
         var matchingKey = parsedKeys.FirstOrDefault(x => x.KeyId == key.KeyId);
         matchingKey.ShouldNotBeNull();
         matchingKey.ShouldBeOfType<ECDsaSecurityKey>();
+    }
+
+    [Theory]
+    [InlineData(SecurityAlgorithms.MlDsa44)]
+    [InlineData(SecurityAlgorithms.MlDsa65)]
+    [InlineData(SecurityAlgorithms.MlDsa87)]
+    [Trait("Category", Category)]
+    public async Task when_requesting_the_jwks_with_an_ml_dsa_signing_key_expect_an_entry_clients_parse_as_an_ml_dsa_key(string alg)
+    {
+        var key = CryptoHelper.CreateMlDsaSecurityKey(alg);
+
+        var pipeline = new IdentityServerPipeline();
+        pipeline.OnPostConfigureServices += services =>
+        {
+            services.AddIdentityServerBuilder()
+                .AddSigningCredential(key, alg);
+        };
+        pipeline.Initialize("/ROOT");
+
+        var result = await pipeline.BackChannelClient.GetAsync("https://server/root/.well-known/openid-configuration/jwks", _ct);
+
+        var json = await result.Content.ReadAsStringAsync(_ct);
+        var jwks = new JsonWebKeySet(json);
+        var parsedKeys = jwks.GetSigningKeys();
+
+        var matchingKey = parsedKeys.FirstOrDefault(x => x.KeyId == key.KeyId);
+        matchingKey.ShouldNotBeNull("a client reading the JWKS finds the ML-DSA signing key by its kid");
+        matchingKey.ShouldBeOfType<MlDsaSecurityKey>("a client reading the JWKS gets an ML-DSA key it can verify signatures with");
     }
 
     [Fact]
@@ -603,6 +634,32 @@ public class DiscoveryEndpointTests
         var json = await result.Content.ReadAsStringAsync();
         var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json);
         data.ShouldNotContainKey(OidcConstants.Discovery.RegistrationEndpoint);
+    }
+
+    [Fact]
+    [Trait("Category", Category)]
+    public async Task when_requesting_the_jwks_with_an_ml_dsa_json_web_key_expect_its_public_key_published()
+    {
+        using var mlDsa = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa65);
+        var mlDsaJsonWebKey = new JsonWebKey
+        {
+            Kty = "AKP",
+            Alg = SecurityAlgorithms.MlDsa65,
+            Kid = "ml-dsa-65-json-web-key",
+            Pub = Base64UrlEncoder.Encode(mlDsa.ExportMLDsaPublicKey()),
+            Priv = Base64UrlEncoder.Encode(mlDsa.ExportMLDsaPrivateSeed())
+        };
+
+        var pipeline = new IdentityServerPipeline();
+        pipeline.OnPostConfigureServices += services =>
+            services.AddIdentityServerBuilder().AddSigningCredential(mlDsaJsonWebKey, SecurityAlgorithms.MlDsa65);
+        pipeline.Initialize();
+
+        var jwksResponse = await pipeline.BackChannelClient.GetAsync(IdentityServerPipeline.DiscoveryKeysEndpoint, _ct);
+
+        var jwks = new JsonWebKeySet(await jwksResponse.Content.ReadAsStringAsync(_ct));
+        var publishedKey = jwks.Keys.Single(k => k.Kid == mlDsaJsonWebKey.Kid);
+        publishedKey.Pub.ShouldBe(mlDsaJsonWebKey.Pub, "an ML-DSA key registered as a JSON web key is published with its public key");
     }
 }
 
